@@ -885,7 +885,25 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 .data("onlyThisUnit", text.get(kar ? "onlyThisKar" : "onlyThisPallet"))
                 .data("showOuterCarton", options.showOuterCarton())
                 .data("showBarcode", options.showBarcode())
+                /* v2 prints a small photo per line: the product's sales photo, the one the quote shows. */
+                .data("photos", options.packingSlipV2() ? packingPhotos(slip) : Map.of())
                 .render();
+    }
+
+    /** The photo per product on the slip, as a data URI; a product without one is left out. */
+    private Map<Long, String> packingPhotos(PackingSlip slip) {
+        Map<Long, String> photos = new java.util.HashMap<>();
+        Map<String, String> imageCache = new LinkedHashMap<>();
+        List<PackingItem> items = new ArrayList<>();
+        if (slip.pallets() != null) slip.pallets().forEach(pallet -> items.addAll(pallet.items()));
+        if (slip.loose() != null) items.addAll(slip.loose());
+        for (PackingItem item : items) {
+            Long id = item.productId();
+            if (id == null || photos.containsKey(id)) continue;
+            String photo = productImage(product(id), imageCache);
+            if (photo != null) photos.put(id, photo);
+        }
+        return photos;
     }
 
     /** The word next to every load count: "Karren" on a Deense kar, else the "Pallets" every document always printed. */

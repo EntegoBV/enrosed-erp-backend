@@ -523,7 +523,8 @@ public class QuoteService {
                 contentKnown ? SalesUnitText.cartonContents(product.packaging(),
                         product.carton().piecesPerCarton(), language) : null,
                 name, colour, printableDimensions(product.dimensions()), firstNonBlank(product.variantSize(), null),
-                title == null && name != null && colour != null && name.equalsIgnoreCase(colour));
+                title == null && name != null && colour != null && name.equalsIgnoreCase(colour),
+                product.id());
     }
 
     private static String printableDimensions(Dimensions dimensions) {

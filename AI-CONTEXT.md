@@ -558,6 +558,11 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
     parentheses (2026-11-27): without them Qute read it as `!slip.loose && !item_hasNext`, so the last
     line of EVERY pallet printed the Totaal card and the signatures, and a pallet before the last with
     two or more products left its row unopened: HTTP 500 (hand layouts without loose omdozen).
+  - **Small photo per line (2026-11-30, Emre: "pakbon v2 ... kleine foto product toevoegen")**: an 11 mm
+    square between the tick and the name, the product's sales photo (`photoForSalesDocument`, the quote's
+    photo, 240 px on white); a product without one gets a soft "EN" tile. `PackingItem.productId` carries
+    the product; `PdfQuoteRenderer.packingPhotos` builds the `photos` map for v2 only (version 1 gets an
+    empty map and stays pixel-identical). The partner portal's container pakbon already had its 15 mm photo.
 - Container payments carry an optional **bank euro amount** (2026-09-25):
   `PaymentRequest.amountEur` on POST/PUT `/purchase-orders/{id}/payments`.
   Absent, the order's frozen rates convert as before (and a PUT that

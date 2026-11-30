@@ -81,7 +81,22 @@ public interface QuoteDocumentRenderer {
                        /* The name is the colour itself, so the slip does not print it twice. Never so for a
                           family name: all colours of a family share it, and "Rose" / "Rosa" names the
                           flower as well as the colour. */
-                       boolean colourInName) {
+                       boolean colourInName,
+                       /* The product, so the v2 pakbon can print its small photo (the one the quote shows). */
+                       Long productId) {
+        /** Compatibility for callers written before the line carried its product. */
+        public PackingItem(String description, int cartons, int pieces,
+                           String outerCartonDimensions, Integer piecesPerOuterCarton,
+                           String barcode, String outerCartonBarcode,
+                           String outerCartonVolume, String outerCartonWeight,
+                           String quantityText, String cartonContentsText,
+                           String name, String colour, String size, String variantSize,
+                           boolean colourInName) {
+            this(description, cartons, pieces, outerCartonDimensions, piecesPerOuterCarton,
+                    barcode, outerCartonBarcode, outerCartonVolume, outerCartonWeight,
+                    quantityText, cartonContentsText, name, colour, size, variantSize, colourInName, null);
+        }
+
         /** Compatibility for callers written before the description was split into its parts. */
         public PackingItem(String description, int cartons, int pieces,
                            String outerCartonDimensions, Integer piecesPerOuterCarton,
@@ -90,7 +105,7 @@ public interface QuoteDocumentRenderer {
                            String quantityText, String cartonContentsText) {
             this(description, cartons, pieces, outerCartonDimensions, piecesPerOuterCarton,
                     barcode, outerCartonBarcode, outerCartonVolume, outerCartonWeight,
-                    quantityText, cartonContentsText, description, null, null, null, false);
+                    quantityText, cartonContentsText, description, null, null, null, false, null);
         }
 
         /** Compatibility for callers that only need the operational quantities. */

@@ -8,7 +8,8 @@
        a warm hairline, Jost for every figure, code and name, Cormorant Garamond only for wordy titles, gold labels, a
        tick box per line, the totals in the masthead. Every visible word comes from the translated map t or from the
        data; the rest are numbers, codes and units. Version 1 (packing-slip.html) stays as it is.
-       Per line: the name in the slip's language and one calm spec line of values without labels (size, the colour
+       Per line: a small photo (the product's sales photo, as on the quote; a soft EN tile without one), the name in
+       the slip's language and one calm spec line of values without labels (size, the colour
        when the name does not already say it, the Maat, and the EAN when asked), the outer-carton facts under it.
        Printed in a warehouse on a mono laser: the delivery address in ink at reading size, the colour in 600 so that
        same-name lines stand apart, the cartons right-aligned so the column adds up, a tick box and a Totaal frame in
@@ -92,6 +93,8 @@
     .c-ctn { width: 12.5mm; padding-right: 5.5mm; text-align: right; }
     .c-qty { width: 34mm; }
     .no-head { display: inline-block; width: 5.1mm; }
+    /* The photo column: a square of 11 mm (the encoder pads every photo to a white square), 2.6 mm before the name. */
+    .c-photo { width: 11mm; padding-right: 2.6mm; }
     .c-what { padding-right: 4mm; }
 
     /* One card per line: tick box and line number, the name with one calm spec line, the figures on the right. */
@@ -99,6 +102,9 @@
     .line + .line { margin-top: 1.2mm; }
     .lgrid { table-layout: fixed; }
     .lgrid td { vertical-align: baseline; }
+    .lgrid td.c-photo { vertical-align: top; line-height: 0; }
+    .ph { display: block; width: 11mm; height: 11mm; }
+    .ph-empty { display: block; width: 11mm; height: 11mm; padding-top: 3.5mm; border-radius: 1.4mm; background: #fbf7f2; border: .2mm solid #ede4d8; color: #ad8952; font-size: 8.5pt; font-weight: 600; letter-spacing: 1px; text-align: center; line-height: 1; }
     .tick { display: inline-block; width: 3.4mm; height: 3.4mm; margin-right: 1.7mm; border: .3mm solid #85683a; border-radius: .8mm; vertical-align: -.55mm; }
     .pos { display: inline-block; min-width: 4.6mm; color: #85683a; font-size: 8pt; font-weight: 500; }
     .pname { color: #4b1024; font-size: 9.8pt; font-weight: 500; line-height: 1.3; }
@@ -191,6 +197,7 @@
 {#fragment id=columns rendered=false}
     <div class="cols-wrap"><table class="cols"><tr>
       <td class="c-lead"><span class="no-head"></span>#</td>
+      <td class="c-photo"></td>
       <td class="c-what">{t.description}</td>
       <td class="c-ctn">{t.cartons}</td>
       <td class="c-qty">{t.quantity}</td>
@@ -199,6 +206,7 @@
 {#fragment id=line rendered=false}
     <div class="card line"><table class="lgrid"><tr>
       <td class="c-lead"><span class="tick"></span><span class="pos">{no}</span></td>
+      <td class="c-photo">{#if photos.get(it.productId)}<img class="ph" src="{photos.get(it.productId)}" alt=""/>{#else}<span class="ph-empty serif">EN</span>{/if}</td>
       <td class="c-what">
         <div class="pname">{it.name}</div>
         {#if it.size || (it.colour && !it.colourInName) || it.variantSize || (showBarcode && it.barcode)}<div class="pspec">{#if it.size}<span class="sp nowrap">{it.size}</span> {/if}{#if it.colour && !it.colourInName}<span class="sp colour">{it.colour}</span> {/if}{#if it.variantSize}<span class="sp">{it.variantSize}</span> {/if}{#if showBarcode && it.barcode}<span class="sp code">EAN {it.barcode}</span>{/if}</div>{/if}
@@ -211,6 +219,7 @@
 {#fragment id=closing rendered=false}
     <div class="card tcard"><table class="lgrid"><tr>
       <td class="c-lead"></td>
+      <td class="c-photo"></td>
       <td class="c-what"><span class="tlabel serif">{t.total}</span>{#if slip.pallets}<span class="tpal"><span class="lab">{loadUnits}</span>&#160;<span class="fig">{slip.pallets.size}</span></span>{/if}</td>
       <td class="c-ctn"><span class="fig fig--main">{slip.totalCartons}</span></td>
       <td class="c-qty">{#if slip.totalQuantityText}<span class="fig">{slip.totalQuantityText}</span>{/if}</td>
