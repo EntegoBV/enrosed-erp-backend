@@ -167,10 +167,19 @@ RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 # collection can reclaim old image buffers without waiting for mixed GC cycles.
 # Framework/native memory remains outside this heap floor; 3 GiB is the heap
 # ceiling, not a process-RAM limit. SoftMaxHeapSize is not used by G1.
+#
+# Native memory (2026-12-06): the container grew from ~1.2 GB after a deploy to
+# ~5.2 GB within four working days and stayed there, while the heap is allowed
+# to shrink. Image decoding, fonts and PDF compression allocate outside the heap
+# through glibc malloc, which keeps freed memory in per-thread arenas and does
+# not hand it back. MALLOC_ARENA_MAX=2 caps those arenas; TrimNativeHeapInterval
+# makes the JVM return freed native memory to the system every minute.
+ENV MALLOC_ARENA_MAX=2
 ENV JAVA_TOOL_OPTIONS="-XX:+UseG1GC -Xms128m -Xmx3g \
     -XX:G1PeriodicGCInterval=120000 -XX:-G1PeriodicGCInvokesConcurrent \
     -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 \
-    -XX:MaxMetaspaceSize=320m -Xss512k -XX:+ExitOnOutOfMemoryError"
+    -XX:MaxMetaspaceSize=320m -Xss512k -XX:+ExitOnOutOfMemoryError \
+    -XX:TrimNativeHeapInterval=60000"
 
 # Railway injects PORT; application.properties picks it up.
 EXPOSE 8080

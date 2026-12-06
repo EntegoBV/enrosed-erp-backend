@@ -55,6 +55,8 @@ const PRODUCTION_ONLY_VARIABLES = [
   "ENROSED_ODOO_DATABASE",
   "ENROSED_ODOO_API_KEY",
   "ENROSED_ODOO_COMPANY_ID",
+  // Lets the backend ask Railway for its own night-time restart when memory has grown (MemoryWatch).
+  "RAILWAY_RESTART_TOKEN",
 ];
 
 const TEST_ONLY_VARIABLES = [

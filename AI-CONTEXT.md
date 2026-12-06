@@ -1599,6 +1599,23 @@ Postgres service), `CORS_ORIGINS` + `PORTAL_BASE_URL` =
 https://enrosed-erp-frontend.vercel.app, `BREVO_API_KEY`, optional SMTP_*.
 Public domain: enrosed-erp-backend-production.up.railway.app.
 
+Memory (2026-12-06): Railway bills the memory the container holds. After the
+deploy of 2026-11-28 production went from ~1.2 GB to ~5.2 GB in four working
+days and stayed there (CPU near zero), so ~$52 a month at $10 per GB-month.
+The heap may shrink (periodic full GC), so the growth sits outside it: glibc
+keeps memory that image decoding, fonts and PDF work free in per-thread
+arenas. The Dockerfile sets `MALLOC_ARENA_MAX=2` and
+`-XX:TrimNativeHeapInterval=60000` against that. `shared/runtime/MemoryWatch`
+logs one `Geheugen:` line an hour (container with file cache, Java process,
+heap, JVM outside heap, native rest, threads, child processes such as TICA's
+Chromium); read it from the deployment logs to see which part grows. At 04:00
+Europe/Brussels it asks Railway to restart the deployment (`deploymentRestart`,
+same container image, about a minute down) when the container holds more than
+`MEMORY_RESTART_ABOVE_GB` (2.5) and has run six hours; that needs a Railway
+token in `RAILWAY_RESTART_TOKEN` (project token tried as `Project-Access-Token`,
+then as a bearer token). Without a token the night check only logs a warning.
+`MEMORY_RESTART_CRON=off` switches it off.
+
 ## Gotchas learned the hard way
 
 - `@ConfigProperty String` + `${VAR:}` crashes startup when VAR is unset;
