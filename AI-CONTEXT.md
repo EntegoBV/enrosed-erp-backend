@@ -892,7 +892,7 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   15-minute `downloadUrl`; `GET /api/products/photo-export/{token}` is
   PermitAll (the 256-bit token is the authorization) so the browser
   downloads natively. One folder per SKU (`SKU - name - colour[ - size]`,
-  Windows/macOS-safe), `01-hoofdfoto` = `Product.photoForSalesDocument()`,
+  Windows/macOS-safe), `01-hoofdfoto` = `Product.mainPhoto()`,
   then website photos, then the rest; always the stored original bytes
   (family photos: the `large` object, never `small`), STORED entries, one
   blob in memory at a time. LEESMIJ.txt/README.txt is written last, texts
@@ -915,9 +915,9 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   website/catalogue choices map onto them (positive F, negative P).
 - `GET /api/products/{id}/photo-overview` is the one read model for the ERP
   photo section; `PUT /{id}/photo-roles` (MAIN, QUOTE, CATALOGUE_VARIANT,
-  CATALOGUE_OVERVIEW, CATALOGUE_DETAIL) and `POST /{id}/photos/promote`
+  CATALOGUE_OVERVIEW, CATALOGUE_DETAIL, DOCUMENTS) and `POST /{id}/photos/promote`
   ("Zet in de reeks") answer with it. Picking an unpublished series photo for
-  a role publishes it for that channel first.
+  a role publishes it for that channel first; DOCUMENTS publishes nothing.
 - `ProductFamilyEntity.websiteQuotePhotoId` is the quote-page photo
   (`WebsiteQuotePhotoChoice`): a stored choice counts only while it is in the
   WEBSITE gallery, else the first colour's primary. Public `quoteImageId` and
@@ -930,10 +930,57 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   rule (all channels only with a non-blank explicit alt, else internal), so
   the deploy publishes nothing new; the publication command stores explicit
   channels and then the generated alt applies.
-- The overview's automatic Hoofdfoto (`main`, explicit false) is what quotes,
-  invoices, portal and ERP lists print (`Product.photoForSalesDocument`: first
-  series projection). Series photos carry `publishedChannels` (stored choice)
-  next to the effective `visibility`; channel switches start from the former.
+- The overview's `main` (explicit false while automatic) is the colour's main
+  photo, `Product.mainPhoto`: the website lead, else the first series
+  projection, else the first photo. The photo export and the legacy field
+  read it. Quotes and invoices no longer do: see "Quotes and invoices have
+  their own photo (2026-12-07)". Series photos carry `publishedChannels`
+  (stored choice) next to the effective `visibility`; channel switches start
+  from the former.
+
+### Quotes and invoices have their own photo (2026-12-07)
+- Owner's ask: "Offertes en facturen foto product manueel kunnen veranderen
+  ... mag de catalogusfoto standaard nemen maar wij moeten ook manueel kunnen
+  wijzigen". Before, they printed the website choice.
+- One rule, `Product.photoForSalesDocument()`: the photo that leads
+  `PhotoRole.DOCUMENT` (chosen by hand), else the one that leads `CATALOGUE`
+  (the colour's catalogue choice), else the first own photo (what the
+  catalogue takes for a colour without a choice), else `mainPhoto()`. It needs
+  nothing but the product's own photo rows, so pricing, the pdf and the
+  portal pay no extra query. It is the colour's own catalogue photo, not the
+  series' "Grote catalogusfoto": in a one-colour series with a series choice
+  the two can differ, and the hand choice is there for that.
+- Read by: `PdfQuoteRenderer.productImage` (quote and invoice pdf),
+  `SalesPricingCalculator` (`PricedOrder.Line.photoUrl`: the ERP's order
+  lines and, through `CustomerQuoteMapper`, the customer's quote page) and
+  `PortalResource` (the page's product list and its token photo route,
+  cached a day). Not read by: the photo export and `main` (`mainPhoto`), the
+  partner portal (`SalesPhotoService`), purchase documents, the ERP's other
+  thumbnails (frontend `salesPhoto`).
+- Stored as the word `DOCUMENT` in `product_photo.lead_roles`, next to
+  WEBSITE and CATALOGUE: no schema change. On an own row or on the colour's
+  projection of a series photo (this colour's or one of all colours; another
+  colour's is refused with 409). `ProductPhotoCommandService.setRole(…,
+  DOCUMENTS, key)` goes through `setLead` without `publish`; a null key hands
+  it back to the automatic rule. `ProductService.setPhotoLead` logs "Foto op
+  offertes en facturen gekozen / losgelaten" and queues no website rebuild
+  for it. `promote` carries the lead to the series photo like the other two;
+  a projection that disappears (photo deleted or given to another colour)
+  takes the choice with it, and the automatic rule answers again. The public
+  feeds test for the exact words WEBSITE and CATALOGUE, so the new word
+  reaches no channel.
+- Overview: `places.documents` now has role `DOCUMENTS`, `chosenKey` = the
+  stored choice, state CHOSEN or AUTOMATIC (never CHOSEN_NOT_SHOWN: a document
+  prints an unpublished photo too) and for AUTOMATIC the reason of the step
+  that decided: `CATALOGUE_CHOICE`, `FIRST_OWN_PHOTO`, `WEBSITE_CHOICE`,
+  `FIRST_SERIES_PHOTO`, or `NO_PHOTO`. `Places.documents()` repeats the steps
+  of `Product.photoForSalesDocument` on the entity rows: change the two
+  together. `photos[].chosenFor` also lists DOCUMENTS; `photos[].roles` and
+  the other legacy fields did not change.
+- Checked 2026-12-07 on a local copy of production (2026-11-18, 84 products):
+  73 products print another photo than before, 11 the same; nothing but the
+  documents place differs in any overview; 36 sales pdfs keep their words and
+  page counts; the portal view of a sent quote differs in `photoUrl` only.
 
 ### What each place really shows (2026-10-12)
 - The photo overview (and so the answers of `PUT photo-roles` and

@@ -447,33 +447,20 @@ public record Product(
      * colour's catalogue picture: the photo chosen for the catalogue, else the
      * first own photo, which is what the catalogue itself takes for a colour
      * without a choice. Only a colour with neither falls back to its main
-     * photo. {@link #salesDocumentPhotoSource()} names the step that decided.
+     * photo. {@code ProductPhotoOverviewService.Places.documents} tells the
+     * photo screen the same steps: change the two together.
      */
     public Photo photoForSalesDocument() {
-        return switch (salesDocumentPhotoSource()) {
-            case CHOSEN -> lead(PhotoRole.DOCUMENT);
-            case CATALOGUE_CHOICE -> lead(PhotoRole.CATALOGUE);
-            case FIRST_OWN_PHOTO -> firstOwnPhoto();
-            case MAIN_PHOTO -> mainPhoto();
-        };
+        Photo chosen = lead(PhotoRole.DOCUMENT);
+        if (chosen != null) return chosen;
+        Photo catalogue = lead(PhotoRole.CATALOGUE);
+        if (catalogue != null) return catalogue;
+        Photo own = photos().stream().filter(photo -> !photo.inherited()).findFirst().orElse(null);
+        return own != null ? own : mainPhoto();
     }
-
-    /** Which step of {@link #photoForSalesDocument()} decides; MAIN_PHOTO also without any photo. */
-    public SalesDocumentPhotoSource salesDocumentPhotoSource() {
-        if (lead(PhotoRole.DOCUMENT) != null) return SalesDocumentPhotoSource.CHOSEN;
-        if (lead(PhotoRole.CATALOGUE) != null) return SalesDocumentPhotoSource.CATALOGUE_CHOICE;
-        if (firstOwnPhoto() != null) return SalesDocumentPhotoSource.FIRST_OWN_PHOTO;
-        return SalesDocumentPhotoSource.MAIN_PHOTO;
-    }
-
-    public enum SalesDocumentPhotoSource { CHOSEN, CATALOGUE_CHOICE, FIRST_OWN_PHOTO, MAIN_PHOTO }
 
     private Photo lead(PhotoRole role) {
         return photos().stream().filter(photo -> photo.leads(role)).findFirst().orElse(null);
-    }
-
-    private Photo firstOwnPhoto() {
-        return photos().stream().filter(photo -> !photo.inherited()).findFirst().orElse(null);
     }
 
     /** The series with the channel's lead first; the rest keep their order. */
