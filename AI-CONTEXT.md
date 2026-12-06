@@ -4172,6 +4172,36 @@ AI-CONTEXT, same title.
 - Checked by build and by the worker's filter steps against a mocked Filament 5 page (route-fulfilled, nothing
   left the machine), not against the real portal: the first real proof is the next sync after deploy.
 
+## TICA-login: AUTH_PASSWORD on about one try in ten (2026-12-06)
+
+- Production logged `TICA-portaalcontrole mislukt: AUTH_PASSWORD` 5-15 times a day from the oldest kept logs
+  (2026-11-06) on, before and after the Filament 5 move, spread over all hours. A successful sync logs nothing,
+  so the log alone looks like a broken login; `tica_settings.last_success_at` showed it was not (success at
+  17:44 UTC that day). The sync runs about every 15 minutes, so roughly 1 try in 10 failed and the TICA screen
+  showed the error until the next try.
+- Nothing changed on the portal: the login is still Authentik **2022.10.1** (`FlowInterface.js?version=2022.10.1`,
+  flow `beeyond-authentication-flow`), identification stage with `password_fields: false`, button "Log in", then a
+  password stage with "Continue". No captcha or MFA stage in the flow.
+- Cause, in the worker: Authentik's identification stage appends an autofill helper `<form>` with username,
+  password and one-time-code inputs to `<html>` (outside `<body>`, at -2000,-2000) and removes it
+  (`cleanup()`) in the same task that renders the password stage. `formInput`/`checkChallenge` listed every
+  visible match with `.all()` and then called `boundingBox()` on each to skip the helper. When the helper
+  vanished between the two calls, `boundingBox()` on the gone `nth(i)` waited the default 20 s for it, the
+  `TimeoutError` ended the `AUTH_PASSWORD` wait, and the try failed before any password was typed.
+- Fix: lookups are `body <selector>:visible` (Playwright still pierces Authentik's open shadow roots; the helper
+  is outside body so it is never a match) and use `count()` only. No per-element waits, and `count()` survives
+  the redirect after the password (an `evaluateAll` version failed every try there with "Execution context was
+  destroyed"). MFA, captcha and the one-password-submission rule are unchanged; any visible one-time-code field
+  in the body still fails closed.
+- Checked against the real Authentik 2022.10.1 page and scripts with every API call and every exposant.tica.nl
+  page mocked (fake user `TT_1`, no username or password sent): the old worker failed 9 of 80 logins with
+  `AUTH_PASSWORD` after 20 s (the production symptom and rate), the fixed one 0 of 80. On that page the old
+  selectors see the helper (2 username, 1 password and 1 one-time-code match); `body ...` sees only the real
+  field, and still finds a one-time-code input nested in shadow roots inside body.
+  The first real proof is a day of production logs without `AUTH_PASSWORD`.
+- The rare `AUTH_USERNAME` (about once every few days, the two latest at 02:03 UTC) is a different failure: the
+  username field did not appear at all; possibly the portal's night maintenance. Not changed.
+
 ## Factuur maken achteraf: akkoord buiten de link (2026-11-20)
 Emre wanted to invoice ENR-2026-0028 (id 114), a taken website order sent for approval on 2026-11-15 that the
 customer never opened. `createInvoiceFrom` had no status check for ordinary quotes (the ERP only offered Concept and
