@@ -1392,12 +1392,18 @@ public class ProductService {
         }).toList();
         if (photos.equals(product.photos())) return product;
         Product saved = products.savePhotos(product.withPhotos(photos));
+        String subject = switch (role) {
+            case WEBSITE -> "Websitefoto";
+            case CATALOGUE -> "Catalogusfoto";
+            case DOCUMENT -> "Foto op offertes en facturen";
+        };
         recordActivity(ActivityLogService.ACTION_PHOTO_REORDERED, saved,
-                (role == PhotoRole.WEBSITE ? "Websitefoto" : "Catalogusfoto") + (lead ? " gekozen" : " losgelaten"),
+                subject + (lead ? " gekozen" : " losgelaten"),
                 ActivityChangeSet.create()
                         .privateValue("photo.lead." + role.name().toLowerCase(), "Foto", null, lead ? photoId : null)
                         .build());
-        queueWebsite();
+        /* No public feed reads the photo of quotes and invoices: the website has nothing to rebuild. */
+        if (role != PhotoRole.DOCUMENT) queueWebsite();
         return saved;
     }
 

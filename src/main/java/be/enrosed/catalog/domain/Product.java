@@ -419,16 +419,16 @@ public record Product(
     }
 
     /**
-     * Photo used on sales quotes, invoices and the customer quote portal.
+     * The colour's main photo: what the ERP lists and the photo export open with.
      *
-     * A quote must follow the canonical merchandising image for the variant,
-     * rather than the first legacy upload in the ERP series. An explicitly
-     * selected website lead wins (for example the mirror-base product). When
-     * no own lead exists, the first inherited family-gallery row is the
-     * variant projection created from the numeric family-photo link. The old
-     * first photo remains the final fallback for products without that link.
+     * It follows the canonical merchandising image for the variant, rather
+     * than the first legacy upload in the ERP series. An explicitly selected
+     * website lead wins (for example the mirror-base product). When no own
+     * lead exists, the first inherited family-gallery row is the variant
+     * projection created from the numeric family-photo link. The old first
+     * photo remains the final fallback for products without that link.
      */
-    public Photo photoForSalesDocument() {
+    public Photo mainPhoto() {
         Photo websiteLead = photos().stream()
                 .filter(photo -> photo.leads(PhotoRole.WEBSITE))
                 .findFirst().orElse(null);
@@ -437,6 +437,43 @@ public record Product(
                 .filter(Photo::inherited)
                 .findFirst()
                 .orElse(primaryPhoto());
+    }
+
+    /**
+     * Photo printed on sales quotes and invoices, and shown with them on the
+     * customer's quote page and on the ERP's order lines.
+     *
+     * A photo chosen for documents wins. Without one a document takes the
+     * colour's catalogue picture: the photo chosen for the catalogue, else the
+     * first own photo, which is what the catalogue itself takes for a colour
+     * without a choice. Only a colour with neither falls back to its main
+     * photo. {@link #salesDocumentPhotoSource()} names the step that decided.
+     */
+    public Photo photoForSalesDocument() {
+        return switch (salesDocumentPhotoSource()) {
+            case CHOSEN -> lead(PhotoRole.DOCUMENT);
+            case CATALOGUE_CHOICE -> lead(PhotoRole.CATALOGUE);
+            case FIRST_OWN_PHOTO -> firstOwnPhoto();
+            case MAIN_PHOTO -> mainPhoto();
+        };
+    }
+
+    /** Which step of {@link #photoForSalesDocument()} decides; MAIN_PHOTO also without any photo. */
+    public SalesDocumentPhotoSource salesDocumentPhotoSource() {
+        if (lead(PhotoRole.DOCUMENT) != null) return SalesDocumentPhotoSource.CHOSEN;
+        if (lead(PhotoRole.CATALOGUE) != null) return SalesDocumentPhotoSource.CATALOGUE_CHOICE;
+        if (firstOwnPhoto() != null) return SalesDocumentPhotoSource.FIRST_OWN_PHOTO;
+        return SalesDocumentPhotoSource.MAIN_PHOTO;
+    }
+
+    public enum SalesDocumentPhotoSource { CHOSEN, CATALOGUE_CHOICE, FIRST_OWN_PHOTO, MAIN_PHOTO }
+
+    private Photo lead(PhotoRole role) {
+        return photos().stream().filter(photo -> photo.leads(role)).findFirst().orElse(null);
+    }
+
+    private Photo firstOwnPhoto() {
+        return photos().stream().filter(photo -> !photo.inherited()).findFirst().orElse(null);
     }
 
     /** The series with the channel's lead first; the rest keep their order. */

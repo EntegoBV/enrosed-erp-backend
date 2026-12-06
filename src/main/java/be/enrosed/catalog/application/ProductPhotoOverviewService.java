@@ -208,10 +208,10 @@ public class ProductPhotoOverviewService {
     }
 
     /**
-     * The explicit WEBSITE lead of this colour; otherwise exactly what quotes, invoices, the
-     * portal and the ERP lists print ({@code Product.photoForSalesDocument}): the first series
-     * projection, then the first photo. The website's own automatic pick only skips unpublished
-     * photos; choosing a Hoofdfoto sets the lead and aligns every channel.
+     * The colour's main photo ({@code Product.mainPhoto}): the explicit WEBSITE lead, otherwise
+     * the first series projection, then the first photo. The ERP lists and the photo export
+     * open with it; quotes and invoices only fall back to it (see {@code Places.documents}).
+     * The website's own automatic pick only skips unpublished photos.
      */
     private RoleChoiceDto main(ProductEntity product) {
         ProductPhotoEntity lead = leadRow(product, PhotoRole.WEBSITE);
@@ -284,7 +284,7 @@ public class ProductPhotoOverviewService {
         return base + "/nl/products/" + handle.strip() + "/";
     }
 
-    /** The colour whose row this is, once per stored choice: website first, then catalogue. */
+    /** The colour whose row this is, once per stored choice: website, then catalogue, then documents. */
     private static List<ChosenForDto> chosenFor(ProductEntity owner, List<ProductEntity> members,
                                                 ProductPhotoEntity row) {
         List<ChosenForDto> chosen = new ArrayList<>();
@@ -293,6 +293,9 @@ public class ProductPhotoOverviewService {
         }
         if (leads(row, PhotoRole.CATALOGUE)) {
             chosen.add(new ChosenForDto(owner.id, shortLabel(owner, members), Role.CATALOGUE_VARIANT));
+        }
+        if (leads(row, PhotoRole.DOCUMENT)) {
+            chosen.add(new ChosenForDto(owner.id, shortLabel(owner, members), Role.DOCUMENTS));
         }
         return List.copyOf(chosen);
     }
@@ -423,19 +426,32 @@ public class ProductPhotoOverviewService {
                     colourOf(shown));
         }
 
-        /** Same rule as {@link #main}: documents print a chosen photo whether published or not. */
+        /**
+         * The rule of {@code Product.photoForSalesDocument}, step by step: the colour's own
+         * choice for documents, else its catalogue choice, else its first own photo, else its
+         * main photo (website choice, then the first series projection). Documents print a
+         * chosen photo whether it is published or not, so a stored choice is always shown.
+         */
         private PlaceDto documents() {
-            Long chosen = signed(leadRow(product, PhotoRole.WEBSITE));
+            Long chosen = signed(leadRow(product, PhotoRole.DOCUMENT));
             if (chosen != null) {
-                return place(chosen, chosen, null, Role.MAIN, PlaceScope.COLOUR, colourOf(chosen));
+                return place(chosen, chosen, null, Role.DOCUMENTS, PlaceScope.COLOUR, colourOf(chosen));
             }
             List<ProductPhotoEntity> rows = product.photos.stream().sorted(ROW_ORDER).toList();
+            ProductPhotoEntity catalogue = leadRow(product, PhotoRole.CATALOGUE);
+            ProductPhotoEntity own = rows.stream().filter(photo -> photo.familyPhotoId == null)
+                    .findFirst().orElse(null);
+            ProductPhotoEntity website = leadRow(product, PhotoRole.WEBSITE);
             ProductPhotoEntity inherited = rows.stream().filter(photo -> photo.familyPhotoId != null)
                     .findFirst().orElse(null);
-            Long shown = signed(inherited != null ? inherited : rows.isEmpty() ? null : rows.getFirst());
-            return place(shown, null, shown == null ? PlaceReason.NO_PHOTO
-                            : inherited != null ? PlaceReason.FIRST_SERIES_PHOTO : PlaceReason.FIRST_OWN_PHOTO,
-                    Role.MAIN, PlaceScope.COLOUR, colourOf(shown));
+            ProductPhotoEntity row = catalogue != null ? catalogue : own != null ? own
+                    : website != null ? website : inherited;
+            PlaceReason reason = catalogue != null ? PlaceReason.CATALOGUE_CHOICE
+                    : own != null ? PlaceReason.FIRST_OWN_PHOTO
+                    : website != null ? PlaceReason.WEBSITE_CHOICE : PlaceReason.FIRST_SERIES_PHOTO;
+            Long shown = signed(row);
+            return place(shown, null, shown == null ? PlaceReason.NO_PHOTO : reason,
+                    Role.DOCUMENTS, PlaceScope.COLOUR, colourOf(shown));
         }
 
         private PlaceDto websiteQuote() {

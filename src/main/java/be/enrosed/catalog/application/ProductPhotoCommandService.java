@@ -103,6 +103,7 @@ public class ProductPhotoCommandService {
         switch (role) {
             case MAIN -> setLead(locked, PhotoRole.WEBSITE, key);
             case CATALOGUE_VARIANT -> setLead(locked, PhotoRole.CATALOGUE, key);
+            case DOCUMENTS -> setLead(locked, PhotoRole.DOCUMENT, key);
             case QUOTE -> setQuote(locked, key);
             case CATALOGUE_OVERVIEW, CATALOGUE_DETAIL -> setCatalogueChoice(locked, role, key);
         }
@@ -240,7 +241,8 @@ public class ProductPhotoCommandService {
                 throw new BusinessRuleException("Deze reeksfoto hoort bij een andere kleur. "
                         + "Kies een foto van deze kleur of van alle kleuren.");
             }
-            boolean published = publish(family, image, locked.members(),
+            /* A quote or invoice prints any photo of the colour: that choice publishes nothing. */
+            boolean published = role != PhotoRole.DOCUMENT && publish(family, image, locked.members(),
                     role == PhotoRole.WEBSITE ? CatalogChannel.WEBSITE : CatalogChannel.CATALOGUE);
             row = projectionRow(product, image.id);
             if (row == null) {
