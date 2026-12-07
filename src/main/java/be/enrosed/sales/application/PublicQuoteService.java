@@ -671,65 +671,7 @@ public class PublicQuoteService {
         }
         if (judgeVatNumber) validateVat(request.vatNumber(), errors);
 
-        List<ItemRequest> requested = request.items();
-        if (requested == null || requested.isEmpty()) errors.put("items", "REQUIRED");
-        if (requested != null && requested.size() > MAX_LINES) errors.put("items", "TOO_MANY");
-        Map<Long, Product> publicProducts = products.websiteOrderableProducts().stream()
-                .collect(Collectors.toMap(Product::id, Function.identity()));
-        List<PreparedItem> preparedItems = new ArrayList<>();
-        Set<Long> seen = new HashSet<>();
-        int totalCartons = 0;
-        if (requested != null && requested.size() <= MAX_LINES) {
-            for (int index = 0; index < requested.size(); index++) {
-                ItemRequest item = requested.get(index);
-                String path = "items[" + index + "]";
-                if (item == null || item.productId() == null || item.productId() <= 0) {
-                    errors.put(path + ".productId", "REQUIRED");
-                    continue;
-                }
-                if (!seen.add(item.productId())) {
-                    errors.put(path + ".productId", "DUPLICATE");
-                    continue;
-                }
-                Product product = publicProducts.get(item.productId());
-                if (product == null) {
-                    errors.put(path + ".productId", "NOT_ORDERABLE");
-                    continue;
-                }
-                /* Exactly one quantity per item: full cartons, or sales units. */
-                if ((item.cartons() == null) == (item.quantity() == null)) {
-                    errors.put(path, "INVALID");
-                    continue;
-                }
-                /* Carton content decides the quantity of a carton item; dimensions only decide freight
-                   and pallet fit, validated by SalesPricingCalculator. A known 12 per carton still
-                   makes 3 x 12 = 36 while the dimensions need review; an unknown content is 0, never
-                   an invented one-piece carton. */
-                int perCarton = OrderSteps.knownPiecesPerCarton(product.carton());
-                if (item.quantity() != null) {
-                    PreparedItem byQuantity = quantityItem(product, item.quantity(), perCarton, path, errors);
-                    if (byQuantity == null) continue;
-                    /* Counted as the cartons it ships in; one when the content is still unknown. */
-                    totalCartons += perCarton > 0 ? byQuantity.cartons : 1;
-                    preparedItems.add(byQuantity);
-                    continue;
-                }
-                int cartonCount = item.cartons();
-                if (cartonCount < 1 || cartonCount > MAX_CARTONS_PER_LINE) {
-                    errors.put(path + ".cartons", "OUT_OF_RANGE");
-                    continue;
-                }
-                long quantity = (long) cartonCount * perCarton;
-                if (quantity > MAX_PIECES_PER_LINE) {
-                    errors.put(path + ".cartons", "TOO_LARGE");
-                    continue;
-                }
-                totalCartons += cartonCount;
-                preparedItems.add(new PreparedItem(product, cartonCount, (int) quantity, perCarton,
-                        cartonCount, perCarton > 0));
-            }
-        }
-        if (totalCartons > MAX_TOTAL_CARTONS) errors.put("items", "TOO_MANY_CARTONS");
+        List<PreparedItem> preparedItems = prepareItems(request.items(), errors);
         if (!errors.isEmpty()) throw new PublicQuoteValidationException(errors);
 
         /* An order is priced on the customer record, delivered where it was ordered: exactly
@@ -794,6 +736,74 @@ public class PublicQuoteService {
                 && priced.totals().shippingTotal().signum() > 0;
         return new Prepared(language, fulfillment, country, carrier, strategy,
                 pickupLocation, preparedItems, priced, shippingAvailable, agreed, sources);
+    }
+
+    /**
+     * The items of a basket as every estimate and the load plan read them: at most MAX_LINES products,
+     * each once and orderable on the website, each with exactly one quantity (full cartons, or sales
+     * units rounded up to the product's order step), within the caps per line and for the basket. What
+     * is wrong goes into {@code errors} under the item's path; the caller throws.
+     */
+    private List<PreparedItem> prepareItems(List<ItemRequest> requested, Map<String, String> errors) {
+        if (requested == null || requested.isEmpty()) errors.put("items", "REQUIRED");
+        if (requested != null && requested.size() > MAX_LINES) errors.put("items", "TOO_MANY");
+        Map<Long, Product> publicProducts = products.websiteOrderableProducts().stream()
+                .collect(Collectors.toMap(Product::id, Function.identity()));
+        List<PreparedItem> preparedItems = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        int totalCartons = 0;
+        if (requested != null && requested.size() <= MAX_LINES) {
+            for (int index = 0; index < requested.size(); index++) {
+                ItemRequest item = requested.get(index);
+                String path = "items[" + index + "]";
+                if (item == null || item.productId() == null || item.productId() <= 0) {
+                    errors.put(path + ".productId", "REQUIRED");
+                    continue;
+                }
+                if (!seen.add(item.productId())) {
+                    errors.put(path + ".productId", "DUPLICATE");
+                    continue;
+                }
+                Product product = publicProducts.get(item.productId());
+                if (product == null) {
+                    errors.put(path + ".productId", "NOT_ORDERABLE");
+                    continue;
+                }
+                /* Exactly one quantity per item: full cartons, or sales units. */
+                if ((item.cartons() == null) == (item.quantity() == null)) {
+                    errors.put(path, "INVALID");
+                    continue;
+                }
+                /* Carton content decides the quantity of a carton item; dimensions only decide freight
+                   and pallet fit, validated by SalesPricingCalculator. A known 12 per carton still
+                   makes 3 x 12 = 36 while the dimensions need review; an unknown content is 0, never
+                   an invented one-piece carton. */
+                int perCarton = OrderSteps.knownPiecesPerCarton(product.carton());
+                if (item.quantity() != null) {
+                    PreparedItem byQuantity = quantityItem(product, item.quantity(), perCarton, path, errors);
+                    if (byQuantity == null) continue;
+                    /* Counted as the cartons it ships in; one when the content is still unknown. */
+                    totalCartons += perCarton > 0 ? byQuantity.cartons : 1;
+                    preparedItems.add(byQuantity);
+                    continue;
+                }
+                int cartonCount = item.cartons();
+                if (cartonCount < 1 || cartonCount > MAX_CARTONS_PER_LINE) {
+                    errors.put(path + ".cartons", "OUT_OF_RANGE");
+                    continue;
+                }
+                long quantity = (long) cartonCount * perCarton;
+                if (quantity > MAX_PIECES_PER_LINE) {
+                    errors.put(path + ".cartons", "TOO_LARGE");
+                    continue;
+                }
+                totalCartons += cartonCount;
+                preparedItems.add(new PreparedItem(product, cartonCount, (int) quantity, perCarton,
+                        cartonCount, perCarton > 0));
+            }
+        }
+        if (totalCartons > MAX_TOTAL_CARTONS) errors.put("items", "TOO_MANY_CARTONS");
+        return preparedItems;
     }
 
     private EstimateResponse toResponse(Prepared prepared) {
