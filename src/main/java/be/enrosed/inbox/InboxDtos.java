@@ -31,16 +31,32 @@ public final class InboxDtos {
                                boolean starred, boolean hasAttachments, String state, LocalDate followUpOn,
                                String assignee, String assigneeName, String kind, Party party, String counterpartName,
                                String counterpartEmail, List<Message> messages, List<Address> participants,
-                               List<Address> replyTo, List<Address> replyCc, boolean canSend, String linkSource) {
+                               List<Address> replyTo, List<Address> replyCc, boolean canSend, String linkSource,
+                               List<Moment> moments) {
         static ThreadDetail of(ThreadRow row, List<Message> messages, List<Address> participants, List<Address> replyTo,
-                               List<Address> replyCc, boolean canSend, String linkSource) {
+                               List<Address> replyCc, boolean canSend, String linkSource, List<Moment> moments) {
             return new ThreadDetail(row.id(), row.mailboxId(), row.mailbox(), row.subject(), row.snippet(),
                     row.lastMessageAt(), row.lastDirection(), row.messageCount(), row.unread(), row.starred(),
                     row.hasAttachments(), row.state(), row.followUpOn(), row.assignee(), row.assigneeName(), row.kind(),
                     row.party(), row.counterpartName(), row.counterpartEmail(), messages, participants, replyTo, replyCc,
-                    canSend, linkSource);
+                    canSend, linkSource, moments);
         }
     }
+
+    /**
+     * Something the ERP did with a party, drawn among the mails (InboxMoments). kind: REQUEST (a website request),
+     * ORDERED, ORDER_CHANGED and IN_PROCESS (a website order), SENT and ISSUED (a quote, invoice or credit note),
+     * VIEWED, CHANGE_ASKED, SIGNED and REJECTED (the customer on the quote link), CANCELLED, PAID, SHIPPED, CONTACT
+     * (the website's contact form). documentType: OFFERTE, FACTUUR or CREDITNOTA; amount: the total incl. VAT in euro,
+     * null when it could not be priced.
+     */
+    public record Moment(String key, String kind, Instant at, String actor, boolean byCustomer, String summary,
+                         String detail, Long documentId, String documentNumber, String documentType,
+                         String documentStatus, java.math.BigDecimal amount, Long inquiryId, String inquiryReference,
+                         String excerpt) {}
+
+    /** partyName: the party as the address book knows it, for a contact with moments but no mail yet. */
+    public record MomentPage(List<Moment> items, String nextCursor, String partyName) {}
 
     public record Staff(String username, String displayName) {}
 

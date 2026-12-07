@@ -35,10 +35,12 @@ public class InboxResource {
     private static final long MAX_UPLOAD_BYTES = 25L * 1024 * 1024;
 
     private final InboxService inbox;
+    private final InboxMoments moments;
     private final ObjectMapper json;
 
-    public InboxResource(InboxService inbox, ObjectMapper json) {
+    public InboxResource(InboxService inbox, InboxMoments moments, ObjectMapper json) {
         this.inbox = inbox;
+        this.moments = moments;
         this.json = json;
     }
 
@@ -135,6 +137,14 @@ public class InboxResource {
     @Path("/parties")
     public Response parties(@QueryParam("q") String q) {
         return noStore(inbox.parties(q));
+    }
+
+    /** What the ERP did with one party (documents sent, website requests and orders, contact forms), newest first. */
+    @GET
+    @Path("/moments")
+    public Response moments(@QueryParam("partyType") String partyType, @QueryParam("partyId") Long partyId,
+                            @QueryParam("before") String before, @QueryParam("limit") Integer limit) {
+        return noStore(moments.forParty(partyType, partyId, before, limit));
     }
 
     private <T> T parse(String payload, Class<T> type) {

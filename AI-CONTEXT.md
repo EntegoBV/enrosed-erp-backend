@@ -4431,6 +4431,22 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   and with a gap reply, token expiry refresh, 429/500 recovery, invalid_grant and insufficientPermissions to
   NEEDS_RECONNECT and back, JSON raw and multipart upload sends (threading, headers, structure, bytes), compose,
   disconnect with revoke, and every review fix above.
+- **Round 3 (same day): the ERP's moments** (`InboxMoments`). Emre: "Als wij factuur opsturen vanuit erp, of een
+  aanvraag komt, offerte enzo, ook gekoppeld worden hier in de CRM." Read every time from what the ERP keeps, no
+  table of its own: `quote_event` ⨝ `sales_order` (types OPGEMAAKT for a website request only, `[WEBSITE_AANVRAAG]`
+  in the notes and never ordered; KLANT_BESTELD, KLANT_GEWIJZIGD, IN_VERWERKING, VERSTUURD, UITGEREIKT, BEKEKEN (first
+  look only), VOORSTEL, GETEKEND, AFGEWEZEN, GEANNULEERD, BETAALD, BESTELLING_VERZONDEN; our own work such as freight
+  or reopening stays out) and `contact_inquiry` matched by exact address through `InboxDirectory.lookup`. The detail
+  text is passed only where it is written for people (SENT, CANCELLED, CHANGE_ASKED, ORDER_CHANGED, REJECTED; a
+  payment's detail is bookkeeping). Totals incl. VAT through `SalesOrderService.priceAll` (one by one when a batch
+  fails; none when pricing fails). `ThreadDetail.moments`: the documents the conversation names (`ENR-/VF-/CN-`
+  numbers in subjects and snippets: a reply to "Factuur VF-2026-0012 van Enrosed") plus, for a party, its moments
+  from 7 days before the first mail up to the last mail + 3 days, or up to now in the party's newest conversation;
+  at most 40, never failing the conversation. `GET /api/inbox/moments?partyType&partyId&before&limit` pages a
+  party's moments newest first (cursor = the oldest instant; `partyName` from the directory). The summary's change
+  token includes `max(quote_event.id)` and `max(contact_inquiry.id)`. Gaps found on the way (not changed): ERP mail
+  has no Reply-To and no stored Message-ID or body (`SmtpQuoteMailer`), a mailed invoice and one marked sent by hand
+  leave the same history, and website requests make a new customer per request (no e-mail match).
 - **Checked** (2026-12-07, packaged jar, prod profile, local PostgreSQL 17 copy of test, `DB_SCHEMA_STRATEGY=validate`;
   the migration ran twice): demo mailbox, summary, lists with every filter, search incl. party name, keyset paging,
   three threads, attachment download headers, read/star/state/follow-up/assign, link with remember=ADDRESS and unlink,

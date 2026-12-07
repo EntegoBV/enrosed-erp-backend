@@ -62,6 +62,7 @@ public class InboxService {
     @Inject Instance<ActivityLogService> activity;
     @Inject ObjectMapper json;
     @Inject EntityManager em;
+    @Inject InboxMoments moments;
 
     /* ------------------------------------------------------------- access */
 
@@ -119,7 +120,8 @@ public class InboxService {
            app would read its lists again after each round in which nothing happened. */
         String boxesPart = boxes.stream().map(box -> box.id + ":" + box.status + ":" + box.visibility + ":" + box.backfillDone + ":"
                 + java.util.Objects.hash(box.email, box.displayName, box.signatureText, box.lastSyncError)).collect(Collectors.joining(","));
-        String changeToken = token(threads[0] + "|" + threads[1] + "|" + boxesPart + "|" + today);
+        /* The ERP's moments stand among the mails too: a document sent or a contact form also changes the screens. */
+        String changeToken = token(threads[0] + "|" + threads[1] + "|" + boxesPart + "|" + today + "|" + moments.changeMark());
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
                 staff);
     }
@@ -396,7 +398,7 @@ public class InboxService {
         }
         boolean canSend = mailbox != null && InboxMailboxEntity.CONNECTED.equals(mailbox.status);
         return ThreadDetail.of(row(thread, mailbox == null ? "" : mailbox.email), messages, participants, replyTo, replyCc,
-                canSend, thread.linkSource);
+                canSend, thread.linkSource, moments.forThread(thread, rows));
     }
 
     private static List<Address> addresses(List<RemoteMail.Address> list) {
