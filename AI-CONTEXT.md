@@ -4399,7 +4399,8 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   `INBOX_TOKEN_KEY` (>= 32 characters; added to `.railway/railway.ts` VARIABLES), optional `INBOX_GOOGLE_REDIRECT_URI`
   (default `https://$RAILWAY_PUBLIC_DOMAIN/api/inbox/oauth/google/callback`, else localhost), `INBOX_OWN_DOMAINS`
   (enrosed.com,enrosed.be), `INBOX_SYNC_ENABLED`, `INBOX_SYNC_EVERY` (60s), `INBOX_BACKFILL_DAYS` (180), `INBOX_DEMO`
-  (auto = dev profile or `RAILWAY_ENVIRONMENT_NAME=test`; never production otherwise). Setup for the owner:
+  (auto = dev profile only since 2026-12-07; Railway test no longer offers it, and where it is not offered
+  `InboxMailboxService.removeExampleWhereNotOffered` removes an earlier example mailbox at start-up). Setup for the owner:
   `docs/operations/gmail-inbox.md`. Changing INBOX_TOKEN_KEY makes every stored token unreadable: each Gmail mailbox
   then asks to be connected again.
 - **Example mailbox** (`demo`): `voorbeeld@enrosed.test`, 14 conversations over ten days written as real directory

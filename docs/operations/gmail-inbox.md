@@ -3,7 +3,9 @@
 The mail app beside the ERP (`/mail`, its settings at `/mail/instellingen`) reads the company's Gmail mailboxes through the Gmail API. Google only lets an app
 do that after a one-time setup in the Google Cloud console of the Enrosed Workspace organisation. This page is that
 setup, step by step. Until it is done, the mail settings screen says Google is not configured; the example mailbox
-("Voorbeeldmailbox") works without it on the test environment and locally.
+("Voorbeeldmailbox") works without it locally only (dev profile, or `INBOX_DEMO=true`). Since 2026-12-07 it is no
+longer offered on the Railway test environment, and where it is not offered an example mailbox made earlier is removed
+at start-up.
 
 ## 1. A Cloud project inside the Workspace organisation
 

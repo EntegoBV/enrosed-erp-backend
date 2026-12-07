@@ -88,14 +88,15 @@ public class InboxConfig {
         return syncEnabled;
     }
 
-    /** true / false as set; auto = the dev profile or Railway's test environment, never production otherwise. */
+    /**
+     * true / false as set; auto = the dev profile only. Railway's test environment no longer offers it by itself
+     * (2026-12-07, Emre: "Doe die test email weg"): real mail and made-up mail never sit side by side.
+     */
     public boolean demoAvailable() {
         String value = demo == null ? "auto" : demo.strip().toLowerCase(Locale.ROOT);
         if ("true".equals(value)) return true;
         if (!"auto".equals(value)) return false;
-        if (devProfile()) return true;
-        String environment = System.getenv("RAILWAY_ENVIRONMENT_NAME");
-        return environment != null && "test".equalsIgnoreCase(environment.strip());
+        return devProfile();
     }
 
     /** Where the OAuth callback sends the browser back to: the mail app's settings (/mail/instellingen) with the outcome. */

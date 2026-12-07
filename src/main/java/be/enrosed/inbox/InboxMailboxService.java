@@ -298,6 +298,28 @@ public class InboxMailboxService {
 
     /* ----------------------------------------------------------------- demo */
 
+    /**
+     * The example mailbox lives only where it is offered (a developer's machine, or INBOX_DEMO=true). Anywhere else one
+     * that was made earlier goes at start-up, with its made-up conversations and the links made in them, exactly as
+     * "Verwijderen" on the Mailboxen screen does. Never stops the start: a failure is one log line.
+     */
+    void removeExampleWhereNotOffered(@jakarta.enterprise.event.Observes io.quarkus.runtime.StartupEvent start) {
+        if (config.demoAvailable()) return;
+        try {
+            List<Long> ids = QuarkusTransaction.requiringNew().call(() -> InboxMailboxEntity
+                    .<InboxMailboxEntity>list("provider", InboxMailboxEntity.DEMO).stream().map(box -> box.id).toList());
+            for (Long id : ids) {
+                QuarkusTransaction.requiringNew().run(() -> {
+                    deleteRows(id);
+                    InboxContactEntity.delete("sourceMailboxId", id);
+                });
+                LOG.infof("Inbox: de voorbeeldmailbox %d is verwijderd (ze wordt hier niet aangeboden)", id);
+            }
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: de voorbeeldmailbox kon niet worden verwijderd (%s)", failure.getClass().getSimpleName());
+        }
+    }
+
     @Transactional
     public Mailbox createDemo() {
         if (!config.demoAvailable()) throw new BusinessRuleException("De voorbeeldmailbox is hier niet beschikbaar.");
