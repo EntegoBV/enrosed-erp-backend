@@ -407,7 +407,9 @@ public class ThreadStore {
 
     /**
      * What the newest mail from outside (our own newest when nothing came in) says about itself: language, topic,
-     * haste (InboxInsights). Automatic mail says nothing.
+     * haste (InboxInsights). Automatic mail says nothing. These are the rules' own columns, rewritten on every store;
+     * what the automatic reading found (the ai_ columns, InboxAnalysis) is never written here or anywhere else in
+     * this class, so it survives every later store of the conversation.
      */
     void applyInsights(InboxThreadEntity thread, List<InboxMessageEntity> all, Instant now) {
         thread.insightAt = now;

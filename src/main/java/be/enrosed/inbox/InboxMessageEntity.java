@@ -5,6 +5,9 @@ import jakarta.persistence.*;
 import java.time.Instant;
 
 /** One mail of a thread. Bodies arrive later than the headers for mail read in during the backfill. */
+/* Only changed columns are written: a sync round that changes a mail's labels cannot write its older copy of the kept
+   translation or of the automatic reading's columns (written by name, by InboxAi and InboxAnalysis) back over them. */
+@org.hibernate.annotations.DynamicUpdate
 @Entity
 @Table(name = "inbox_message", indexes = @Index(name = "idx_inbox_message_thread_sent", columnList = "thread_id,sent_at"),
         uniqueConstraints = @UniqueConstraint(name = "uk_inbox_message_remote", columnNames = {"mailbox_id", "remote_id"}))

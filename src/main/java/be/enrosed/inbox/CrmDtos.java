@@ -33,9 +33,19 @@ public final class CrmDtos {
 
     /* ---- templates ---- */
 
+    /** One text per template, written in Dutch. language is always null since round 7 (kept for older screens). */
     public record Template(long id, String title, String language, String topic, String body, int position) {}
 
+    /** language is accepted and ignored: a template has one text, put in the other side's language when it is used. */
     public record TemplateInput(String title, String language, String topic, String body) {}
+
+    public record TemplateRenderInput(String language) {}
+
+    /**
+     * A template's text in a language, its blanks still in place. translated: false when the text is the template
+     * as written (Dutch was asked, or the server has no key for Claude); language then says nl.
+     */
+    public record RenderedTemplate(String text, String language, boolean translated) {}
 
     /* ---- proposals ---- */
 
@@ -113,9 +123,28 @@ public final class CrmDtos {
     /** dutch: the same reply in Dutch, null when the reply is Dutch. truncated: older mails were left out of the question. */
     public record AiDraft(String text, String dutch, String language, boolean truncated) {}
 
+    /**
+     * A translation (AiTranslated in the frontend). language: two lower-case letters, the language a mail was written
+     * in (null when not known) or the language the writer's own text is in now. truncated: a mail too long to send
+     * whole was translated up to the cut.
+     */
     public record AiTranslation(String text, String language, boolean truncated) {}
 
+    /**
+     * The writer's own text and the language (two letters) to put it in. key: the chat it is written in; not used,
+     * the screen names the language and nothing about the correspondent is needed to translate.
+     */
+    public record AiTranslateTextInput(String text, String to, String key) {}
+
     public record AiText(String text, boolean truncated) {}
+
+    /**
+     * available: the server has a key for Claude. auto: new incoming mail is read by itself (the team's switch, and
+     * the server allows it). autoToday / autoDailyMax: mails read today and the most that are read in a day.
+     */
+    public record AiSettings(boolean available, boolean auto, int autoToday, int autoDailyMax) {}
+
+    public record AiSettingsInput(Boolean auto) {}
 
     /**
      * A customer's money in a row: quotes waiting on the customer (count and total excl. VAT), what was invoiced in
