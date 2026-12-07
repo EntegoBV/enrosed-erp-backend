@@ -312,6 +312,74 @@ public final class PublicQuoteDtos {
             EstimateResponse estimate
     ) {}
 
+    /**
+     * The load plan of a basket: {@code POST /api/v1/public/quotes/load}. {@code carrier} is "PALLET"
+     * (also when null or blank) or "DEENSE_KAR"; {@code items} exactly as an estimate takes them.
+     * {@code full}: true asks the places of every carrier up to the larger drawing cap, anything else
+     * only those of the first carriers.
+     */
+    public record LoadRequest(String carrier, List<ItemRequest> items, Boolean full) {}
+
+    /**
+     * How a basket loads on pallets or Deense karren. It holds no price, no stock and no weight.
+     * {@code count}: the carriers the selection counts, for PALLET what {@code shipping.pallets} of an
+     * estimate of the same items says. {@code cartons}: the outer cartons standing on those carriers.
+     * {@code products}: every product that stands on a carrier, in line order; a box points at one by
+     * its index. {@code units}: one per carrier, in loading order. {@code unplaced}: what stands on no
+     * carrier, and why. {@code boxesCapped}: one or more units carry no boxes only because of the
+     * drawing cap.
+     */
+    public record LoadResponse(
+            String carrier,
+            LoadFloor floor,
+            int count,
+            int cartons,
+            List<LoadProduct> products,
+            List<LoadUnit> units,
+            List<LoadLeft> unplaced,
+            boolean boxesCapped
+    ) {}
+
+    /**
+     * The carrier as documents print it (the nominal floor, the base inside the maximum height) and the
+     * allowance per edge this count loaded with: 0 where it counted on the nominal floor, and along
+     * the length of a Deense kar always 0. All in cm.
+     */
+    public record LoadFloor(
+            BigDecimal lengthCm,
+            BigDecimal widthCm,
+            BigDecimal baseHeightCm,
+            BigDecimal maxHeightCm,
+            BigDecimal spillLengthCm,
+            BigDecimal spillWidthCm
+    ) {}
+
+    /** The outer carton as it was loaded: the product's own carton sizes in cm. */
+    public record LoadProduct(long productId, BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm) {}
+
+    /**
+     * One carrier. {@code heightCm}: the loaded height including the pallet's wood or the kar's base, to
+     * one decimal. {@code layout}: "PACKED" when the boxes are the whole load as the count packed it,
+     * "UNIT" when they are this carrier's cartons packed on their own, null when there is no picture.
+     * {@code items}: the products on this carrier, in the layout's order. {@code boxes}: null without a
+     * layout or past the drawing cap, else one {@code [product, x, y, z, up, turned]} per carton:
+     * {@code product} the index into {@code LoadResponse.products}; {@code x, y, z} the lowest corner in
+     * hundredths of a cm, x along the floor's length and z along its width from the corner of the
+     * nominal floor (so as low as minus the spill), y up from the floor's surface; {@code up} 0 upright
+     * (the height stands), 1 on its long side (the width stands), 2 on its end (the length stands);
+     * {@code turned} 1 for a quarter turn on the floor (the footprint's sides swap), else 0.
+     */
+    public record LoadUnit(int cartons, BigDecimal heightCm, String layout, List<LoadItem> items, List<int[]> boxes) {}
+
+    public record LoadItem(long productId, int cartons) {}
+
+    /**
+     * {@code reason}: "NO_SIZE" (the carton sizes are missing), "NO_FIT" (it fits no carrier of this
+     * kind: too large, too high or too heavy) or "NO_CONTENT" (the carton content is unknown, so
+     * nothing could be counted; {@code cartons} is then what was asked).
+     */
+    public record LoadLeft(long productId, int cartons, String reason) {}
+
     public record ErrorResponse(
             String code,
             String message,

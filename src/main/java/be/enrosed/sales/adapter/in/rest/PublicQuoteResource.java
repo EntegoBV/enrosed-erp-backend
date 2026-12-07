@@ -73,6 +73,34 @@ public class PublicQuoteResource {
                 .build();
     }
 
+    /**
+     * The load plan of a basket: the pallets or Deense karren it counts and the place of every outer
+     * carton. It holds no price, so the price switch never touches it, and it creates nothing: no form
+     * token, no challenge, no idempotency. Its rate budget is its own (QUOTE_LOAD): the quote page asks
+     * on basket changes, and that must never eat the estimates' budget. The body annotation is the
+     * method's own: the class-level one would pre-parse this body as a submission.
+     */
+    @POST
+    @Path("/load")
+    @PublicFormBodyLimited(maxBytes = 64 * 1024, body = PublicQuoteDtos.LoadRequest.class)
+    public Response load(PublicQuoteDtos.LoadRequest request) {
+        rateLimiter.checkIp(PublicFormAction.QUOTE_LOAD, identities.resolve(httpRequest));
+        try {
+            return Response.ok(quotes.load(request))
+                    .header("Cache-Control", "no-store")
+                    .build();
+        } catch (BusinessRuleException exception) {
+            /* A staff sentence about catalogue or order details does not belong in an anonymous response. */
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(new PublicQuoteDtos.ErrorResponse(
+                            "LOAD_UNAVAILABLE",
+                            "The load plan is not available for this selection",
+                            java.util.Map.of()))
+                    .header("Cache-Control", "no-store")
+                    .build();
+        }
+    }
+
     @POST
     @Path("/requests")
     public Response submit(PublicQuoteDtos.SubmitRequest request,
