@@ -419,16 +419,16 @@ public record Product(
     }
 
     /**
-     * Photo used on sales quotes, invoices and the customer quote portal.
+     * The colour's main photo: what the ERP lists and the photo export open with.
      *
-     * A quote must follow the canonical merchandising image for the variant,
-     * rather than the first legacy upload in the ERP series. An explicitly
-     * selected website lead wins (for example the mirror-base product). When
-     * no own lead exists, the first inherited family-gallery row is the
-     * variant projection created from the numeric family-photo link. The old
-     * first photo remains the final fallback for products without that link.
+     * It follows the canonical merchandising image for the variant, rather
+     * than the first legacy upload in the ERP series. An explicitly selected
+     * website lead wins (for example the mirror-base product). When no own
+     * lead exists, the first inherited family-gallery row is the variant
+     * projection created from the numeric family-photo link. The old first
+     * photo remains the final fallback for products without that link.
      */
-    public Photo photoForSalesDocument() {
+    public Photo mainPhoto() {
         Photo websiteLead = photos().stream()
                 .filter(photo -> photo.leads(PhotoRole.WEBSITE))
                 .findFirst().orElse(null);
@@ -437,6 +437,30 @@ public record Product(
                 .filter(Photo::inherited)
                 .findFirst()
                 .orElse(primaryPhoto());
+    }
+
+    /**
+     * Photo printed on sales quotes and invoices, and shown with them on the
+     * customer's quote page and on the ERP's order lines.
+     *
+     * A photo chosen for documents wins. Without one a document takes the
+     * colour's catalogue picture: the photo chosen for the catalogue, else the
+     * first own photo, which is what the catalogue itself takes for a colour
+     * without a choice. Only a colour with neither falls back to its main
+     * photo. {@code ProductPhotoOverviewService.Places.documents} tells the
+     * photo screen the same steps: change the two together.
+     */
+    public Photo photoForSalesDocument() {
+        Photo chosen = lead(PhotoRole.DOCUMENT);
+        if (chosen != null) return chosen;
+        Photo catalogue = lead(PhotoRole.CATALOGUE);
+        if (catalogue != null) return catalogue;
+        Photo own = photos().stream().filter(photo -> !photo.inherited()).findFirst().orElse(null);
+        return own != null ? own : mainPhoto();
+    }
+
+    private Photo lead(PhotoRole role) {
+        return photos().stream().filter(photo -> photo.leads(role)).findFirst().orElse(null);
     }
 
     /** The series with the channel's lead first; the rest keep their order. */

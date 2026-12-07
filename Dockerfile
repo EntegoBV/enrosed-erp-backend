@@ -149,6 +149,18 @@ COPY docs/migrations/2026-11-10/sales-line-per-piece-postgresql.sql ./migrations
 COPY docs/migrations/2026-11-10/partner-portal-postgresql.sql ./migrations/
 COPY docs/migrations/2026-11-12/partner-portal-r2-postgresql.sql ./migrations/
 COPY docs/migrations/2026-11-13/stock-radar-removed-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-15/purchase-order-arrivals-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-15/customer-login-activity-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-16/purchase-order-bill-and-port-arrival-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-16/purchase-order-departure-by-hand-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-20/sales-request-prices-shown-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-25/customer-price-history-reference-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-25/sales-pallet-copy-source-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-25/sales-order-deense-kar-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-26/sales-order-vat-choice-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-26/sales-order-pallet-spill-postgresql.sql ./migrations/
+COPY docs/migrations/2026-11-26/catalog-export-load-basis-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-07/inbox-postgresql.sql ./migrations/
 RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 
 # Retain image-heavy PDF export headroom while allowing the idle heap to shrink
@@ -156,10 +168,19 @@ RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 # collection can reclaim old image buffers without waiting for mixed GC cycles.
 # Framework/native memory remains outside this heap floor; 3 GiB is the heap
 # ceiling, not a process-RAM limit. SoftMaxHeapSize is not used by G1.
+#
+# Native memory (2026-12-06): the container grew from ~1.2 GB after a deploy to
+# ~5.2 GB within four working days and stayed there, while the heap is allowed
+# to shrink. Image decoding, fonts and PDF compression allocate outside the heap
+# through glibc malloc, which keeps freed memory in per-thread arenas and does
+# not hand it back. MALLOC_ARENA_MAX=2 caps those arenas; TrimNativeHeapInterval
+# makes the JVM return freed native memory to the system every minute.
+ENV MALLOC_ARENA_MAX=2
 ENV JAVA_TOOL_OPTIONS="-XX:+UseG1GC -Xms128m -Xmx3g \
     -XX:G1PeriodicGCInterval=120000 -XX:-G1PeriodicGCInvokesConcurrent \
     -XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=30 \
-    -XX:MaxMetaspaceSize=320m -Xss512k -XX:+ExitOnOutOfMemoryError"
+    -XX:MaxMetaspaceSize=320m -Xss512k -XX:+ExitOnOutOfMemoryError \
+    -XX:TrimNativeHeapInterval=60000"
 
 # Railway injects PORT; application.properties picks it up.
 EXPOSE 8080

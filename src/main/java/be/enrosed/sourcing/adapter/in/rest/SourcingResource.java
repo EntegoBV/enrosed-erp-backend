@@ -15,6 +15,10 @@ import be.enrosed.sourcing.domain.PurchasePayment;
 import be.enrosed.sourcing.domain.PurchaseReconciliation;
 import be.enrosed.sourcing.domain.PurchaseCostLabels;
 import be.enrosed.sourcing.domain.Supplier;
+import be.enrosed.sourcing.tracking.ArrivalPlanStore;
+import be.enrosed.sourcing.tracking.ContainerTrackingService;
+import be.enrosed.sourcing.tracking.TrackingDateSync;
+import be.enrosed.sourcing.tracking.bill.BillOfLadingService;
 import be.enrosed.shared.security.AdminIdentityProvider;
 import be.enrosed.shared.security.ActorRef;
 import jakarta.annotation.security.RolesAllowed;
@@ -39,6 +43,10 @@ public class SourcingResource {
     @jakarta.inject.Inject be.enrosed.sourcing.adapter.out.document.PdfPurchaseInspectionRenderer inspectionPdf;
     @jakarta.inject.Inject PurchaseSupplierCreditService supplierCredits;
     @jakarta.inject.Inject PurchaseInvoiceService invoices;
+    @jakarta.inject.Inject ArrivalPlanStore arrivals;
+    @jakarta.inject.Inject ContainerTrackingService tracking;
+    @jakarta.inject.Inject TrackingDateSync trackingDates;
+    @jakarta.inject.Inject BillOfLadingService billsOfLading;
 
     public SourcingResource(SupplierService suppliers, PurchaseOrderService purchaseOrders,
                             PdfPurchaseRenderer purchasePdf) {
@@ -87,12 +95,30 @@ public class SourcingResource {
                                     /** The container's invoices with the payments that belong to them; never null. */
                                     List<PurchaseInvoiceService.PurchaseInvoiceView> invoices,
                                     /** Invoice files no invoice holds yet ("Gegevens invullen"); never null. */
-                                    List<PurchaseInvoiceService.InvoiceFileView> invoiceFiles) {
+                                    List<PurchaseInvoiceService.InvoiceFileView> invoiceFiles,
+                                    /** The arrival set by hand: the container's hour, by hand or not, the warehouse day and hour; never null. */
+                                    ArrivalPlanStore.View arrival) {
         public PurchaseOrderView {
             supplierCredits = supplierCredits == null ? List.of() : supplierCredits;
             creditOffsets = creditOffsets == null ? List.of() : creditOffsets;
             invoices = invoices == null ? List.of() : invoices;
             invoiceFiles = invoiceFiles == null ? List.of() : invoiceFiles;
+            arrival = arrival == null ? ArrivalPlanStore.View.of(null) : arrival;
+        }
+        /** Compatibility for callers written before the arrival by hand. */
+        public PurchaseOrderView(PurchaseOrder order, LandedCost costing,
+                                 List<PurchaseOrderService.CartonAdjustment> adjustments,
+                                 PurchaseCostLabels costLabels, PurchaseOrderService.Payable payable,
+                                 List<String> attention, PurchaseOrderService.ReceiptVarianceTotals receiptVariance,
+                                 ActorRef createdBy, java.time.Instant createdAt,
+                                 List<PurchaseOrderService.ReceiptReport> receiptReports,
+                                 PurchaseReconciliation reconciliation,
+                                 List<PurchaseSupplierCreditService.CreditView> supplierCredits,
+                                 List<PurchaseSupplierCreditService.CreditOffsetView> creditOffsets,
+                                 List<PurchaseInvoiceService.PurchaseInvoiceView> invoices,
+                                 List<PurchaseInvoiceService.InvoiceFileView> invoiceFiles) {
+            this(order, costing, adjustments, costLabels, payable, attention, receiptVariance, createdBy, createdAt,
+                    receiptReports, reconciliation, supplierCredits, creditOffsets, invoices, invoiceFiles, null);
         }
         /** Compatibility for callers written before containers had invoices. */
         public PurchaseOrderView(PurchaseOrder order, LandedCost costing,
@@ -189,10 +215,12 @@ public class SourcingResource {
         Map<Long, List<PurchaseDocument>> invoiceDocsByOrder = invoices == null ? Map.of()
                 : invoices.invoiceDocuments(allInvoices).stream().collect(java.util.stream.Collectors.groupingBy(
                         PurchaseDocument::orderId));
+        Map<Long, ArrivalPlanStore.Plan> plans = arrivals == null ? Map.of() : arrivals.all();
         return purchaseOrders.list().stream()
                 .map(order -> view(order, purchaseOrders.calculate(order, products), List.of(),
                         invoicesByOrder.getOrDefault(order.id(), List.of()),
-                        invoiceDocsByOrder.getOrDefault(order.id(), List.of()), products))
+                        invoiceDocsByOrder.getOrDefault(order.id(), List.of()), products,
+                        plans.getOrDefault(order.id(), ArrivalPlanStore.Plan.NONE)))
                 .toList();
     }
 
@@ -268,6 +296,74 @@ public class SourcingResource {
                                                  PurchaseOrder order) {
         PurchaseOrderService.UpdateResult result = purchaseOrders.update(id, order, stepBack);
         return view(result.order(), purchaseOrders.calculate(result.order()), result.adjustments());
+    }
+
+    /**
+     * The arrival by hand: the container's day and hour at the port (the order's expected arrival), and the day and
+     * hour at the place it is unloaded at; since 2026-11-16 also the departure day, by hand. followTracking gives the
+     * container's day back to track & trace, which applies the date it gave last when that is still fresh. A new
+     * departure day lets tracking check at once, as taking over a bill of lading does. Answers the order as it
+     * stands after that.
+     */
+    @PUT
+    @Path("/purchase-orders/{id}/arrival")
+    public PurchaseOrderView setArrival(@PathParam("id") long id, ArrivalPlanStore.Request request) {
+        /* No read of the order before the write: outside a transaction this request would keep the order as it
+           read it first, and answer with the day from before (TrackingDateSync.reread says the same). */
+        ArrivalPlanStore.Result result = arrivals.set(id, request);
+        /* The stored carrier date is judged against the order as it stands now, also against a new departure day;
+           no source is asked. */
+        if (result.followed() || result.departureChanged()) tracking.adoptStoredDates(id);
+        if (!result.departureChanged()) return currentView(id);
+        /* The departure day is the anchor of the voyage tests: the refusal of the last date check, the ship's port
+           calls cut at the old day and an arrival that only counts with the new day would otherwise stay until the
+           next scheduled check, up to six hours later. */
+        try {
+            tracking.refresh(id);
+        } catch (RuntimeException ignored) {
+            /* The day is saved; the check is a courtesy. A busy or cooled-down check asks nothing and the scheduled
+               one finishes it; a check that fails, or an order without track & trace (404), must not fail this
+               answer either. */
+        }
+        /* Not currentView(id): the check reads the orders outside a transaction before its date sync writes, so a
+           plain read in this request would answer the dates from before (the trap TrackingDateSync.reread names). */
+        PurchaseOrder order = trackingDates.reread(id)
+                .orElseThrow(() -> new be.enrosed.shared.NotFoundException("Inkooporder", id));
+        return view(order, purchaseOrders.calculate(order), List.of());
+    }
+
+    /**
+     * Track &amp; trace from the bill of lading: what the bills in the order's dossier say (container, bill number,
+     * ship and voyage, ports, on-board day) and what taking each of them over would change. Reads stored documents
+     * only; no source is asked.
+     */
+    @GET
+    @Path("/purchase-orders/{id}/bill-of-lading")
+    public BillOfLadingService.Overview billOfLading(@PathParam("id") long id) {
+        return billsOfLading.overview(id);
+    }
+
+    /**
+     * Takes one bill over (reference, departure day, the bill's ship and the ship link), lets tracking check at
+     * once, and answers the order as it stands after that check.
+     */
+    @POST
+    @Path("/purchase-orders/{id}/bill-of-lading")
+    public PurchaseOrderView applyBillOfLading(@PathParam("id") long id, BillOfLadingService.ApplyRequest request) {
+        billsOfLading.apply(id, request);
+        try {
+            tracking.refresh(id);
+        } catch (RuntimeException ignored) {
+            /* The bill is taken over; the check is a courtesy. The reference may still be one the tracker cannot
+               follow (it answers 404 then), and a source that fails must not fail this answer: the scheduled
+               check comes by anyway. */
+        }
+        /* Not currentView(id): the check reads the orders outside a transaction before its date sync writes, so a
+           plain read in this request would answer the dates from before (the trap TrackingDateSync.reread names).
+           Read in its own transaction, the order carries the departure and the arrival the check just wrote. */
+        PurchaseOrder order = trackingDates.reread(id)
+                .orElseThrow(() -> new be.enrosed.shared.NotFoundException("Inkooporder", id));
+        return view(order, purchaseOrders.calculate(order), List.of());
     }
 
     /** A partner comes in, the deal changes, or the partner leaves; the container carries the settings itself. */
@@ -377,6 +473,8 @@ public class SourcingResource {
      *                        included in standard portrait product details.
      * @param showBarcode whether product and packaging barcodes are included
      *                    in standard portrait product details.
+     * @param design {@code v1} for the classic design of before 2026-11-18 ("Klassiek");
+     *               anything else, or nothing, prints the current design.
      */
     @GET
     @Path("/purchase-orders/{id}/pdf")
@@ -404,7 +502,8 @@ public class SourcingResource {
                                 @QueryParam("showBarcode") @DefaultValue("false")
                                 boolean showBarcode,
                                 @QueryParam("showSeparateCosts") @DefaultValue("true")
-                                boolean showSeparateCosts) {
+                                boolean showSeparateCosts,
+                                @QueryParam("design") String design) {
         PdfPurchaseRenderer.Layout resolvedLayout = PdfPurchaseRenderer.Layout.parse(layout);
         PdfPurchaseRenderer.Audience resolvedAudience =
                 PdfPurchaseRenderer.Audience.parse(audience);
@@ -423,12 +522,28 @@ public class SourcingResource {
                 new PdfPurchaseRenderer.PdfOptions(showSupplier, showPrices, showEur, eurOnly,
                         showFreight, includeFreight, includeEnrosedCost, includeUnitPrice,
                         includeEnrosedUnitCost, showPaymentTerms, showOuterCarton, showBarcode,
-                        showSeparateCosts), purchaseOrders.reconciliation(order, costing, recorded));
+                        showSeparateCosts), purchaseOrders.reconciliation(order, costing, recorded),
+                /* design=v1 prints the classic design of before 2026-11-18; without it, the current one. */
+                PdfPurchaseRenderer.Design.parse(design));
 
         return Response.ok(document.content())
                 .header("Content-Disposition",
                         "attachment; filename=\"" + document.filename() + "\"")
                 .build();
+    }
+
+    /** Java-call compatibility for callers predating the design choice: the current design. */
+    public Response purchasePdf(long id, boolean showRevenue, String layout, String audience,
+                                boolean showSupplier, boolean showPrices, boolean showEur,
+                                boolean eurOnly, boolean showFreight, boolean includeFreight,
+                                boolean includeEnrosedCost, boolean includeUnitPrice,
+                                boolean includeEnrosedUnitCost, boolean showPaymentTerms,
+                                boolean showOuterCarton, boolean showBarcode,
+                                boolean showSeparateCosts) {
+        return purchasePdf(id, showRevenue, layout, audience, showSupplier, showPrices,
+                showEur, eurOnly, showFreight, includeFreight, includeEnrosedCost,
+                includeUnitPrice, includeEnrosedUnitCost, showPaymentTerms,
+                showOuterCarton, showBarcode, showSeparateCosts, null);
     }
 
     /** Inspector-facing worksheet: no costing calculation or payment ledger enters the export. */
@@ -863,7 +978,8 @@ public class SourcingResource {
         boolean saved = order.id() != null && invoices != null;
         List<PurchaseDocument> documents = saved ? purchaseOrders.documents(order.id()) : List.of();
         return view(order, costing, adjustments, saved ? purchaseOrders.invoices(order.id()) : List.of(),
-                documents, purchaseOrders.productsById());
+                documents, purchaseOrders.productsById(),
+                order.id() == null || arrivals == null ? ArrivalPlanStore.Plan.NONE : arrivals.find(order.id()));
     }
 
     /**
@@ -875,7 +991,8 @@ public class SourcingResource {
                                    List<PurchaseOrderService.CartonAdjustment> adjustments,
                                    List<be.enrosed.sourcing.domain.PurchaseInvoice> invoicesOfOrder,
                                    List<PurchaseDocument> invoiceDocsOfOrder,
-                                   Map<Long, be.enrosed.catalog.domain.Product> productsById) {
+                                   Map<Long, be.enrosed.catalog.domain.Product> productsById,
+                                   ArrivalPlanStore.Plan arrivalPlan) {
         Supplier supplier = order.supplierId() == null ? null : suppliers.find(order.supplierId());
         PurchaseOrderService.Payable payable = purchaseOrders.payable(order, costing,
                 supplier == null ? null : supplier.incoterm());
@@ -891,7 +1008,8 @@ public class SourcingResource {
                 credits ? supplierCredits.views(order.id()) : List.of(),
                 credits ? supplierCredits.offsetsOnto(order.id()) : List.of(),
                 PurchaseInvoiceService.views(order, invoicesOfOrder, recorded, invoiceDocsOfOrder),
-                PurchaseInvoiceService.files(invoicesOfOrder, recorded, invoiceDocsOfOrder));
+                PurchaseInvoiceService.files(invoicesOfOrder, recorded, invoiceDocsOfOrder),
+                ArrivalPlanStore.View.of(arrivalPlan));
     }
 
     private PurchaseOrderView currentView(long id) {

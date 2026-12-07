@@ -59,6 +59,31 @@ public class TrackingStore {
         return result;
     }
 
+    /** One ship's shared feed row as {@link VesselDirectory} reads it; observation is null while no fetch succeeded. */
+    public record VesselFeed(String trackingNumber, String id, Observation observation) {}
+
+    /**
+     * The shared feed row of every ship ever linked (tracking number "IMO:&lt;imo&gt;", id the feed's own key). Each
+     * order's own port-call snapshot carries that same tracking number under another id and is left out, so one
+     * ship is one row. Read defensively: a row whose JSON cannot be read is skipped and nothing is thrown, because
+     * an exception out of a transactional method would also break the caller's transaction.
+     */
+    @Transactional
+    public List<VesselFeed> vesselFeeds() {
+        List<VesselFeed> feeds = new ArrayList<>();
+        for (TrackingEntity entity : TrackingEntity.<TrackingEntity>list("trackingNumber like ?1", "IMO:%")) {
+            try {
+                String imo = entity.trackingNumber.substring(4);
+                if (!ContainerTrackingService.vesselFeedReference(imo).key().equals(entity.id)) continue;
+                feeds.add(new VesselFeed(entity.trackingNumber, entity.id,
+                        entity.observationJson == null ? null : json.readValue(entity.observationJson, Observation.class)));
+            } catch (JsonProcessingException | RuntimeException unreadable) {
+                /* One bad row must not hide the other ships. */
+            }
+        }
+        return feeds;
+    }
+
     /** Save the remote ID before fetching details: an interrupted detail fetch must never create again. */
     @Transactional
     public void registered(Reference reference, long id) { entity(reference).shipmentId = id; }
@@ -100,6 +125,24 @@ public class TrackingStore {
         entity.checkedAt = now;
         entity.lastError = error;
         entity.nextCheckAt = now.plus(Duration.ofHours(INTERVAL_HOURS));
+    }
+
+    /**
+     * The stored date judged again without asking the source (ContainerTrackingService.adoptStoredDates, after the
+     * Aankomst sheet wrote a new departure day or gave the container's day back to tracking): its verdict, null when
+     * the date applied, replaces the note the last check wrote beside its success. Only while that success is still
+     * the last attempt: a check that wrote since (another checkedAt than the caller read) is newer, and a failed
+     * attempt (checkedAt after updatedAt) or a snapshot that never succeeded keeps its message. checkedAt, updatedAt
+     * and nextCheckAt stay, so the manual cooldown, the six-hour schedule and Snapshot.checkFailed() read as before.
+     * The row is locked: this runs outside the tracking lease, so a scheduled check can write it at the same moment,
+     * and an update writes every column, which would put that check's row back as it was read here.
+     */
+    @Transactional
+    public void noted(Reference reference, Instant checkedAt, String note) {
+        TrackingEntity entity = TrackingEntity.findById(reference.key(), LockModeType.PESSIMISTIC_WRITE);
+        if (entity == null || entity.checkedAt == null || !entity.checkedAt.equals(checkedAt)
+                || !entity.checkedAt.equals(entity.updatedAt)) return;
+        entity.lastError = note;
     }
 
     private TrackingEntity entity(Reference reference) {

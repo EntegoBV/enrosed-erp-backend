@@ -310,7 +310,7 @@ public class ProductPhotoExportService {
                 website.add(candidate);
             }
         }
-        Photo lead = product.photoForSalesDocument();
+        Photo lead = product.mainPhoto();
         return arrange(carousel, website, lead == null ? null : lead.id(), selection);
     }
 

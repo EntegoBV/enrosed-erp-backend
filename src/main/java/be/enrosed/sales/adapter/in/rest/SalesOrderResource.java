@@ -35,6 +35,7 @@ public class SalesOrderResource {
     @jakarta.inject.Inject be.enrosed.sales.application.PartnerAdvanceQuotes advanceQuotes;
     @jakarta.inject.Inject be.enrosed.sales.application.PartnerAdvanceContents advanceContents;
     @jakarta.inject.Inject be.enrosed.sales.application.PartnerInvoiceDeclarations invoiceDeclarations;
+    @jakarta.inject.Inject be.enrosed.sales.application.SalesVatChoices vatChoices;
     @jakarta.inject.Inject be.enrosed.sales.application.SalesSplits splits;
     @jakarta.inject.Inject be.enrosed.sales.application.SalesCustomerMessages customerMessages;
     @jakarta.inject.Inject be.enrosed.sales.application.SalesAdvanceBillingService advanceBilling;
@@ -52,7 +53,10 @@ public class SalesOrderResource {
 
     public record CreateRequest(long customerId, String countryCode, String incoterm,
                                 DocumentType docType) {}
-    public record SendRequest(String message) {}
+    /** {@code belowMinimumAccepted}: staff answered "Toch versturen" to an invoice under the minimum order. */
+    public record SendRequest(String message, Boolean belowMinimumAccepted) {}
+    /** An invoice issued or marked sent; {@code belowMinimumAccepted} as with {@link SendRequest}. */
+    public record InvoiceLeaveRequest(Boolean belowMinimumAccepted) {}
     public record RevisionDecision(String handledBy, String message) {}
     public record DeliveryTermsRequest(List<SalesOrderService.DeliveryWeekChange> lines) {}
     public record FreightRequest(FreightState state, BigDecimal manualFreightEur,
@@ -108,7 +112,12 @@ public class SalesOrderResource {
                              */
                             java.util.Map<Long, Integer> reportBookedQuantities,
                             /** Made from partner meldingen: never shipped by hand, its lines are frozen. */
-                            boolean reportBacked) {
+                            boolean reportBacked,
+                            /**
+                             * A website request or order: whether the website showed the customer prices when they
+                             * sent it (stored at the intake); null when not known or not from the website.
+                             */
+                            Boolean customerSawPrices) {
         /** The view as it stood before website orders of logged-in customers were added. */
         public OrderView(SalesOrder order, PricedOrder priced, boolean awaitingResend, String invoicedAs, Long invoicedAsId,
                          be.enrosed.sales.domain.QuoteStatus invoiceStatus, String sourceQuoteNumber,
@@ -130,7 +139,7 @@ public class SalesOrderResource {
                     customerRequestMessageReadonly, customerRequestMessage,
                     creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
                     partnerContainerName, partnerContainerNumber, advanceBilling, advanceInvoices, advanceDeductions, null, null, null,
-                    null, false);
+                    null, false, null);
         }
         /** The same view with what partner meldingen booked of it; null leaves it a regular document. */
         OrderView withReportBacking(java.util.Map<Long, Integer> booked) {
@@ -139,7 +148,8 @@ public class SalesOrderResource {
                     customerRequestMessageReadonly, customerRequestMessage,
                     creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
                     partnerContainerName, partnerContainerNumber, advanceBilling, advanceInvoices, advanceDeductions,
-                    webOrder, delivery, invoiceCustomer, booked == null ? null : java.util.Map.copyOf(booked), booked != null);
+                    webOrder, delivery, invoiceCustomer, booked == null ? null : java.util.Map.copyOf(booked), booked != null,
+                    customerSawPrices);
         }
         /** The same view with the website order state and its delivery filled in. */
         OrderView withWebOrder(WebOrderView webOrder, DeliveryView delivery) {
@@ -148,7 +158,16 @@ public class SalesOrderResource {
                     customerRequestMessageReadonly, customerRequestMessage,
                     creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
                     partnerContainerName, partnerContainerNumber, advanceBilling, advanceInvoices, advanceDeductions,
-                    webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked);
+                    webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked, customerSawPrices);
+        }
+        /** The same view saying whether the website showed the customer prices; null when not known. */
+        OrderView withCustomerSawPrices(Boolean saw) {
+            return new OrderView(order, priced, awaitingResend, invoicedAs, invoicedAsId, invoiceStatus, sourceQuoteNumber,
+                    paymentSummary, accounting, settlement, advanceAgreement, advanceContents, fulfillment,
+                    customerRequestMessageReadonly, customerRequestMessage,
+                    creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
+                    partnerContainerName, partnerContainerNumber, advanceBilling, advanceInvoices, advanceDeductions,
+                    webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked, saw);
         }
         /** The same view with what the customer record lacks for an invoice. */
         OrderView withInvoiceCustomer(be.enrosed.sales.application.CustomerInvoiceData.Notice invoiceCustomer) {
@@ -157,7 +176,7 @@ public class SalesOrderResource {
                     customerRequestMessageReadonly, customerRequestMessage,
                     creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
                     partnerContainerName, partnerContainerNumber, advanceBilling, advanceInvoices, advanceDeductions,
-                    webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked);
+                    webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked, customerSawPrices);
         }
         /** The view as it stood before the advance billing of regular quotes was added. */
         public OrderView(SalesOrder order, PricedOrder priced, boolean awaitingResend, String invoicedAs, Long invoicedAsId,
@@ -225,7 +244,7 @@ public class SalesOrderResource {
                     customerRequestMessageReadonly, customerRequestMessage,
                     creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
                     partnerContainerName, partnerContainerNumber, advanceBilling, advanceInvoices, advanceDeductions,
-                    webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked);
+                    webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked, customerSawPrices);
         }
         /** The same view naming the container the document comes from; null leaves it unnamed. */
         OrderView withContainer(be.enrosed.sourcing.domain.PurchaseOrderName container) {
@@ -234,7 +253,7 @@ public class SalesOrderResource {
                     customerRequestMessageReadonly, customerRequestMessage,
                     creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
                     container == null ? null : container.displayName(), container == null ? null : container.number(),
-                    advanceBilling, advanceInvoices, advanceDeductions, webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked);
+                    advanceBilling, advanceInvoices, advanceDeductions, webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked, customerSawPrices);
         }
         /** The same view with the advance billing of regular quotes filled in. */
         OrderView withAdvanceBilling(be.enrosed.sales.application.SalesAdvanceBillingService.Views views) {
@@ -244,7 +263,7 @@ public class SalesOrderResource {
                     customerRequestMessageReadonly, customerRequestMessage,
                     creditedInvoiceId, creditedInvoiceNumber, creditedInvoiceStatus, creditNotes, creditedEur,
                     partnerContainerName, partnerContainerNumber,
-                    views.billing(order), views.advanceInvoices(order), views.deductions(order), webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked);
+                    views.billing(order), views.advanceInvoices(order), views.deductions(order), webOrder, delivery, invoiceCustomer, reportBookedQuantities, reportBacked, customerSawPrices);
         }
         public OrderView(SalesOrder order, PricedOrder priced, boolean awaitingResend, String invoicedAs, Long invoicedAsId,
                          be.enrosed.sales.domain.QuoteStatus invoiceStatus, String sourceQuoteNumber,
@@ -505,6 +524,21 @@ public class SalesOrderResource {
         return view(salesOrders.get(id));
     }
 
+    /** How the customer agreed (only needed when the figures are not the ordered ones) and the personal message of the mail. */
+    public record WebOrderInvoiceRequest(QuoteService.CustomerAgreement agreedVia, String message) {}
+
+    /**
+     * "Factuur versturen" on a website order: the invoice is made and mailed
+     * in one go, after recording how the customer agreed when the figures
+     * differ from the order. Answers the invoice.
+     */
+    @POST
+    @Path("/{id}/web-order/invoice")
+    public OrderView invoiceWebOrder(@PathParam("id") long id, WebOrderInvoiceRequest request) {
+        return view(quotes.invoiceWebOrder(id, request == null ? null : request.agreedVia(),
+                request == null ? null : request.message()));
+    }
+
     /** The address staff confirmed in "Leveradres overnemen": the server refuses when the delivery reads otherwise by now. */
     public record CustomerAddressRequest(String address, String postalCode, String city) {}
 
@@ -559,7 +593,8 @@ public class SalesOrderResource {
                 view.sourceQuoteNumber(), incoming.summary(view.order(), view.priced()),
                 partnerFinancing.accounting(view.order(), view.priced()), partnerFinancing.settlement(view.order()),
                 agreement, advanceContents == null ? null : advanceContents.find(view.order()).orElse(null),
-                splits == null ? null : splits.fulfillment(view.order()), message != null && message.readonly(), message == null ? null : message.text());
+                splits == null ? null : splits.fulfillment(view.order()), message != null && message.readonly(), message == null ? null : message.text())
+                .withCustomerSawPrices(message == null ? null : message.pricesShown());
     }
 
     public record SplitResult(String groupId, OrderView current, OrderView later) {}
@@ -593,6 +628,22 @@ public class SalesOrderResource {
         return invoiceDeclarations.save(id, request);
     }
 
+    /** The document's VAT route: through the fiscal representative, the Belgian rules, or a service. */
+    @GET @Path("/{id}/vat-choice")
+    public be.enrosed.sales.application.SalesVatChoices.View vatChoice(@PathParam("id") long id) {
+        return vatChoices.get(id);
+    }
+
+    /** {@code confirmed}: staff answered the warning that an issued invoice holds its VAT regime. */
+    public record VatChoiceRequest(be.enrosed.sales.domain.SalesVatChoice route, Boolean confirmed) {}
+
+    /** Null (or the customer's own route) puts the document back on its customer's standard. */
+    @PUT @Path("/{id}/vat-choice")
+    public OrderView saveVatChoice(@PathParam("id") long id, VatChoiceRequest request) {
+        vatChoices.save(id, request == null ? null : request.route(), request != null && Boolean.TRUE.equals(request.confirmed()));
+        return view(salesOrders.get(id));
+    }
+
     @POST @Path("/{id}/payments")
     public OrderView addPayment(@PathParam("id") long id, be.enrosed.sales.application.IncomingPaymentService.Request request) {
         return view(incoming.add(id, request));
@@ -624,11 +675,18 @@ public class SalesOrderResource {
                 .build();
     }
 
+    /**
+     * {@code agreedOutsideLink}: staff confirmed that the customer agreed outside the quote link. A sent
+     * quote without an answer, or a website order whose figures the customer never approved, needs it.
+     */
+    public record InvoiceRequest(Boolean agreedOutsideLink) {}
+
     /** Creates an unsent draft invoice and archives its quote; retries return the same active invoice. */
     @POST
     @Path("/{id}/invoice")
-    public OrderView createInvoice(@PathParam("id") long id) {
-        SalesOrder invoice = salesOrders.createInvoiceFrom(id);
+    public OrderView createInvoice(@PathParam("id") long id, InvoiceRequest request) {
+        SalesOrder invoice = salesOrders.createInvoiceFrom(id,
+                request != null && Boolean.TRUE.equals(request.agreedOutsideLink()));
         return view(invoice);
     }
 
@@ -663,12 +721,14 @@ public class SalesOrderResource {
 
     @POST
     @Path("/{id}/issue")
-    public OrderView issueInvoice(@PathParam("id") long id) { return view(salesOrders.issueInvoice(id)); }
+    public OrderView issueInvoice(@PathParam("id") long id, InvoiceLeaveRequest request) {
+        return view(salesOrders.issueInvoice(id, request != null && Boolean.TRUE.equals(request.belowMinimumAccepted())));
+    }
 
     @POST
     @Path("/{id}/mark-sent")
-    public OrderView markInvoiceSent(@PathParam("id") long id) {
-        SalesOrder sent = salesOrders.markInvoiceSent(id);
+    public OrderView markInvoiceSent(@PathParam("id") long id, InvoiceLeaveRequest request) {
+        SalesOrder sent = salesOrders.markInvoiceSent(id, request != null && Boolean.TRUE.equals(request.belowMinimumAccepted()));
         return view(sent);
     }
 
@@ -770,7 +830,8 @@ public class SalesOrderResource {
     @POST
     @Path("/{id}/send")
     public OrderView send(@PathParam("id") long id, SendRequest request) {
-        SalesOrder sent = quotes.send(id, request == null ? null : request.message());
+        SalesOrder sent = quotes.send(id, request == null ? null : request.message(),
+                request != null && Boolean.TRUE.equals(request.belowMinimumAccepted()));
         return view(sent);
     }
 
@@ -801,7 +862,7 @@ public class SalesOrderResource {
         return view(reopened);
     }
 
-    /** The packing slip: pallets when laid out, plain lines otherwise. */
+    /** The packing slip: pallets when laid out, plain lines otherwise; {@code design=v2} prints its second design. */
     @GET
     @Path("/{id}/packing-slip")
     @Produces("application/pdf")
@@ -809,9 +870,10 @@ public class SalesOrderResource {
                                 @QueryParam("showOuterCarton") @DefaultValue("false")
                                 boolean showOuterCarton,
                                 @QueryParam("showBarcode") @DefaultValue("false")
-                                boolean showBarcode) {
+                                boolean showBarcode,
+                                @QueryParam("design") String design) {
         QuoteDocumentRenderer.Document document = quotes.packingSlip(id,
-                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode));
+                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design)));
         return Response.ok(document.content())
                 .header("Content-Disposition", "inline; filename=" + document.filename())
                 .build();
@@ -819,7 +881,7 @@ public class SalesOrderResource {
 
     /** Java-call compatibility for callers predating packing-slip options. */
     public Response packingSlip(long id) {
-        return packingSlip(id, false, false);
+        return packingSlip(id, false, false, null);
     }
 
     @GET

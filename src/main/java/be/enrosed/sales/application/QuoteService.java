@@ -88,6 +88,9 @@ public class QuoteService {
     jakarta.enterprise.inject.Instance<WebOrderDeliveries> deliveries;
     @Inject
     jakarta.enterprise.inject.Instance<WebOrderRecipients> recipients;
+    /** The family names the pakbon's second design prints as each product's title. */
+    @Inject
+    jakarta.enterprise.inject.Instance<be.enrosed.catalog.application.port.out.CatalogFamilyReader> families;
 
     public QuoteService(SalesRepositories.Orders orders, SalesRepositories.Revisions revisions,
                         SalesOrderService salesOrders, CustomerService customers,
@@ -108,10 +111,11 @@ public class QuoteService {
         this.events = events;
     }
 
-    private SalesOrder sendInvoiceByMail(SalesOrder order, String personalMessage) {
+    /** {@code belowMinimumAccepted}: staff answered "Toch versturen" to a concept under the minimum order. */
+    private SalesOrder sendInvoiceByMail(SalesOrder order, String personalMessage, boolean belowMinimumAccepted) {
         salesOrders.lockDocumentForMutation(order.id());
         order = salesOrders.get(order.id());
-        salesOrders.validateInvoiceDispatch(order);
+        salesOrders.validateInvoiceDispatch(order, belowMinimumAccepted);
         Customer customer = customers.get(order.customerId());
         if (customer.email() == null || customer.email().isBlank()) {
             throw new BusinessRuleException(
@@ -125,7 +129,7 @@ public class QuoteService {
                 ? creditNoteSentence(order, priced, customer) : invoicePaymentSentence(order, priced, customer));
         /* SalesOrderService owns the single SENT audit + after-commit push for both
            this mail flow and the dashboard's manual 'mark sent' action. */
-        return salesOrders.markInvoiceSent(order.id());
+        return salesOrders.markInvoiceSent(order.id(), belowMinimumAccepted);
     }
 
     /** How the credit note stands: offset against which invoices, refunded, still open or fully settled. */
@@ -196,6 +200,11 @@ public class QuoteService {
         /* The renderer's own rule: the slip leaves in the customer's language. */
         be.enrosed.shared.Language language = customer == null
                 ? be.enrosed.shared.Language.NL : customer.language();
+        /* The second design prints the product apart from its colour and size, under the name the
+           catalogue and the website give it: its family name in the slip's language. A variant's own
+           translated name is often only its colour ("Red", "Rouge"), now and then another variant's. */
+        java.util.Map<Long, String> titles = options.packingSlipV2()
+                ? familyTitles(order, language) : java.util.Map.of();
 
         java.util.Map<Long, Integer> assigned = new java.util.HashMap<>();
         Set<Long> unavailable = order.lines().stream().filter(SalesOrderLine::isUnavailable).map(SalesOrderLine::productId).collect(java.util.stream.Collectors.toSet());
@@ -214,6 +223,11 @@ public class QuoteService {
         }
         java.util.List<QuoteDocumentRenderer.PackingPallet> pallets = new java.util.ArrayList<>();
         int visiblePallets = order.loadMode() == LoadMode.PALLETS ? order.pallets().size() : 0;
+        /* On a Deense kar every hand unit is a kar: "Kar n" where a pallet order prints "Pallet n" (an own
+           name stays), and the kar's name in the slip's language as its type, whatever type is stored
+           (a unit switched from a pallet may still carry "Europallet"). A pallet order prints as before. */
+        boolean kar = order.onKar();
+        String karType = kar ? be.enrosed.shared.DocumentText.of(language).get("karType") : null;
         for (int i = 0; i < visiblePallets; i++) {
             OrderPallet pallet = order.pallets().get(i);
             java.util.List<QuoteDocumentRenderer.PackingItem> items = new java.util.ArrayList<>();
@@ -223,13 +237,13 @@ public class QuoteService {
                 int per = product.carton() == null ? 1
                         : Math.max(1, product.carton().piecesPerCarton());
                 int pieces = pick(unpicked, item.productId(), item.cartons() * per);
-                items.add(packingItem(product, item.cartons(), pieces, options, language));
+                items.add(packingItem(product, item.cartons(), pieces, options, language, titles));
                 assigned.merge(item.productId(), item.cartons(), Integer::sum);
             }
             String label = pallet.label() == null || pallet.label().isBlank()
-                    ? "Pallet " + (i + 1) : pallet.label();
+                    ? (kar ? "Kar " : "Pallet ") + (i + 1) : kar ? asKarLabel(pallet.label()) : pallet.label();
             if (!items.isEmpty()) pallets.add(new QuoteDocumentRenderer.PackingPallet(
-                    label, pallet.type(), pallet.heightCm(), items));
+                    label, kar ? karType : pallet.type(), pallet.heightCm(), items));
         }
 
         /* Lines not (fully) on a pallet: the loose rest. Without any manual
@@ -258,7 +272,8 @@ public class QuoteService {
             countedPackaging = product.packaging();
             int left = cartons - assigned.getOrDefault(line.productId(), 0);
             if (left > 0) {
-                loose.add(packingItem(product, left, pick(unpicked, line.productId(), left * per), options, language));
+                loose.add(packingItem(product, left, pick(unpicked, line.productId(), left * per), options, language,
+                        titles));
             }
         }
         String totalQuantity = countedUnits.isEmpty()
@@ -278,6 +293,32 @@ public class QuoteService {
                 order.loadMode() == LoadMode.LOOSE_CARTONS, totalQuantity), options);
     }
 
+    /** On a Deense kar a unit still called "Pallet n" (the ERP's automatic name) prints as "Kar n"; an own name stays. */
+    private static String asKarLabel(String label) {
+        var automatic = OrderPallet.AUTOMATIC_LABEL.matcher(label.strip());
+        return automatic.matches() && "Pallet".equals(automatic.group(1)) ? "Kar " + automatic.group(2) : label;
+    }
+
+    /** The family name of each product on the order, in the slip's language with the catalogue's fallback. */
+    private java.util.Map<Long, String> familyTitles(SalesOrder order, be.enrosed.shared.Language language) {
+        if (families == null || !families.isResolvable()) return java.util.Map.of();
+        Set<Long> productIds = new HashSet<>();
+        order.lines().forEach(line -> productIds.add(line.productId()));
+        order.pallets().forEach(pallet -> pallet.items().forEach(item -> productIds.add(item.productId())));
+        Set<Long> familyIds = new HashSet<>();
+        for (Long productId : productIds) {
+            if (productId == null) continue;
+            Long familyId = products.get(productId).familyId();
+            if (familyId != null) familyIds.add(familyId);
+        }
+        java.util.Map<Long, String> titles = new java.util.HashMap<>();
+        for (var family : families.get().findByIds(familyIds)) {
+            String name = family.nameIn(language);
+            if (family.id() != null && name != null && !name.isBlank()) titles.put(family.id(), name.strip());
+        }
+        return titles;
+    }
+
     /** Takes up to {@code wanted} pieces of a product from what is still to pick. */
     private static int pick(java.util.Map<Long, Integer> unpicked, Long productId, int wanted) {
         int left = unpicked.getOrDefault(productId, 0);
@@ -288,8 +329,15 @@ public class QuoteService {
 
     private static QuoteDocumentRenderer.PackingItem packingItem(
             Product product, int cartons, int pieces, SalesPdfOptions options,
-            be.enrosed.shared.Language language) {
+            be.enrosed.shared.Language language, java.util.Map<Long, String> titles) {
+        String title = product.familyId() == null ? null : titles.get(product.familyId());
+        String name = firstNonBlank(title, firstNonBlank(product.nameIn(language), product.name()));
+        String colour = firstNonBlank(product.colourIn(language), null);
         boolean includeCarton = options.showOuterCarton() && product.carton() != null;
+        /* v2 leaves out a carton content nobody measured: one piece without any other carton fact is
+           the column's default, not a fact ("1 stuk per doos" would send the picker the wrong way). */
+        boolean contentKnown = includeCarton && (!options.packingSlipV2()
+                || be.enrosed.catalog.domain.OrderSteps.knownPiecesPerCarton(product.carton()) > 0);
         String productBarcode = options.showBarcode()
                 ? firstNonBlank(product.canonicalBarcode(),
                         firstNonBlank(product.packaging().barcode(),
@@ -300,13 +348,15 @@ public class QuoteService {
         return new QuoteDocumentRenderer.PackingItem(
                 product.describe(), cartons, pieces,
                 includeCarton ? printableDimensions(product.carton().dimensions()) : null,
-                includeCarton ? Math.max(1, product.carton().piecesPerCarton()) : null,
+                contentKnown ? Math.max(1, product.carton().piecesPerCarton()) : null,
                 productBarcode, outerBarcode,
                 includeCarton ? be.enrosed.shared.DocumentFormat.cbm(product.carton().cbm()) : null,
                 includeCarton ? be.enrosed.shared.DocumentFormat.kg(product.carton().weightKg()) : null,
                 SalesUnitText.quantity(product.packaging(), pieces, language),
-                includeCarton ? SalesUnitText.cartonContents(product.packaging(),
-                        product.carton().piecesPerCarton(), language) : null);
+                contentKnown ? SalesUnitText.cartonContents(product.packaging(),
+                        product.carton().piecesPerCarton(), language) : null,
+                name, colour, printableDimensions(product.dimensions()), firstNonBlank(product.variantSize(), null),
+                title == null && name != null && colour != null && name.equalsIgnoreCase(colour));
     }
 
     private static String printableDimensions(Dimensions dimensions) {
@@ -329,11 +379,20 @@ public class QuoteService {
      */
     @Transactional
     public SalesOrder send(long orderId, String personalMessage) {
+        return send(orderId, personalMessage, false);
+    }
+
+    /**
+     * The same; {@code belowMinimumAccepted} lets an invoice under the minimum order leave
+     * ("Toch versturen"). A quote stays held to the minimum.
+     */
+    @Transactional
+    public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted) {
         SalesOrder order = salesOrders.get(orderId);
         /* Same door, different letter: an invoice or credit note mails the PDF
            with its payment line and skips the portal entirely. */
         if (order.isClaimDocument()) {
-            return sendInvoiceByMail(order, personalMessage);
+            return sendInvoiceByMail(order, personalMessage, belowMinimumAccepted);
         }
         /* Under the document lock, so the PDF that is mailed is the version that is saved. */
         salesOrders.lockDocumentForMutation(orderId);
@@ -430,6 +489,60 @@ public class QuoteService {
         notifyAfterCommit(SalesActivityPushNotifier.Ready.staffQuoteSent(
                 order.id(), order.number(), actor));
         return sent;
+    }
+
+    /** How a customer agreed to a website order outside the approval link, as staff record it. */
+    public enum CustomerAgreement {
+        TELEFOON("telefonisch"), EMAIL("per e-mail"), WHATSAPP("via WhatsApp"), TER_PLAATSE("ter plaatse");
+
+        private final String words;
+
+        CustomerAgreement(String words) { this.words = words; }
+
+        /** "telefonisch", "per e-mail": how the history and the activity log say it. */
+        public String words() { return words; }
+    }
+
+    /**
+     * "Factuur versturen" on a website order: the customer already agreed, so
+     * the invoice leaves instead of a request for approval. An order that is
+     * what the customer ordered needs nothing more. Other figures (changed by
+     * staff, open when ordered, or a version still waiting for the link)
+     * need the way the customer agreed; {@link SalesOrderService#createInvoiceFrom(long, boolean, String)}
+     * notes it as the agreement outside the link, the same rule "Factuur maken"
+     * uses, and makes the invoice; then it is mailed. One transaction: when the
+     * invoice or its mail is refused, nothing is noted, no invoice is left
+     * behind and the order stays as it was.
+     */
+    @Transactional
+    public SalesOrder invoiceWebOrder(long orderId, CustomerAgreement agreedVia, String personalMessage) {
+        requireMessageLength(personalMessage);
+        /* The staff gate first: a screen the customer has since overtaken is refused before anything is decided. */
+        salesOrders.lockDocumentForMutation(orderId);
+        SalesOrder order = salesOrders.get(orderId);
+        WebOrders web = webOrders != null && webOrders.isResolvable() ? webOrders.get() : null;
+        WebOrders.Row row = web == null ? null : web.find(orderId).orElse(null);
+        if (row == null)
+            throw new BusinessRuleException("Alleen een websitebestelling vertrekt zo als factuur. Maak de factuur vanuit de offerte.");
+        if (row.customerCancelledAt() != null)
+            throw new BusinessRuleException("Deze bestelling is door de klant geannuleerd.");
+        if (order.isArchived() || orders.existsBySourceQuoteId(orderId))
+            throw new BusinessRuleException("Er bestaat al een factuur uit deze bestelling; open de gekoppelde factuur");
+        SalesLifecycle.requireSendable(order);
+        if (revisions.findByOrder(orderId).stream().anyMatch(revision -> revision.status() == RevisionStatus.IN_AFWACHTING))
+            throw new BusinessRuleException("Behandel eerst het open wijzigingsvoorstel van de klant");
+        /* The checklist of sending holds here too; the invoice's own rules (address, VAT number, freight) follow below. */
+        salesOrders.validateForSend(order);
+        if (order.lines().isEmpty()) throw new BusinessRuleException("Een bestelling zonder regels kan niet gefactureerd worden");
+
+        PricedOrder priced = salesOrders.price(order);
+        boolean agreementNeeded = WebOrders.termsState(order, row, WebOrderTerms.of(priced)) != WebOrders.TermsState.ORDER_EQUAL;
+        if (agreementNeeded && agreedVia == null)
+            throw new BusinessRuleException("Deze bestelling wijkt af van wat de klant bestelde. "
+                    + "Kies hoe de klant akkoord ging, of verstuur ze ter goedkeuring.");
+        SalesOrder invoice = salesOrders.createInvoiceFrom(orderId, agreementNeeded,
+                agreementNeeded ? agreedVia.words() : null);
+        return sendInvoiceByMail(invoice, personalMessage, false);
     }
 
     /** Whom the mailer reaches for this document: the login that placed a website order, else the customer record. */

@@ -116,6 +116,7 @@ public class SalesSplits {
         SalesOrder first = orders.save(plan.current());
         /* The later delivery is a part of the same order: it counts like the original. */
         SalesOrder later = orders.create(sales.numberSplitDraft(plan.later()), sales.palletRule(plan.source()));
+        sales.copyVatChoice(plan.source().id(), later.id());
         var group = new SalesSplitGroupEntity();
         group.id = UUID.randomUUID().toString(); group.rootOrderId = first.id(); group.laterOrderId = later.id();
         group.requestId = requestId; group.requestHash = requestHash; group.createdAt = Instant.now();
@@ -280,6 +281,8 @@ public class SalesSplits {
                 || (after.loadModeOrNull() != null && after.loadMode() != before.loadMode())
                 || (after.palletProfileOrNull() != null && after.palletProfile() != before.palletProfile())
                 || !same(before.maxPalletHeightCm(), after.maxPalletHeightCm())
+                /* The spill decides the pallets like the height does: a part keeps the one it was split with. */
+                || !same(before.palletSpillCm(), after.palletSpillCm())
                 || !Objects.equals(SalesLineAvailability.prunePallets(before.pallets(), after.lines().stream()
                         .filter(SalesOrderLine::isUnavailable).map(SalesOrderLine::productId).collect(Collectors.toSet())), after.pallets());
         if (!changed) for (int i = 0; i < before.lines().size(); i++) {
@@ -382,7 +385,9 @@ public class SalesSplits {
         SalesOrder current = copy(source, source.id(), source.number(), currentLines, source.extraLines(), currentFreight, currentPct, source.sourceQuoteId());
         // The part's group is provenance. Only part1 retains the original quote->invoice link.
         SalesOrder later = copy(source, null, null, laterLines, List.of(), laterFreight, laterPct, null);
-        PricedOrder firstPriced = sales.priceSplit(current, firstTerms), laterPriced = sales.priceSplit(later, lastTerms);
+        /* The later part is stored with the source's rule (split, below): its preview counts the same pallets. */
+        PricedOrder firstPriced = sales.priceSplit(current, firstTerms),
+                laterPriced = sales.priceSplit(later, lastTerms, sales.palletRule(source));
         BigDecimal delta = firstPriced.totals().total().add(laterPriced.totals().total()).subtract(total.total());
         BigDecimal deltaIncl = firstPriced.totals().totalInclVat().add(laterPriced.totals().totalInclVat()).subtract(total.totalInclVat());
         int excludedQuantity = total.pieces() - firstPriced.totals().pieces() - laterPriced.totals().pieces();
@@ -497,7 +502,9 @@ public class SalesSplits {
                 FreightState.BEREKEND, freight, s.loadMode(), s.palletProfile(), s.maxPalletHeightCm(),
                 FreightPricingStrategy.FIXED, null, s.freightCarrierId(), BigDecimal.ZERO,
                 s.docType(), s.invoiceDueDate(), null, sourceQuoteId, null, lines, List.of(), s.pickupLocation())
-                .withExtraLines(extras).withSalesChannel(s.rawSalesChannel()).withPurpose(SalesPurpose.STANDARD, s.sourcePurchaseOrderId(), s.paymentPlan());
+                .withExtraLines(extras).withSalesChannel(s.rawSalesChannel()).withPurpose(SalesPurpose.STANDARD, s.sourcePurchaseOrderId(), s.paymentPlan())
+                /* Both parts keep the source's spill as stored (the first part is saved over the source's own row). */
+                .withPalletSpillCm(s.palletSpillCm());
     }
     private static PartPreview summary(PricedOrder priced) {
         var t = priced.totals(); return new PartPreview(t.pieces(), t.total(), t.vatAmount(), t.totalInclVat(), t.freight(), t.handling(), t.extraLinesTotal(), t.goodsTotal(),

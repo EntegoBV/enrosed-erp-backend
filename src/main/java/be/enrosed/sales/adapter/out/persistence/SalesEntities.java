@@ -227,13 +227,22 @@ public final class SalesEntities {
         @Column(precision = 8, scale = 2)
         public BigDecimal maxPalletHeightCm;
 
+        /**
+         * Spill in cm per edge (SalesOrder.palletSpillCm): the standard when the document was made,
+         * unless someone picked another. Null on every row made before the spill existed (the round of
+         * 2026-11-26), which keeps counting without spill; never read as today's standard. Hibernate's schema update adds the column;
+         * docs/migrations/2026-11-26/sales-order-pallet-spill-postgresql.sql adds the same.
+         */
+        @Column(precision = 5, scale = 2)
+        public BigDecimal palletSpillCm;
+
         /** Null on legacy rows resolves from manualFreightEur. */
         @Enumerated(EnumType.STRING)
         @Column(columnDefinition = "varchar(24)", length = 24)
         public FreightPricingStrategy freightPricingStrategy;
 
         /**
-         * How the automatic pallets are counted (PalletCountRule: STRICT or MIXED), written once
+         * How the automatic pallets are counted (PalletCountRule: STRICT, MIXED or PACKED), written once
          * when the document is made and never by a save, hence not updatable. A plain varchar, so
          * no enum CHECK constraint; null (a row from before the rule, until PalletCountRuleBackfill decides it) and
          * an unknown value read as STRICT. Filled for older rows by
@@ -327,6 +336,9 @@ public final class SalesEntities {
         public String palletType;
         /** Stacked height in cm; the transporter asks for it on every booking. */
         public Integer heightCm;
+        /** What Zelf indelen copied the pallet from (OrderPallet.source, 2026-11-25); null on a pallet built by hand. */
+        @Column(name = "copy_source", length = 4000)
+        public String copySource;
 
         @OneToMany(mappedBy = "pallet", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
         @OrderBy("id ASC")

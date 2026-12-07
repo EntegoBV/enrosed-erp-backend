@@ -52,7 +52,8 @@ public record ProductPhotoOverviewDto(
     /** Relative to this product; an own photo is always THIS_VARIANT. */
     public enum Scope { THIS_VARIANT, ALL_VARIANTS, OTHER_VARIANT }
 
-    public enum Role { MAIN, QUOTE, CATALOGUE_VARIANT, CATALOGUE_OVERVIEW, CATALOGUE_DETAIL }
+    /** DOCUMENTS: the photo quotes and invoices print for this colour, chosen by hand. */
+    public enum Role { MAIN, QUOTE, CATALOGUE_VARIANT, CATALOGUE_OVERVIEW, CATALOGUE_DETAIL, DOCUMENTS }
 
     /** Why the website shows the photo: published series photo, own lead, or own fallback. */
     public enum WebsiteReason { PUBLISHED, LEAD, FALLBACK }
@@ -96,7 +97,7 @@ public record ProductPhotoOverviewDto(
              * starts from this list so no stored channel is dropped. Null for own photos.
              */
             List<CatalogChannel> publishedChannels,
-            /** Every colour of the series that stored this photo as its website or catalogue choice. */
+            /** Every colour of the series that stored this photo as its website, catalogue or documents choice. */
             List<ChosenForDto> chosenFor) {}
 
     public record VisibilityDto(boolean website, boolean catalogue, boolean orderApp) {}
@@ -121,7 +122,9 @@ public record ProductPhotoOverviewDto(
         SAME_AS_LARGE_PHOTO,
         NOT_PUBLISHED_FOR_WEBSITE, NOT_PUBLISHED_FOR_CATALOGUE, NOT_PUBLISHABLE,
         ALL_COLOURS_PHOTO_NOT_USED_PER_COLOUR, SINGLE_COLOUR_SERIES,
-        CHOICE_NOT_AVAILABLE, PHOTO_UNREADABLE }
+        CHOICE_NOT_AVAILABLE, PHOTO_UNREADABLE,
+        /** Documents only: the colour's catalogue choice, or its website choice, decides. */
+        CATALOGUE_CHOICE, WEBSITE_CHOICE }
 
     /** COLOUR: the choice is for this colour only. SERIES: for every colour of the series. */
     public enum PlaceScope { COLOUR, SERIES }
@@ -142,7 +145,11 @@ public record ProductPhotoOverviewDto(
             PlaceDto websiteColour,
             /** The photo the series' product page opens with: first in series order. */
             PlaceDto websiteOpening,
-            /** Quotes, invoices, customer portal and ERP lists. */
+            /**
+             * Quotes and invoices (pdf), the customer's quote page and the ERP's order lines.
+             * Role DOCUMENTS: the colour can store its own choice; without one the catalogue
+             * choice decides, then the first own photo, then the colour's main photo.
+             */
             PlaceDto documents,
             PlaceDto websiteQuote,
             /** Brochure: this colour's picture in the colour strip. */

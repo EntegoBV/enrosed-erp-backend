@@ -97,7 +97,7 @@ final class SalesMapper {
             pallets.add(new OrderPallet(pallet.id, pallet.label, pallet.palletType, pallet.heightCm,
                     pallet.items.stream()
                             .map(item -> new OrderPallet.Item(item.productId, item.cartons))
-                            .toList()));
+                            .toList(), pallet.copySource));
         }
         return new SalesOrder(entity.id, entity.number, entity.customerId, entity.countryCode,
                 entity.orderDate, entity.validUntil, entity.status, entity.incoterm,
@@ -117,7 +117,8 @@ final class SalesMapper {
                 ExtraLinesJson.read(entity.extraLinesJson),
                 entity.partnerPurchaseOrderId, entity.partnerSharePct, Boolean.TRUE.equals(entity.partnerSettlement),
                 entity.salesChannel, entity.purpose, entity.sourcePurchaseOrderId, entity.paymentPlan,
-                entity.creditedInvoiceId, CreditReason.of(entity.creditReason), entity.goodsReturnedAt);
+                entity.creditedInvoiceId, CreditReason.of(entity.creditReason), entity.goodsReturnedAt,
+                entity.palletSpillCm);
     }
 
     private static PickupLocationSnapshot pickupSnapshot(SalesOrderEntity entity) {
@@ -157,6 +158,8 @@ final class SalesMapper {
         entity.loadMode = order.loadMode();
         entity.palletProfile = order.palletProfile();
         entity.maxPalletHeightCm = order.maxPalletHeightCm();
+        /* Written as the record holds it, null included: null is a document without spill, not the standard. */
+        entity.palletSpillCm = order.palletSpillCm();
         entity.freightPricingStrategy = order.freightPricingStrategy();
         entity.freightRatePerCbmEur = order.freightRatePerCbmEur();
         entity.freightCarrierId = order.freightCarrierId();
@@ -222,8 +225,10 @@ final class SalesMapper {
             target.order = entity;
             target.position = position++;
             target.label = pallet.label();
-            target.palletType = pallet.type();
+            /* On a Deense kar a unit without a type is a kar, on a pallet the europallet as before. */
+            target.palletType = pallet.typeOn(order.palletProfile());
             target.heightCm = pallet.heightCm();
+            target.copySource = pallet.source();
             for (OrderPallet.Item item : pallet.items()) {
                 SalesEntities.SalesPalletItemEntity row = new SalesEntities.SalesPalletItemEntity();
                 row.pallet = target;

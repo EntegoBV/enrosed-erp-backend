@@ -80,8 +80,9 @@ public record PurchaseOrder(
 
         /**
          * Treat the colours and sizes of one series as a single product when
-         * sharing out the container costs, so every variant lands at the
-         * same unit cost. Null reads as on - that is what a buyer expects.
+         * sharing out the container costs, so every variant carries the same
+         * costs per piece; the goods stay each variant's own price. Null reads
+         * as on - that is what a buyer expects.
          */
         Boolean groupVariants,
 
@@ -640,6 +641,20 @@ public record PurchaseOrder(
     /** Same order, other receipt facts - the one thing the receive flow changes on the header. */
     public PurchaseOrder withReceipt(PurchaseOrderStatus status, LocalDate receivedOn, BigDecimal paidTotalEur,
                                      Boolean stockBooked, String notes, List<PurchaseOrderLine> lines) {
+        return new PurchaseOrder(id, number, alias, supplierId, orderDate, status, containerType, cnyToUsd,
+                usdToEurGoods, usdToEurTransport, freightUsd, originCosts, originCurrency, destinationCostsEur,
+                defaultDutyRatePct, extraRevenueEur, allocFreight, allocOrigin, allocDestination, allocExtra,
+                departurePort, destinationPort, receivingLocationId, groupVariants, expectedArrival,
+                receivedOn, paidTotalEur, stockBooked, paymentTerms, shippedOn, trackingReference,
+                createdBy, createdAt, notes, lines, inspectionCostEur, otherCosts, archivedAt, partnerCustomerId, partnerCostPct, partnerSharePct, allocSeparate, payPctOrdered, payPctShipped, payPctArrived, freightViaSupplier, clearance, inspectionViaSupplier);
+    }
+
+    /**
+     * Same order with this track &amp; trace reference and this departure day: the two things a bill of lading is
+     * taken over with. A form save never takes a departure day from outside (it keeps the stored one), so this
+     * is the one way a day read from a document reaches the order.
+     */
+    public PurchaseOrder withTracking(String trackingReference, LocalDate shippedOn) {
         return new PurchaseOrder(id, number, alias, supplierId, orderDate, status, containerType, cnyToUsd,
                 usdToEurGoods, usdToEurTransport, freightUsd, originCosts, originCurrency, destinationCostsEur,
                 defaultDutyRatePct, extraRevenueEur, allocFreight, allocOrigin, allocDestination, allocExtra,

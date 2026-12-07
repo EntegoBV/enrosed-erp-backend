@@ -28,7 +28,14 @@ import java.util.Objects;
  * Freight follows the order's explicit strategy: the destination-country
  * tariff per pallet, an own rate per cubic metre, or one fixed total.
  * Physical packing stays separate: palletised and loose-carton loads both
- * retain their outer-carton CBM.
+ * retain their outer-carton CBM. A Deense kar counts karren on its own spec
+ * (the context's pallet) but is never billed per pallet: its freight is
+ * filled in by hand.
+ *
+ * The floor the load is counted on is chosen here, once per pricing ({@link #floorFor}): the
+ * context's pallet with the document's own spill, or the same pallet without it when the spill
+ * would cost a pallet. Every figure of one answer comes from that one floor, and
+ * totals.palletSpillCm names it.
  */
 @ApplicationScoped
 public class SalesPricingCalculator {
@@ -57,9 +64,9 @@ public class SalesPricingCalculator {
             /** No country minimum order value: a document made from partner meldingen bills what was sold. */
             boolean minimumExempt
     ) {
-        /** A context without a rule prices a document that is not stored yet: a new one counts mixed. */
+        /** A context without a rule prices a document that is not stored yet: as a new one counts. */
         public Context {
-            palletRule = palletRule == null ? PalletCountRule.MIXED : palletRule;
+            palletRule = palletRule == null ? PalletCountRule.forNew() : palletRule;
         }
         public Context(Country country, Customer customer, PalletSpec pallet,
                        List<DiscountTier> lineTiers, List<DiscountTier> orderTiers,
@@ -133,6 +140,11 @@ public class SalesPricingCalculator {
                 || split.vatRatePct().compareTo(context.vat().ratePct()) != 0))
             throw new be.enrosed.shared.BusinessRuleException("De vastgelegde orderverdeling past niet bij de huidige producten of btw-gegevens; controleer de oorspronkelijke bestelling");
 
+        /* The one floor of this answer: with the document's spill, or without it where the spill would
+           cost a pallet (floorFor). Nothing below reads context.pallet() again. */
+        Floor floor = floorFor(order, productsById, context);
+        PalletSpec spec = floor.pallet();
+
         List<PricedOrder.Line> lines = new ArrayList<>();
         List<PalletCalculator.Load> palletInput = new ArrayList<>();
         List<String> withoutCost = new ArrayList<>();
@@ -165,7 +177,7 @@ public class SalesPricingCalculator {
                here, so what you see on screen is what actually goes out the door. A part carton
                still ships, and counts for volume, weight and pallets, as one full carton. */
             /* A partner deal follows the container: the pieces it holds, not a full last step. */
-            boolean exact = order.isPartnerDeal() || order.markupMode() == MarkupMode.CONTAINER_COST || allocated != null;
+            boolean exact = exactPieces(order, allocated != null);
             int step = exact ? 1 : unitsPerOrderStep(line, product);
             int quantity = chargedQuantity(line, product, exact);
             int cartons = carton.cartonsFor(quantity);
@@ -173,20 +185,19 @@ public class SalesPricingCalculator {
             boolean validOuterCarton = hasValidOuterCarton(carton);
             if (quantity > 0 && !validOuterCarton) withoutCartonDimensions.add(product.sku());
 
-            PalletCalculator.Fit fit = palletised
-                    ? pallets.fit(carton, context.pallet())
-                    : PalletCalculator.Fit.none("losse dozen");
+            /* The line's omdozen on the chosen floor, built as floorFor builds them (loadOn). */
+            PalletCalculator.Load load = palletised ? loadOn(spec, product, carton, cartons) : null;
+            PalletCalculator.Fit fit = load != null ? load.fit() : PalletCalculator.Fit.none("losse dozen");
             if (palletised && quantity > 0 && fit.cartonsPerPallet() <= 0) {
                 withoutPalletFit.add(product.sku());
                 if (!hasCartonSize(carton)) withoutPalletFitSize.add(product.sku());
             }
             int linePallets = palletised
                     ? pallets.palletsFor(cartons, fit.cartonsPerPallet()) : 0;
-            if (palletised) palletInput.add(new PalletCalculator.Load(product.id(), cartons, fit,
-                    carton.dimensions() == null ? null : carton.dimensions().heightCm(), carton.weightKg()));
+            if (load != null) palletInput.add(load);
             int usedPalletLayers = palletised ? usedPalletLayers(fit, cartons) : 0;
-            BigDecimal calculatedPalletHeight = palletised
-                    ? calculatedPalletHeight(carton, context.pallet(), usedPalletLayers)
+            BigDecimal calculatedPalletHeight = load != null
+                    ? calculatedPalletHeight(load.cartonHeightCm(), spec, usedPalletLayers)
                     : BigDecimal.ZERO;
 
             /* Keep exact carton volume for totals and per-CBM freight. Only
@@ -309,18 +320,21 @@ public class SalesPricingCalculator {
         BigDecimal goodsTotal = split == null ? afterOrderTier.subtract(extraDiscount) : split.goodsTotal();
 
         /* ---- vracht per pallet ----------------------------------------- */
-        PalletCalculator.OrderPallets palletCounts = palletised
-                ? pallets.forOrder(palletInput, context.pallet(), context.palletRule())
-                : PalletCalculator.OrderPallets.NONE;
+        /* Counted once: where choosing the floor already counted these same loads on it, that count stands. */
+        PalletCalculator.OrderPallets palletCounts = !palletised ? PalletCalculator.OrderPallets.NONE
+                : floor.counted() != null ? floor.counted()
+                : pallets.forOrder(palletInput, spec, context.palletRule());
         Country country = context.country();
 
         /* Hand-built pallets take over the freight count the moment they
            exist: the seller laid out the load and knows better than the
            formula. Cartons left off any pallet are reported, not silently
            re-added - the warning on screen is the guard rail. Without them
-           the automatic count follows the document's rule: mixed pallets,
-           or every product on pallets of its own on a document that left
-           concept before 2026-11-04. */
+           the automatic count follows the document's rule: PACKED (made
+           since 2026-11-25) loads the pallets one after the other, each as
+           full as it goes; MIXED stacks whole layers per product; STRICT
+           (left concept before 2026-11-04) puts every product on pallets of
+           its own. */
         int manualPallets = palletised ? order.pallets().size() : 0;
         int assignedCartons = order.pallets().stream()
                 .flatMap(pallet -> pallet.items().stream())
@@ -338,9 +352,14 @@ public class SalesPricingCalculator {
         boolean hasShipment = cartonsTotal > 0;
         if (country != null && hasShipment && !automaticDiscountsExcluded(order)) handling = Money.nz(country.handling());
 
+        /* A Deense kar is never billed per pallet: the country tariff and the staffels count pallets
+           (the staffels know Euro, Blok and Half only), so its freight is filled in by hand (Vast
+           bedrag). A save never leaves a kar on either; should one be found, it gets no amount and
+           its freight reads as open (freightPricingIssue), never as karren billed as europallets. */
+        boolean kar = order.palletProfile().isKar();
         switch (order.freightPricingStrategy()) {
             case COUNTRY_PALLET -> {
-                if (country != null && palletsForFreight > 0) {
+                if (!kar && country != null && palletsForFreight > 0) {
                     BigDecimal byPallet = Money.nz(country.freightPerPallet())
                             .multiply(BigDecimal.valueOf(palletsForFreight));
                     BigDecimal minimum = Money.nz(country.minFreight());
@@ -362,20 +381,14 @@ public class SalesPricingCalculator {
                 be.enrosed.shipping.domain.Carrier carrier = context.carrier();
                 String postcode = context.customer() == null
                         ? null : context.customer().postalCode();
-                if (carrier == null) {
+                be.enrosed.shipping.domain.CarrierPricing.PalletKind kind = staffelKind(order.palletProfile());
+                if (kind == null) {
+                    /* A Deense kar: no staffel prices it (see above); freightPricingIssue names the open freight. */
+                } else if (carrier == null) {
                     carrierFreightIssue = "Kies een verzendorganisatie voor de staffelvracht";
                 } else if (palletsForFreight <= 0) {
                     carrierFreightIssue = "De staffel rekent per pallet; dit order heeft er geen";
                 } else {
-                    be.enrosed.shipping.domain.CarrierPricing.PalletKind kind =
-                            switch (order.palletProfile()) {
-                                case BLOCK_120X100 -> be.enrosed.shipping.domain
-                                        .CarrierPricing.PalletKind.BLOCKPALLET;
-                                case HALF_80X60 -> be.enrosed.shipping.domain
-                                        .CarrierPricing.PalletKind.HALF_PALLET;
-                                default -> be.enrosed.shipping.domain
-                                        .CarrierPricing.PalletKind.EUROPALLET;
-                            };
                     be.enrosed.shipping.domain.CarrierQuote quote =
                             be.enrosed.shipping.domain.CarrierPricing.quote(carrier,
                                     order.countryCode(), postcode, palletsForFreight, kind,
@@ -407,8 +420,10 @@ public class SalesPricingCalculator {
            a per-pallet freight: that freight reads as open, never as a silently low or zero amount.
            Hand-built pallets are billed as they stand; an agreed split keeps its own freight. Only
            on a concept that was never sent: a document that left concept keeps the validation it
-           was sent or issued with, its freight shown and its transport saves accepted as before. */
-        String palletFitIssue = palletised && manualPallets == 0 && split == null
+           was sent or issued with, its freight shown and its transport saves accepted as before.
+           Never on a Deense kar, which no per-pallet freight prices: what fits no kar is listed in
+           productsWithoutPalletFit and refused at sending (SalesOrderService.validateLogisticsReady). */
+        String palletFitIssue = palletised && !kar && manualPallets == 0 && split == null
                 && order.status() == QuoteStatus.CONCEPT && order.sentAt() == null
                 && order.freight() != FreightState.TE_BEPALEN && !withoutPalletFit.isEmpty()
                 && (order.freightPricingStrategy() == FreightPricingStrategy.COUNTRY_PALLET
@@ -419,17 +434,30 @@ public class SalesPricingCalculator {
             freight = split.freight(); handling = split.handling();
             freightIsMinimum = false; carrierFreightIssue = null;
         }
+        /* A service (SalesVatChoice.SERVICE, a document without product lines) ships nothing: no
+           freight, no handling, and no freight left to settle. */
+        boolean service = context.vat() != null && context.vat().treatment().isService();
+        if (service) {
+            freight = BigDecimal.ZERO; handling = BigDecimal.ZERO;
+            freightIsMinimum = false; carrierFreightIssue = null; palletFitIssue = null;
+        }
 
         /* The free lines count in the total as they stand: no tier, no order
-           discount, no cost against them. The minimum order value and the
-           margin keep reading the products alone. */
+           discount, no cost against them. The margin keeps reading the
+           products alone. Toward the minimum order value a free line counts
+           when it adds to the order (a custom line sold on its own, assembly);
+           a negative one (a lump-sum discount, a slotfactuur's advance
+           deduction) never lowers it, so no document that met the minimum
+           stops meeting it. */
         List<PricedOrder.ExtraLine> extraLines = new ArrayList<>();
         BigDecimal extraLinesTotal = BigDecimal.ZERO;
+        BigDecimal extraLinesTowardMinimum = BigDecimal.ZERO;
         for (SalesExtraLine extra : order.extraLines()) {
             BigDecimal lineTotal = extra.total();
             extraLines.add(new PricedOrder.ExtraLine(extra.description(), extra.quantity(),
                     Money.unit(Money.nz(extra.unitPriceEur())), lineTotal));
             extraLinesTotal = extraLinesTotal.add(lineTotal);
+            if (lineTotal.signum() > 0) extraLinesTowardMinimum = extraLinesTowardMinimum.add(lineTotal);
         }
 
         BigDecimal shipping = freight.add(handling);
@@ -445,15 +473,16 @@ public class SalesPricingCalculator {
         // Internal margin reconciles the same rounded goods and cost amounts shown to the operator.
         BigDecimal margin = Money.money(goodsTotal).subtract(Money.money(costTotal));
         BigDecimal minOrderValue = country == null ? BigDecimal.ZERO : Money.nz(country.minOrderValue());
-        if (order.isPartnerDeal() || order.isCreditNote() || context.minimumExempt()) minOrderValue = BigDecimal.ZERO;
+        if (order.isPartnerDeal() || order.isCreditNote() || context.minimumExempt() || service) minOrderValue = BigDecimal.ZERO;
         if (split != null && split.sourceMeetsMinimum()) minOrderValue = BigDecimal.ZERO;
-        boolean meetsMinimum = goodsTotal.compareTo(minOrderValue) >= 0 || order.isPartnerDeal() || order.isCreditNote()
-                || context.minimumExempt();
+        BigDecimal minimumBasis = goodsTotal.add(extraLinesTowardMinimum);
+        boolean meetsMinimum = minimumBasis.compareTo(minOrderValue) >= 0 || order.isPartnerDeal() || order.isCreditNote()
+                || context.minimumExempt() || service;
 
         PricedOrder.Totals totals = new PricedOrder.Totals(
                 pieces, cartonsTotal, palletCounts.strict(), palletCounts.optimised(),
                 manualPallets, unassignedCartons,
-                context.pallet().baseHeightCm(), context.pallet().maxHeightCm(),
+                spec.baseHeightCm(), spec.maxHeightCm(),
                 cbmTotal.setScale(3, RoundingMode.HALF_UP), weightTotal.setScale(1, RoundingMode.HALF_UP),
                 Money.money(gross), Money.money(lineDiscountTotal), Money.money(subtotal),
                 orderTierPct, Money.money(orderDiscount),
@@ -470,14 +499,18 @@ public class SalesPricingCalculator {
                         : BigDecimal.ZERO,
                 Money.money(margin.subtract(shipping)),
                 Money.money(extraLinesTotal),
-                context.palletRule(), palletCounts.automatic(), palletCounts.layout());
+                context.palletRule(), palletCounts.automatic(), palletCounts.layout(),
+                /* What every figure above loaded with: the spill of the chosen floor. 0 for a document
+                   without one, and 0 where the document stores a spill that would have cost a pallet
+                   (floorFor); the stored pick itself stays order.palletSpillCm and is never written from here. */
+                spec.spillCm());
 
         PricedOrder.Validation validation = new PricedOrder.Validation(
                 Money.money(minOrderValue), meetsMinimum,
-                meetsMinimum ? BigDecimal.ZERO : Money.money(minOrderValue.subtract(goodsTotal)),
+                meetsMinimum ? BigDecimal.ZERO : Money.money(minOrderValue.subtract(minimumBasis)),
                 !lines.isEmpty(), country != null, withoutCost,
                 withoutCartonDimensions, withoutPalletFit,
-                palletFitIssue != null ? palletFitIssue
+                service ? null : palletFitIssue != null ? palletFitIssue
                         : carrierFreightIssue != null ? carrierFreightIssue : freightPricingIssue(order));
 
         // Customer-visible line nets remain before the separately printed order discounts.
@@ -489,6 +522,85 @@ public class SalesPricingCalculator {
             finalLines.add(lines.get(index).withFinalMargin(finalCosts.get(index), finalNets.get(index)));
         }
         return new PricedOrder(finalLines, totals, validation, extraLines);
+    }
+
+    /**
+     * The floor one answer is priced on, and the automatic pallets when choosing it already counted
+     * them on it (null: not counted yet).
+     */
+    private record Floor(PalletSpec pallet, PalletCalculator.OrderPallets counted) {}
+
+    /**
+     * A spill never costs a pallet (main's rule of 2026-11-26, on Emre's "Je mag ook standaard
+     * maximaal 2cm spill doen": the spill is an allowance, a seller may always load inside the
+     * floor). The packer is a search, not an optimum, and a lying omdoos may stand up on a larger
+     * floor, so the same load now and then counts one pallet MORE with a spill than without (80
+     * omdozen of 56 x 47 x 10,5 cm + 17 of 58 x 58 x 58 cm on a europallet at 260 cm: 3 pallets
+     * without spill, 4 with 2 cm). Then the document is priced without its spill.
+     *
+     * The rule, a choice between two inputs of the counting classes, never a step inside them
+     * (PalletCalculator and PalletPacker stay frozen):
+     * - Only when the load goes on pallets or karren, the context's pallet carries a spill above 0
+     *   and the document has no hand-built pallets. A hand layout was made on a floor and is judged
+     *   on it by the ERP: such a document stays on its stored spill. A document without spill (every
+     *   one made before the spill existed) never comes here and costs no second count.
+     * - Only when the floor without spill takes every product the floor with spill takes. An omdoos
+     *   that stands on the pallet or kar only thanks to the spill (58 x 58 x 58 cm across a Deense
+     *   kar) would drop out of the count without it: fewer karren then is not the same load.
+     * - The automatic pallets are counted by the document's own rule (STRICT / MIXED / PACKED) with
+     *   the spill and without it. Fewer WITHOUT: the whole answer is priced on the floor without
+     *   spill (per layer, per pallet, layers, heights, strict and optimised, the layout, freight).
+     *   The same or more: with the spill.
+     * - One pallet cannot become fewer, so a load of at most one pallet is not counted again.
+     *
+     * Lines are priced once, on the floor returned; the count made here for that floor is handed on,
+     * so a document with a spill costs one extra count (PACKED: one more run of the packer), nothing
+     * else. Nothing is stored: order.palletSpillCm keeps the seller's pick, totals.palletSpillCm says
+     * which floor the figures came from, and the next pricing chooses again.
+     */
+    private Floor floorFor(SalesOrder order, Map<Long, Product> productsById, Context context) {
+        PalletSpec own = context.pallet();
+        if (order.loadMode() != LoadMode.PALLETS || own.spillCm().signum() <= 0 || !order.pallets().isEmpty())
+            return new Floor(own, null);
+        PalletSpec nominal = own.withSpill(null, false);
+        boolean exact = exactPieces(order, context.splitPricing() != null);
+        List<PalletCalculator.Load> withSpill = new ArrayList<>();
+        List<PalletCalculator.Load> without = new ArrayList<>();
+        for (SalesOrderLine line : order.lines()) {
+            Product product = productsById.get(line.productId());
+            if (product == null) continue;
+            Carton carton = product.carton() == null ? Carton.empty() : product.carton();
+            int cartons = carton.cartonsFor(chargedQuantity(line, product, exact));
+            PalletCalculator.Load spilled = loadOn(own, product, carton, cartons);
+            PalletCalculator.Load flat = loadOn(nominal, product, carton, cartons);
+            if (spilled.fit().cartonsPerPallet() > 0 && flat.fit().cartonsPerPallet() <= 0) return new Floor(own, null);
+            withSpill.add(spilled);
+            without.add(flat);
+        }
+        PalletCalculator.OrderPallets counted = pallets.forOrder(withSpill, own, context.palletRule());
+        if (counted.automatic() <= 1) return new Floor(own, counted);
+        PalletCalculator.OrderPallets flatCount = pallets.forOrder(without, nominal, context.palletRule());
+        return flatCount.automatic() < counted.automatic() ? new Floor(nominal, flatCount) : new Floor(own, counted);
+    }
+
+    /**
+     * One line's omdozen as the stacking sees them on a floor: how they fit it and one layer's
+     * height, the size that stands up, also when the carton had to be laid down. The one place a
+     * load is built, so the count that chooses the floor and the lines priced on it read the same.
+     */
+    private PalletCalculator.Load loadOn(PalletSpec pallet, Product product, Carton carton, int cartons) {
+        PalletCalculator.Fit fit = pallets.fit(carton, pallet);
+        BigDecimal layerHeight = fit.layerHeightCm() != null ? fit.layerHeightCm()
+                : carton.dimensions() == null ? null : carton.dimensions().heightCm();
+        return new PalletCalculator.Load(product.id(), cartons, fit, layerHeight, carton.weightKg(), carton.dimensions());
+    }
+
+    /**
+     * Whether a document keeps exact pieces instead of rounding each line up to its step: a partner
+     * deal and a container-cost document follow the container, a split part its allocation.
+     */
+    private static boolean exactPieces(SalesOrder order, boolean allocated) {
+        return order.isPartnerDeal() || order.markupMode() == MarkupMode.CONTAINER_COST || allocated;
     }
 
     private static boolean automaticDiscountsExcluded(SalesOrder order) {
@@ -538,12 +650,34 @@ public class SalesPricingCalculator {
                 + " kies een ander palletprofiel of een hogere maximale pallethoogte";
     }
 
+    /**
+     * Why a Deense kar's freight is open while it is on the country tariff or a staffel: both price per
+     * pallet, so the freight of a kar is filled in by hand (Emre, 2026-11-25: "Vracht met de hand").
+     */
+    static final String KAR_FREIGHT_BY_HAND = "Bij een Deense kar vul je de vracht met de hand in (Vast bedrag)";
+
+    /** Whether this freight basis bills per pallet: the country tariff and the carrier staffels. */
+    static boolean perPallet(FreightPricingStrategy strategy) {
+        return strategy == FreightPricingStrategy.COUNTRY_PALLET || strategy == FreightPricingStrategy.CARRIER;
+    }
+
+    /** The staffel's pallet kind of a profile; none for the Deense kar, which no staffel prices. */
+    private static be.enrosed.shipping.domain.CarrierPricing.PalletKind staffelKind(PalletProfile profile) {
+        return switch (profile) {
+            case EURO_120X80 -> be.enrosed.shipping.domain.CarrierPricing.PalletKind.EUROPALLET;
+            case BLOCK_120X100 -> be.enrosed.shipping.domain.CarrierPricing.PalletKind.BLOCKPALLET;
+            case HALF_80X60 -> be.enrosed.shipping.domain.CarrierPricing.PalletKind.HALF_PALLET;
+            case DEENSE_KAR -> null;
+        };
+    }
+
     private static String freightPricingIssue(SalesOrder order) {
         if (order.freight() == FreightState.TE_BEPALEN) return null;
         if (order.loadMode() == LoadMode.LOOSE_CARTONS
                 && order.freightPricingStrategy() == FreightPricingStrategy.COUNTRY_PALLET) {
             return "Kies bij losse dozen vracht per CBM of een vast vrachtbedrag";
         }
+        if (order.palletProfile().isKar() && perPallet(order.freightPricingStrategy())) return KAR_FREIGHT_BY_HAND;
         if (order.freightPricingStrategy() == FreightPricingStrategy.PER_CBM
                 && (order.freightRatePerCbmEur() == null
                     || order.freightRatePerCbmEur().signum() <= 0)) {
@@ -571,15 +705,10 @@ public class SalesPricingCalculator {
         return (onTallestPallet + fit.perLayer() - 1) / fit.perLayer();
     }
 
-    /** Tallest pallet needed by this line, not always a completely full pallet. */
-    private static BigDecimal calculatedPalletHeight(Carton carton, PalletSpec pallet,
-                                                     int usedLayers) {
-        if (usedLayers <= 0 || carton == null || carton.dimensions() == null
-                || !positive(carton.dimensions().heightCm())) {
-            return BigDecimal.ZERO;
-        }
-        return pallet.baseHeightCm().add(carton.dimensions().heightCm()
-                .multiply(BigDecimal.valueOf(usedLayers)));
+    /** Tallest pallet needed by this line, not always a completely full pallet; {@code layerHeight} as the fit stands it. */
+    private static BigDecimal calculatedPalletHeight(BigDecimal layerHeight, PalletSpec pallet, int usedLayers) {
+        if (usedLayers <= 0 || !positive(layerHeight)) return BigDecimal.ZERO;
+        return pallet.baseHeightCm().add(layerHeight.multiply(BigDecimal.valueOf(usedLayers)));
     }
 
     /**

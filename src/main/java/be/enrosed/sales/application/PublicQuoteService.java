@@ -66,6 +66,10 @@ public class PublicQuoteService {
     @Inject
     jakarta.enterprise.inject.Instance<CustomerPriceService> customerPrices;
 
+    /** The website price switch, to store with a visitor's request whether it showed them prices; absent means not known. */
+    @Inject
+    jakarta.enterprise.inject.Instance<be.enrosed.catalog.application.WebsitePriceVisibility> websitePrices;
+
     public PublicQuoteService(ProductService products, StockService stock,
                               CountryService countries,
                               CustomerService customers, SalesOrderService salesOrders,
@@ -206,7 +210,7 @@ public class PublicQuoteService {
         Stored stored = store(request, prepared, buyer.id(), loginRequested
                 ? List.of(WebsiteQuoteLoginRequested.NOTE_MARKER
                         + " De klant vraagt ook een login; goedkeuren bij Login-aanvragen.")
-                : List.of());
+                : List.of(), visitorSeesPrices());
         /* Observed after the commit only: a login request never rolls back the quote, and a
            rolled-back quote leaves no login request. */
         if (loginRequested && loginRequestedEvent != null) {
@@ -252,7 +256,16 @@ public class PublicQuoteService {
             notes.add("Contact op aanvraag: " + withoutBrackets(contact)
                     + (phone == null ? "" : " · " + withoutBrackets(phone)));
         }
-        return store(request, prepared, buyer.id(), notes).response;
+        /* A logged-in customer always sees prices: their own, else the list (CustomerQuoteResource ignores the switch). */
+        return store(request, prepared, buyer.id(), notes, true).response;
+    }
+
+    /**
+     * Whether the quote page shows a visitor without login prices right now: the website price switch, as
+     * PublicQuoteResource applies it to every anonymous answer. Null when the switch cannot be read.
+     */
+    private Boolean visitorSeesPrices() {
+        return websitePrices == null || !websitePrices.isResolvable() ? null : websitePrices.get().pricesVisible();
     }
 
     /**
@@ -260,7 +273,7 @@ public class PublicQuoteService {
      * customer record, delivered at the typed address. {@code changing} is the stored order
      * being changed, null for a new one: its products keep the price they were ordered at and
      * its pallets count by its own rule, so the estimate, the stored change and its ordered
-     * terms agree; a new order counts mixed, as it will be made.
+     * terms agree; a new order counts as it will be made (PalletCountRule.forNew, PACKED since 2026-11-25).
      */
     public EstimateResponse previewOrder(OrderPreviewRequest request, long customerId, SalesOrder changing) {
         if (request == null) throw new PublicQuoteValidationException(Map.of("request", "REQUIRED"));
@@ -333,7 +346,8 @@ public class PublicQuoteService {
                 prepared.fulfillment == Fulfillment.PICKUP ? "EXW" : "DAP");
         SalesOrder saved = salesOrders.updateByCustomer(created.id(),
                 orderDocument(created, request, prepared, buyer, accountEmail, Map.of()));
-        salesOrders.captureCustomerRequest(created.id());
+        /* A logged-in customer orders at the prices the order page showed them. */
+        salesOrders.captureCustomerRequest(created.id(), true);
         return saved;
     }
 
@@ -413,7 +427,8 @@ public class PublicQuoteService {
                 internal.toString(),
                 base.deliveryTerms(),
                 prepared.shippingAvailable ? FreightState.BEREKEND : FreightState.TE_BEPALEN,
-                /* The order keeps the pallet height it was made with, also when the customer changes it. */
+                /* The order keeps the pallet height it was made with, also when the customer changes it; its
+                   spill too: this document sends none, and a save without one keeps the stored spill. */
                 null, LoadMode.PALLETS, PalletProfile.EURO_120X80, base.maxPalletHeightCm(),
                 prepared.strategy, null,
                 prepared.carrier == null ? null : prepared.carrier.id(), null,
@@ -457,7 +472,7 @@ public class PublicQuoteService {
 
     /**
      * The one preparation of every order call; the VAT number is the record's and is not judged.
-     * A change prices with the stored order's kept prices and pallet count rule, a new order mixed.
+     * A change prices with the stored order's kept prices and pallet count rule, a new order as a new document counts (forNew).
      */
     private Prepared prepareOrder(String language, String fulfillment, Long pickupLocationId,
                                   Destination destination, List<ItemRequest> items,
@@ -465,10 +480,12 @@ public class PublicQuoteService {
         return prepare(new PreviewRequest(language, fulfillment, customer.vatNumber(),
                         destination, items, pickupLocationId), false,
                 new OrderPricing(customer, keptUnitPrices(changing), keptPriceSources(changing),
-                        changing == null ? PalletCountRule.MIXED : salesOrders.palletRule(changing),
-                        /* A change keeps the stored order's height (a save keeps it too); its document is a europallet. */
+                        changing == null ? PalletCountRule.forNew() : salesOrders.palletRule(changing),
+                        /* A change keeps the stored order's height and spill (a save keeps them too); its document
+                           is a europallet. A new order counts on the standard pallet, standard spill included, as
+                           the document made for it stores both. */
                         changing == null ? settings.pallet()
-                                : settings.pallet(PalletProfile.EURO_120X80, changing.maxPalletHeightCm())),
+                                : settings.pallet(PalletProfile.EURO_120X80, changing.maxPalletHeightCm(), changing.palletSpillCm())),
                 customer.id());
     }
 
@@ -490,9 +507,12 @@ public class PublicQuoteService {
                 .getOptionalValue("enrosed.website.ordering.enabled", Boolean.class).orElse(true);
     }
 
-    /** Turns a validated request into the ERP draft quote of one customer, with frozen public prices. */
+    /**
+     * Turns a validated request into the ERP draft quote of one customer, with frozen public prices.
+     * {@code pricesShown}: whether the website showed the customer prices (null: not known), stored with the request.
+     */
     private Stored store(SubmitRequest request, Prepared prepared, long customerId,
-                         List<String> extraInternalNotes) {
+                         List<String> extraInternalNotes, Boolean pricesShown) {
         SalesOrder created = salesOrders.createWebsiteRequest(customerId, prepared.country.code(),
                 prepared.fulfillment == Fulfillment.PICKUP ? "EXW" : "DAP");
         Map<Long, PricedOrder.Line> pricedLines = prepared.priced.lines().stream()
@@ -533,7 +553,7 @@ public class PublicQuoteService {
                 DocumentType.OFFERTE, null, null, null, null, frozenLines, List.of(),
                 pickupSnapshot(prepared.pickupLocation));
         salesOrders.updateWebsiteRequest(created.id(), changes);
-        salesOrders.captureCustomerRequest(created.id());
+        salesOrders.captureCustomerRequest(created.id(), pricesShown);
         websiteQuoteReady.fire(new WebsiteQuotePushNotifier.Ready(
                 created.id(), created.number()));
         return new Stored(created, new SubmissionResponse(created.number(), "RECEIVED",
@@ -755,13 +775,14 @@ public class PublicQuoteService {
                 estimateCustomer, freightState);
         Map<Long, Product> byId = preparedItems.stream()
                 .map(item -> item.product).collect(Collectors.toMap(Product::id, Function.identity()));
-        /* The estimate of a request or a new order counts mixed pallets on the standard pallet, as the
-           document made from it will; the change of a stored order counts by that order's rule and height. */
+        /* The estimate of a request or a new order counts its pallets as a new document does (forNew, PACKED
+           since 2026-11-25) on the standard pallet, as the document made from it will; the change of a stored
+           order counts by that order's rule and height. */
         PricedOrder priced = pricing.price(estimate, byId, new SalesPricingCalculator.Context(
                 country, estimateCustomer, order == null ? settings.pallet() : order.pallet(), tiers.list(TierScope.LINE),
                 tiers.list(TierScope.ORDER),
                 vat.determine(country, order == null ? estimateCustomer : order.customer), carrier,
-                null, order == null ? PalletCountRule.MIXED : order.palletRule()));
+                null, order == null ? PalletCountRule.forNew() : order.palletRule()));
         boolean hasAllCartonData = preparedItems.stream()
                 .allMatch(item -> item.piecesPerCarton > 0);
         boolean shippingAvailable = fulfillment == Fulfillment.PICKUP
@@ -1063,7 +1084,7 @@ public class PublicQuoteService {
     /**
      * The customer record an order is priced on, the unit prices its stored lines keep with the
      * source of each, the rule its pallets count by and the pallet it stacks on: the stored
-     * order's rule and height for a change, MIXED and the standard pallet for a new order.
+     * order's rule and height for a change, a new document's rule (forNew) and the standard pallet for a new order.
      */
     private record OrderPricing(Customer customer, Map<Long, BigDecimal> keptUnitPrices, Map<Long, String> keptSources,
                                 PalletCountRule palletRule, PalletSpec pallet) {}

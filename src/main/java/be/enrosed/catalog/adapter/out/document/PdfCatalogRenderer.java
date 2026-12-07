@@ -59,6 +59,15 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
     private static final int MIN_OVERVIEW_ROWS_PER_PAGE = 6;
     /** The first layout, then compact, tight or bare sheets and fewer overview rows where they are needed. */
     private static final int MAX_BROCHURE_LAYOUTS = 5;
+    /**
+     * The compact catalogue's bottom page margin and the lines of footer note it holds above the brand
+     * line. Each line more makes the margin one note line (6.4 pt at 1.3, 3 mm) deeper; past three
+     * more the copy itself is too long and the margin stops growing.
+     */
+    private static final int COMPACT_FOOTER_MM = 20;
+    private static final int COMPACT_FOOTER_LINES = 3;
+    private static final int COMPACT_FOOTER_LINE_MM = 3;
+    private static final int COMPACT_FOOTER_MAX_EXTRA_LINES = 3;
     /** All chapters share the same restrained bordeaux brand palette. */
     private static final int TONE_COUNT = 1;
     /* Real four-variant families with complete translated sales copy still fit the compact
@@ -89,7 +98,6 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
     private final CatalogEditorialAssets editorial;
     private final ContentTranslationService content;
     private final StaffContactService staffContacts;
-    private final CataloguePallet pallets;
 
     public PdfCatalogRenderer(@Location("catalog.html") Template simpleTemplate,
                               @Location("catalog-brochure.html") Template brochureTemplate,
@@ -101,8 +109,7 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                               PdfImageEncoder imageEncoder,
                               CatalogEditorialAssets editorial,
                               ContentTranslationService content,
-                              StaffContactService staffContacts,
-                              CataloguePallet pallets) {
+                              StaffContactService staffContacts) {
         this.simpleTemplate = simpleTemplate;
         this.brochureTemplate = brochureTemplate;
         this.products = products;
@@ -114,40 +121,114 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         this.editorial = editorial;
         this.content = content;
         this.staffContacts = staffContacts;
-        this.pallets = pallets;
     }
 
-    /** One complete SKU-level row in the compact catalogue. */
-    public record Item(String sku, String name, String size, String colour, String variantSize,
-                       String barcodeInner, String barcodeOuter,
-                       int piecesPerCarton, String cartonSize, String hsCode, Integer piecesPer20Ft,
-                       String priceLabel, String displayPriceLabel, boolean inventoryKnown, Integer stockQuantity,
-                       PhotoLayout photos, boolean photosRequested, String cartonQuantityLabel, String capacity20FtLabel,
-                       /** "per bowl": what the piece price is per. */
-                       String perUnitLabel,
-                       /** "864 st. (72 omdozen)" on one europallet, or "-". */
-                       String palletLabel,
-                       /** "27.192 st." in one 40' HC, or "-". */
-                       String capacity40FtLabel) {
-        /** Keep every selected image in source order without a clipped mosaic or extra strip. */
-        public List<List<String>> photoRows() {
-            List<String> images = new ArrayList<>();
-            for (PhotoRow row : photos.rows()) {
-                for (PhotoTile tile : row.tiles()) images.add(tile.image());
-            }
-            images.addAll(photos.extras());
-            List<List<String>> rows = new ArrayList<>();
-            for (int index = 0; index < images.size(); index += 2) {
-                rows.add(List.copyOf(images.subList(index, Math.min(index + 2, images.size()))));
-            }
-            return List.copyOf(rows);
+    /**
+     * One product in the compact catalogue: the colours of a family that share everything printed
+     * above them (carton, pallet, kar, 20ft, 40ft and price). A family whose colours differ in one
+     * of those gives one product per set of equal colours, so every printed figure is true for
+     * every colour listed under it.
+     */
+    public record CompactProduct(
+            String name,
+            /** The Maat ("5.5*6cm"), empty when the colours have different ones: each colour then says its own. */
+            String size,
+            /** "6 × 6 × 5.5 cm" in B × D × H; distinct values joined. */
+            String productSize,
+            String hsCode,
+            /** "40 bowls", "24 pcs", "5 displays (40 roses)". */
+            String cartonQuantity,
+            /** "34 × 20 × 35 cm". */
+            String cartonSize,
+            /** "3,360 bowls" and "(84 cartons)" on one europallet; "-" and "" when unknown. */
+            String palletUnits, String palletCartons,
+            /** The same on one Deense kar. */
+            String karUnits, String karCartons,
+            String capacity20Ft, String capacity40Ft,
+            /** Null without prices. */
+            String priceLabel, String displayPriceLabel, String perUnitLabel,
+            /** Whether the colours get a photo cell: photos asked for and at least one colour has one. */
+            boolean photos,
+            List<CompactColour> colours,
+            /** The price is "Prijs op aanvraag": there is no unit to print after it. */
+            boolean priceOnRequest) {
+
+        public CompactProduct {
+            colours = List.copyOf(colours);
+        }
+
+        public CompactFigure carton() { return CompactFigure.of(cartonQuantity, cartonSize); }
+        public CompactFigure pallet() { return CompactFigure.of(palletUnits, palletCartons); }
+        public CompactFigure kar() { return CompactFigure.of(karUnits, karCartons); }
+        public CompactFigure gp() { return CompactFigure.of(capacity20Ft, ""); }
+        public CompactFigure hc() { return CompactFigure.of(capacity40Ft, ""); }
+
+        /** "Display (8 bowls)" of "Display (8 bowls): € 31,60"; null without a display price. */
+        public String displayPriceHead() {
+            int split = displayPriceSplit();
+            return split < 0 ? null : displayPriceLabel.substring(0, split);
+        }
+
+        public String displayPriceAmount() {
+            int split = displayPriceSplit();
+            return split < 0 ? null : displayPriceLabel.substring(split + 2);
+        }
+
+        private int displayPriceSplit() {
+            return displayPriceLabel == null ? -1 : displayPriceLabel.lastIndexOf(": ");
+        }
+
+        /** The card's layout follows it: one colour, two or three, four or more. */
+        public int colourCount() { return colours.size(); }
+
+        /** Every colour is out of stock: the card says so once, in its heading. */
+        public boolean allOutOfStock() {
+            return !colours.isEmpty() && colours.stream().allMatch(CompactColour::outOfStock);
         }
     }
 
-    public record Section(String number, String name, String description, List<List<Item>> rows) {
-        public List<Item> items() {
-            return rows.stream().flatMap(List::stream).toList();
+    /**
+     * One logistics figure of a compact product: "3.360 bowls" whole, and split into its number and its
+     * unit word so a layout can set them apart; the detail is the line under it ("(84 omdozen)", a size).
+     */
+    public record CompactFigure(String text, String number, String unit, String detail) {
+        private static final java.util.regex.Pattern LEADING_NUMBER =
+                java.util.regex.Pattern.compile("^([0-9](?:[0-9.,\\u00a0\\u202f ]*[0-9])?)\\s*(.*)$");
+
+        static CompactFigure of(String text, String detail) {
+            String value = text == null ? "" : text.strip();
+            java.util.regex.Matcher matcher = LEADING_NUMBER.matcher(value);
+            boolean split = matcher.matches();
+            return new CompactFigure(value, split ? matcher.group(1) : value, split ? matcher.group(2) : "",
+                    detail == null ? "" : detail);
         }
+
+        /** False for "-": nothing is known or nothing fits. */
+        public boolean known() {
+            return !text.isEmpty() && !"-".equals(text);
+        }
+    }
+
+    /** One colour (SKU) of a compact product. */
+    public record CompactColour(
+            /** "Cherry Pink", with " · 12x25" when the product's colours differ in Maat. */
+            String label,
+            /** The swatch colour, or null. */
+            String swatch,
+            String sku, String ean, String cartonEan,
+            /** The colour's own photo as a data URI, or null. */
+            String image,
+            boolean outOfStock) {
+        public boolean hasSwatch() {
+            return swatch != null && !swatch.isBlank();
+        }
+    }
+
+    public record CompactSection(String number, String name, String description, List<CompactProduct> products) {
+        public CompactSection {
+            products = List.copyOf(products);
+        }
+
     }
 
     public record BrochureVariant(
@@ -156,14 +237,25 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
             String ean, String priceLabel, String image, String gpCapacity, String displayPriceLabel, String cartonQuantityLabel,
             String perUnitLabel,
             /** Units on one europallet and in one 40' HC, worded like the 20ft figure; "-" when unknown. */
-            String palletCapacity, String hcCapacity) {
+            String palletCapacity, String hcCapacity,
+            /** Units on one Deense kar, worded the same; "-" when unknown. */
+            String karCapacity) {
+        public BrochureVariant(String sku, String name, String colour, String size, String colourHex,
+                               String productSize, String cartonSize, int piecesPerCarton,
+                               String ean, String priceLabel, String image, String gpCapacity,
+                               String displayPriceLabel, String cartonQuantityLabel, String perUnitLabel,
+                               String palletCapacity, String hcCapacity) {
+            this(sku, name, colour, size, colourHex, productSize, cartonSize, piecesPerCarton,
+                    ean, priceLabel, image, gpCapacity, displayPriceLabel, cartonQuantityLabel, perUnitLabel,
+                    palletCapacity, hcCapacity, "-");
+        }
         public BrochureVariant(String sku, String name, String colour, String size, String colourHex,
                                String productSize, String cartonSize, int piecesPerCarton,
                                String ean, String priceLabel, String image, String gpCapacity,
                                String displayPriceLabel, String cartonQuantityLabel, String perUnitLabel) {
             this(sku, name, colour, size, colourHex, productSize, cartonSize, piecesPerCarton,
                     ean, priceLabel, image, gpCapacity, displayPriceLabel, cartonQuantityLabel, perUnitLabel,
-                    "-", "-");
+                    "-", "-", "-");
         }
         public BrochureVariant(String sku, String name, String colour, String size, String colourHex,
                                String productSize, String cartonSize, int piecesPerCarton,
@@ -196,10 +288,11 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
     /** One line of the specification block: a translated label and its value. */
     public record SpecRow(String label, String value) {}
 
-    /** Whether the variants differ in any of pallet, 20ft and 40ft, as their table cells word them. */
+    /** Whether the variants differ in any of pallet, kar, 20ft and 40ft, as their table cells word them. */
     static boolean capacitiesDiffer(List<BrochureVariant> variants) {
         return variants != null && variants.size() > 1
                 && (distinctCount(variants, BrochureVariant::palletCapacity) > 1
+                || distinctCount(variants, BrochureVariant::karCapacity) > 1
                 || distinctCount(variants, BrochureVariant::gpCapacity) > 1
                 || distinctCount(variants, BrochureVariant::hcCapacity) > 1);
     }
@@ -447,7 +540,16 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                              String productSize, String packaging, String carton, String cartonPieces,
                              String cbm, String hcCapacity, String ean, String gpCapacity,
                              /** Units on one europallet; printed with 20ft and 40ft, "-" when unknown. */
-                             String palletCapacity) {
+                             String palletCapacity,
+                             /** Units on one Deense kar, printed after the pallet; "-" when unknown. */
+                             String karCapacity) {
+        public RangeFacts(String skuLabel, List<ColourDot> colours, String colourLabel, String sizeLabel,
+                          String productSize, String packaging, String carton, String cartonPieces,
+                          String cbm, String hcCapacity, String ean, String gpCapacity, String palletCapacity) {
+            this(skuLabel, colours, colourLabel, sizeLabel, productSize, packaging, carton,
+                    cartonPieces, cbm, hcCapacity, ean, gpCapacity, palletCapacity, "-");
+        }
+
         public RangeFacts(String skuLabel, List<ColourDot> colours, String colourLabel, String sizeLabel,
                           String productSize, String packaging, String carton, String cartonPieces,
                           String cbm, String hcCapacity, String ean, String gpCapacity) {
@@ -510,7 +612,7 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         if (catalog.request().resolvedLayout() == CatalogExportService.Layout.BROCHURE) {
             return new Document(fileName(catalog), brochurePdf(catalog), "application/pdf");
         }
-        return new Document(fileName(catalog), fonts.render(renderHtml(catalog)), "application/pdf");
+        return new Document(fileName(catalog), compactPdf(catalog), "application/pdf");
     }
 
     /**
@@ -528,14 +630,29 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
     }
 
     /**
-     * Package-visible for focused template tests without extracting text from compressed PDFs.
-     * Family sheets appear as first laid out; {@link #render} still makes overlong ones compact.
+     * The compact catalogue's footer note stands in the bottom page margin, which does not grow with
+     * its text. The layout is read before the PDF is written; a note that runs past the lines the
+     * margin holds (CompactFooterFit says when) is laid out again with a deeper margin, reusing the
+     * photos already prepared, so the brand line and the page number never reach the paper edge.
+     * Every other compact PDF is written from its first layout, as before.
      */
-    String renderHtml(CatalogExportService.Model catalog) {
+    private byte[] compactPdf(CatalogExportService.Model catalog) {
         requireCompleteCopy(catalog);
-        return catalog.request().resolvedLayout() == CatalogExportService.Layout.BROCHURE
-                ? brochureHtml(catalog, new PhotoResolver(), Set.of(), Set.of(), Set.of(), OVERVIEW_ROWS_PER_PAGE)
-                : simpleHtml(catalog);
+        PhotoResolver photos = new PhotoResolver();
+        int[] noteLines = new int[1];
+        Optional<byte[]> pdf = fonts.render(simpleHtml(catalog, photos, 0), laidOut -> {
+            noteLines[0] = CompactFooterFit.noteLines(laidOut);
+            return noteLines[0] <= COMPACT_FOOTER_LINES;
+        });
+        if (pdf.isPresent()) return pdf.get();
+        int extraLines = noteLines[0] - COMPACT_FOOTER_LINES;
+        if (extraLines > COMPACT_FOOTER_MAX_EXTRA_LINES) {
+            LOG.warnf("De voetnoot van het compacte overzicht telt %d regels; kort de teksten in", (Object) noteLines[0]);
+            extraLines = COMPACT_FOOTER_MAX_EXTRA_LINES;
+        }
+        LOG.infof("De voetnoot van het compacte overzicht telt %d regels; opnieuw met %d mm meer ondermarge",
+                (Object) noteLines[0], (Object) (extraLines * COMPACT_FOOTER_LINE_MM));
+        return fonts.render(simpleHtml(catalog, photos, extraLines));
     }
 
     /**
@@ -627,11 +744,11 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         return strictMissing(catalog, catalogLanguage(catalog.request().language()));
     }
 
-    private String simpleHtml(CatalogExportService.Model catalog) {
+    /** {@code extraFooterLines}: the lines of footer note past the three the bottom margin holds (compactPdf). */
+    private String simpleHtml(CatalogExportService.Model catalog, PhotoResolver photos, int extraFooterLines) {
         CatalogExportService.Request request = catalog.request();
         Language language = catalogLanguage(request.language());
         Map<String, String> copy = catalogCopy(language);
-        PhotoResolver photos = new PhotoResolver();
         Set<Long> catalogueFamilyPhotoIds = catalog.families().stream()
                 .map(CatalogExportService.FamilyGroup::content)
                 .filter(Objects::nonNull)
@@ -639,35 +756,52 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                 .map(CatalogFamilyReader.GalleryPhoto::id)
                 .filter(Objects::nonNull)
                 .collect(java.util.stream.Collectors.toUnmodifiableSet());
+        /* The pallet and the kar of THIS export (its own heights and spill, or the standard). */
+        CataloguePallet.Loads loads = catalog.loads();
+        java.util.function.Function<CatalogExportService.FamilyGroup, List<CompactProduct>> compact = group ->
+                compactProducts(group, language, request, catalog.prices(), loads, photos, copy,
+                        catalogueFamilyPhotoIds);
 
-        List<Section> sections;
+        List<CompactSection> sections = new ArrayList<>();
         if (request.resolvedPreserveProductOrder()) {
-            sections = orderedSimpleSections(catalog, language, request, photos, copy, catalogueFamilyPhotoIds);
+            /* Category transitions label the requested order instead of sorting its family blocks. */
+            List<CompactProduct> products = new ArrayList<>();
+            String previousKey = null;
+            Category previousCategory = null;
+            for (CatalogExportService.FamilyGroup group : catalog.families()) {
+                String key = categoryKey(group.category(), group.content());
+                if (!products.isEmpty() && !Objects.equals(previousKey, key)) {
+                    sections.add(compactSection(sections.size() + 1, previousCategory, products, language));
+                    products = new ArrayList<>();
+                }
+                products.addAll(compact.apply(group));
+                previousKey = key;
+                previousCategory = group.category();
+            }
+            if (!products.isEmpty()) {
+                sections.add(compactSection(sections.size() + 1, previousCategory, products, language));
+            }
         } else {
-            Map<Long, List<Item>> byCategory = new LinkedHashMap<>();
+            Map<Long, List<CompactProduct>> byCategory = new LinkedHashMap<>();
             List<Category> ordered = catalog.categoriesById().values().stream()
                     .sorted(Comparator.comparingInt(Category::position))
                     .toList();
             for (Category category : ordered) byCategory.put(category.id(), new ArrayList<>());
-            List<Item> uncategorised = new ArrayList<>();
-            for (Product product : catalog.products()) {
-                Item item = simpleItem(
-                        product, language, request, catalog.prices(), photos, copy, catalogueFamilyPhotoIds);
-                List<Item> bucket = product.categoryId() == null
-                        ? uncategorised : byCategory.get(product.categoryId());
-                (bucket == null ? uncategorised : bucket).add(item);
+            List<CompactProduct> uncategorised = new ArrayList<>();
+            for (CatalogExportService.FamilyGroup group : catalog.families()) {
+                List<CompactProduct> bucket = group.category() == null
+                        ? uncategorised : byCategory.get(group.category().id());
+                (bucket == null ? uncategorised : bucket).addAll(compact.apply(group));
             }
-
-            sections = new ArrayList<>();
             int chapter = 1;
             for (Category category : ordered) {
-                List<Item> items = byCategory.get(category.id());
-                if (items.isEmpty()) continue;
-                sections.add(new Section(twoDigits(chapter++), category.nameIn(language),
-                        category.descriptionIn(language), chunk(items)));
+                List<CompactProduct> products = byCategory.get(category.id());
+                if (products.isEmpty()) continue;
+                sections.add(new CompactSection(twoDigits(chapter++), category.nameIn(language),
+                        category.descriptionIn(language), products));
             }
             if (!uncategorised.isEmpty()) {
-                sections.add(new Section(twoDigits(chapter), null, null, chunk(uncategorised)));
+                sections.add(new CompactSection(twoDigits(chapter), null, null, uncategorised));
             }
         }
 
@@ -688,50 +822,54 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                 .data("logo", editorial.image("logo-gold.png"))
                 .data("company", profile)
                 .data("catalogContacts", staffContacts.catalogContacts())
-                .data("palletBasis", palletBasis(language, copy))
+                .data("footerRoomMm", COMPACT_FOOTER_MM + extraFooterLines * COMPACT_FOOTER_LINE_MM)
+                .data("icons", compactIcons())
                 .data("recipientLine", recipientLine(catalog, copy, RECIPIENT_LINE_CHARS))
                 /* The running header is one line: a long name is cut shorter there. */
                 .data("recipientShort", catalog.recipient() == null ? ""
                         : clamp(catalog.recipient().name(), RECIPIENT_HEADER_CHARS))
                 .data("validityLine", validityLine(catalog, language, copy))
-                /* Every page says whose prices these are; an anonymous list keeps its footer as it was. */
-                .data("priceBasis", catalog.recipient() != null && request.includePrices()
-                        ? priceBasis(catalog, namedUnits, copy) : "")
+                .data("footerNote", compactFooterNote(catalog, loads, namedUnits, language, copy))
                 .data("copy", copy)
                 .render();
     }
 
-    /** Category transitions label the requested order instead of sorting its family blocks. */
-    private List<Section> orderedSimpleSections(
-            CatalogExportService.Model catalog, Language language,
-            CatalogExportService.Request request, PhotoResolver photos,
-            Map<String, String> copy, Set<Long> catalogueFamilyPhotoIds) {
-        List<Section> sections = new ArrayList<>();
-        List<Item> items = new ArrayList<>();
-        String previousKey = null;
-        Category previousCategory = null;
-        for (CatalogExportService.FamilyGroup group : catalog.families()) {
-            String key = categoryKey(group.category(), group.content());
-            if (!items.isEmpty() && !Objects.equals(previousKey, key)) {
-                sections.add(simpleSection(sections.size() + 1, previousCategory, items, language));
-                items = new ArrayList<>();
-            }
-            for (Product product : group.variants()) {
-                items.add(simpleItem(product, language, request, catalog.prices(), photos, copy,
-                        catalogueFamilyPhotoIds));
-            }
-            previousKey = key;
-            previousCategory = group.category();
+    /**
+     * The note on every compact page, one text so the footer and its measuring copy cannot differ:
+     * whose prices these are and until when (a price list for a recipient; an anonymous list keeps
+     * its footer as it was), the standing sentence, then what the per-pallet and per-kar figures
+     * assume.
+     */
+    private static String compactFooterNote(CatalogExportService.Model catalog, CataloguePallet.Loads loads,
+                                            boolean namedUnits, Language language, Map<String, String> copy) {
+        StringBuilder note = new StringBuilder();
+        if (catalog.recipient() != null && catalog.request().includePrices()) {
+            note.append(priceBasis(catalog, namedUnits, copy)).append(' ');
         }
-        if (!items.isEmpty()) {
-            sections.add(simpleSection(sections.size() + 1, previousCategory, items, language));
-        }
-        return List.copyOf(sections);
+        String validity = validityLine(catalog, language, copy);
+        if (present(validity)) note.append(validity).append(". ");
+        return note.append(copy(copy, "catalog.simple.footer")).append(' ')
+                .append(palletBasis(loads.pallet(), language, copy)).append(' ')
+                .append(karBasis(loads.kar(), language, copy)).toString();
     }
 
-    private static Section simpleSection(int number, Category category, List<Item> items, Language language) {
-        return new Section(twoDigits(number), category == null ? null : category.nameIn(language),
-                category == null ? null : category.descriptionIn(language), chunk(items));
+    /**
+     * The compact catalogue's line icons (catalog-assets/icons), by the name the template asks them
+     * under: gold for a known figure, the "Soft" grey for an unknown one.
+     */
+    private Map<String, String> compactIcons() {
+        Map<String, String> icons = new LinkedHashMap<>();
+        for (String name : List.of("carton", "pallet", "kar", "container20", "container40")) {
+            icons.put(name, editorial.image("icons/" + name + ".png"));
+            icons.put(name + "Soft", editorial.image("icons/" + name + "-soft.png"));
+        }
+        return icons;
+    }
+
+    private static CompactSection compactSection(
+            int number, Category category, List<CompactProduct> products, Language language) {
+        return new CompactSection(twoDigits(number), category == null ? null : category.nameIn(language),
+                category == null ? null : category.descriptionIn(language), products);
     }
 
     private String brochureHtml(CatalogExportService.Model catalog, PhotoResolver photos,
@@ -762,9 +900,11 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         List<CatalogExportService.FamilyGroup> familyOrder = request.resolvedPreserveProductOrder()
                 ? catalog.families() : brochureFamilyOrder(catalog.families());
         String priceHeading = priceHeading(catalog, copy);
+        /* The pallet and the kar of THIS export (its own heights and spill, or the standard). */
+        CataloguePallet.Loads loads = catalog.loads();
         for (CatalogExportService.FamilyGroup group : familyOrder) {
             FamilyRenderData rendered = brochureFamily(
-                    group, language, request, catalog.prices(), priceHeading, photos, copy, index++);
+                    group, language, request, catalog.prices(), loads, priceHeading, photos, copy, index++);
             BrochureFamily family = rendered.family();
             allFamilies.add(family);
             renderedFamilies.add(rendered);
@@ -857,7 +997,8 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                 .data("includePrices", request.includePrices())
                 /* One named unit in the book turns the "per piece" column header and footnote neutral. */
                 .data("namedUnits", namedUnits)
-                .data("palletBasis", palletBasis(language, copy))
+                .data("palletBasis", palletBasis(loads.pallet(), language, copy))
+                .data("karBasis", karBasis(loads.kar(), language, copy))
                 .data("recipientLine", recipientLine(catalog, copy, RECIPIENT_LINE_CHARS))
                 .data("validityLine", validityLine(catalog, language, copy))
                 .data("priceHeading", priceHeading)
@@ -967,40 +1108,139 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                 .min(DOME_SIZE_ORDER).orElseGet(() -> new DomeSize(null, null));
     }
 
-    private Item simpleItem(Product product, Language language,
-                            CatalogExportService.Request request, CatalogExportService.PriceBook prices,
-                            PhotoResolver photos, Map<String, String> copy, Set<Long> catalogueFamilyPhotoIds) {
-        int allowed = request.resolvedPhotosPerProduct(product.familyId());
-        List<PhotoRef> imageRefs = CataloguePhotoPlan.compactRow(
-                        planVariant(product), catalogueFamilyPhotoIds, allowed, photos::usablePlan)
-                .stream().map(PdfCatalogRenderer::photoRef).toList();
-        return new Item(
-                product.sku(), product.nameIn(language), dimensionLabel(product.dimensions()),
-                product.colourIn(language), product.variantSize(),
-                product.barcodes() == null ? null : product.barcodes().inner(),
-                product.barcodes() == null ? null : product.barcodes().outer(),
-                product.carton() == null ? 0 : product.carton().piecesPerCarton(),
-                product.carton() == null || product.carton().dimensions() == null
-                        ? "" : dimensionLabel(product.carton().dimensions()),
-                product.hsCode(), product.carton() == null ? null : product.carton().gpCapacity(),
+    /**
+     * A family's compact products: its colours in their order (variant order unless the selection's
+     * own order is kept), one product for every set of colours that print the same figures.
+     */
+    private List<CompactProduct> compactProducts(
+            CatalogExportService.FamilyGroup group, Language language,
+            CatalogExportService.Request request, CatalogExportService.PriceBook prices,
+            CataloguePallet.Loads loads,
+            PhotoResolver photos, Map<String, String> copy, Set<Long> catalogueFamilyPhotoIds) {
+        List<Product> variants = request.resolvedPreserveProductOrder() ? group.variants()
+                : group.variants().stream().sorted(Comparator.comparingInt(Product::variantPosition)
+                        .thenComparing(Product::id, Comparator.nullsLast(Long::compareTo))).toList();
+        Map<List<String>, List<Product>> sets = new LinkedHashMap<>();
+        for (Product product : variants) {
+            sets.computeIfAbsent(compactFigures(product, language, request, prices, loads, copy),
+                    ignored -> new ArrayList<>()).add(product);
+        }
+        List<CompactProduct> products = new ArrayList<>();
+        for (List<Product> colours : sets.values()) {
+            products.add(compactProduct(group.content(), colours, language, request, prices, loads, photos, copy,
+                    catalogueFamilyPhotoIds));
+        }
+        return List.copyOf(products);
+    }
+
+    /**
+     * Everything a compact product prints above its colours, as text: equal lists share one product.
+     * The pallet and kar figures are this export's, so a height or spill that gives two colours
+     * different counts splits their card, and one that makes them equal again joins them.
+     */
+    private List<String> compactFigures(Product product, Language language,
+                                        CatalogExportService.Request request,
+                                        CatalogExportService.PriceBook prices,
+                                        CataloguePallet.Loads loads, Map<String, String> copy) {
+        List<String> figures = new ArrayList<>();
+        figures.add(cartonQuantity(product, language, copy, true));
+        figures.add(product.carton() == null ? "" : compactDimensions(product.carton().dimensions()));
+        figures.add(palletLabel(product, loads, language, copy, true));
+        figures.add(karLabel(product, loads, language, copy, true));
+        figures.add(namedCapacity(product, product.carton() == null ? null : product.carton().gpCapacity(), language, copy));
+        figures.add(namedCapacity(product, product.carton() == null ? null : product.carton().hcCapacity(), language, copy));
+        figures.add(perUnitLabel(product, language, copy));
+        if (request.includePrices()) {
+            figures.add(defaultText(priceLabel(product, language, prices), ""));
+            figures.add(defaultText(displayPriceLabel(product, language, copy, prices), ""));
+        }
+        return figures.stream().map(value -> value == null ? "" : value).toList();
+    }
+
+    private CompactProduct compactProduct(
+            CatalogFamilyReader.Family family, List<Product> colours, Language language,
+            CatalogExportService.Request request, CatalogExportService.PriceBook prices,
+            CataloguePallet.Loads loads,
+            PhotoResolver photos, Map<String, String> copy, Set<Long> catalogueFamilyPhotoIds) {
+        Product first = colours.getFirst();
+        Set<String> sizes = new LinkedHashSet<>();
+        for (Product product : colours) {
+            if (present(product.variantSize())) sizes.add(product.variantSize().strip());
+        }
+        boolean sizePerColour = sizes.size() > 1;
+        int allowed = request.resolvedPhotosPerProduct(
+                family != null && family.id() != null ? family.id() : first.familyId());
+        List<CompactColour> printed = colours.stream()
+                .map(product -> compactColour(product, sizePerColour, allowed, photos, language,
+                        catalogueFamilyPhotoIds))
+                .toList();
+        int pallet = cartonsPerPallet(first, loads);
+        int kar = cartonsPerKar(first, loads);
+        return new CompactProduct(
+                compactName(family, first, language),
+                sizePerColour || sizes.isEmpty() ? "" : sizes.iterator().next(),
+                /* " / " between differing values: " · " already separates the parts of that line. */
+                distinctJoined(colours, product -> compactDimensions(product.dimensions())).replace(" · ", " / "),
+                distinctJoined(colours, Product::hsCode).replace(" · ", " / "),
+                cartonQuantity(first, language, copy, true),
+                first.carton() == null ? "" : compactDimensions(first.carton().dimensions()),
+                loadUnits(first, pallet, language, copy), loadCartons(first, pallet, language, copy),
+                loadUnits(first, kar, language, copy), loadCartons(first, kar, language, copy),
+                namedCapacity(first, first.carton() == null ? null : first.carton().gpCapacity(), language, copy),
+                namedCapacity(first, first.carton() == null ? null : first.carton().hcCapacity(), language, copy),
                 request.includePrices()
-                        ? defaultText(priceLabel(product, language, prices),
+                        ? defaultText(priceLabel(first, language, prices),
                                 copy(copy, "catalog.brochure.overview.priceonrequest"))
                         : null,
-                request.includePrices() ? displayPriceLabel(product, language, copy, prices) : null,
-                product.inventoryKnown(), product.inventoryKnown() ? product.stockQuantity() : null,
-                photos.simpleLayout(imageRefs), allowed > 0,
-                countsInOwnWords(product) ? cartonQuantity(product, language, copy, false) : null,
-                /* The three capacities read alike: "864 st. (72 omdozen)", "11.196 st.", "27.192 st.". */
-                namedCapacity(product, product.carton() == null ? null : product.carton().gpCapacity(), language, copy),
-                perUnitLabel(product, language, copy),
-                palletLabel(product, language, copy, true),
-                namedCapacity(product, product.carton() == null ? null : product.carton().hcCapacity(), language, copy));
+                request.includePrices() ? displayPriceLabel(first, language, copy, prices) : null,
+                perUnitLabel(first, language, copy),
+                allowed > 0 && printed.stream().anyMatch(colour -> present(colour.image())),
+                printed,
+                request.includePrices() && !present(priceLabel(first, language, prices)));
+    }
+
+    /**
+     * The family's catalogue name, as the brochure prints it. A product's own name only for a
+     * product without a family, or where the family has no name of its own in this language and
+     * the product has (a strict PDF asks the product names, never the family's, in this layout).
+     */
+    private static String compactName(CatalogFamilyReader.Family family, Product first, Language language) {
+        LanguageFallback.Resolved<String> own = first.nameResolved(language);
+        String fallback = defaultText(own.value(), first.sku());
+        if (family == null) return fallback;
+        LanguageFallback.Resolved<String> named = family.nameResolved(language);
+        if (!present(named.value())) return fallback;
+        if (named.sourceLanguage() != language && present(own.value()) && own.sourceLanguage() == language) {
+            return own.value();
+        }
+        return named.value();
+    }
+
+    private CompactColour compactColour(Product product, boolean sizePerColour, int allowed,
+                                        PhotoResolver photos, Language language,
+                                        Set<Long> catalogueFamilyPhotoIds) {
+        String colour = product.colourIn(language);
+        String label = present(colour) ? colour.strip() : defaultText(product.nameIn(language), product.sku());
+        if (sizePerColour && present(product.variantSize())) label += " · " + product.variantSize().strip();
+        String image = null;
+        if (allowed > 0) {
+            /* The colour's first catalogue photo, as the one-photo row before it showed. */
+            List<PhotoRef> refs = CataloguePhotoPlan.compactRow(
+                            planVariant(product), catalogueFamilyPhotoIds, 1, photos::usablePlan)
+                    .stream().map(PdfCatalogRenderer::photoRef).toList();
+            if (!refs.isEmpty()) image = photos.compactColour(refs.getFirst());
+        }
+        return new CompactColour(label, ColourSwatches.orDefault(product.colourHex(), product.colour()),
+                product.sku(),
+                product.barcodes() == null ? null : product.barcodes().inner(),
+                product.barcodes() == null ? null : product.barcodes().outer(),
+                image, product.inventoryKnown() && product.stockQuantity() <= 0);
     }
 
     private FamilyRenderData brochureFamily(
             CatalogExportService.FamilyGroup group, Language language,
             CatalogExportService.Request request, CatalogExportService.PriceBook prices,
+            CataloguePallet.Loads loads,
             String priceHeading, PhotoResolver photos, Map<String, String> copy, int index) {
         Product first = group.variants().getFirst();
         CatalogFamilyReader.Family family = group.content();
@@ -1055,8 +1295,9 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                         request.includePrices() ? displayPriceLabel(product, language, copy, prices) : null,
                         cartonQuantity(product, language, copy, true),
                         perUnitLabel(product, language, copy),
-                        palletCapacity(product, language, copy),
-                        capacity40Ft(product, language, copy)))
+                        palletCapacity(product, loads, language, copy),
+                        capacity40Ft(product, language, copy),
+                        karCapacity(product, loads, language, copy)))
                 .toList();
 
         String familySize = familyDimension(family, first);
@@ -1064,9 +1305,11 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         String referencePriceLabel = request.includePrices()
                 ? referencePriceLabel(group.variants(), language, copy, prices) : null;
         String number = twoDigits(index);
+        boolean capacitiesPerVariant = capacitiesDiffer(variants);
         List<SpecRow> specs = specRows(group.variants(), language, copy,
                 request.includePrices() ? prices : null, priceHeading,
-                capacitiesDiffer(variants) ? null : product -> palletLabel(product, language, copy, false));
+                capacitiesPerVariant ? null : product -> palletLabel(product, loads, language, copy, false),
+                capacitiesPerVariant ? null : product -> karLabel(product, loads, language, copy, false));
         ensureFamilyPageCapacity(name, summary, description, format, highlights,
                 categoryName, familySize, packageLine, referencePriceLabel,
                 variants, photoLayout.extras().size(), specs.size());
@@ -1078,7 +1321,8 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                         photoLayout.extras().size(),
                         variants.stream().anyMatch(variant -> present(variant.image()))),
                 variants, specs, 0, rangeFacts(group.variants(), language, copy,
-                        product -> palletCapacity(product, language, copy)), "tone-1", largeDetail,
+                        product -> palletCapacity(product, loads, language, copy),
+                        product -> karCapacity(product, loads, language, copy)), "tone-1", largeDetail,
                 request.includePrices() ? familyDisplayPriceLabel(group.variants(), language, copy, prices) : null,
                 familyPerUnitLabel(group.variants(), language, copy));
         return new FamilyRenderData(rendered, List.copyOf(detailOrder));
@@ -1086,7 +1330,8 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
 
     /** The family's line in the range table, read off its variants. */
     private static RangeFacts rangeFacts(List<Product> variants, Language language, Map<String, String> copy,
-                                         java.util.function.Function<Product, String> pallet) {
+                                         java.util.function.Function<Product, String> pallet,
+                                         java.util.function.Function<Product, String> kar) {
         Product first = variants.getFirst();
         Map<String, String> words = DocumentText.of(language);
         List<ColourDot> colours = new ArrayList<>();
@@ -1126,7 +1371,8 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                 sharedOrFirst(variants, product -> capacity40Ft(product, language, copy)),
                 variants.size() == 1 ? defaultText(first.canonicalBarcode(), "") : "",
                 sharedOrFirst(variants, product -> capacity20Ft(product, language, copy)),
-                sharedOrFirst(variants, pallet));
+                sharedOrFirst(variants, pallet),
+                sharedOrFirst(variants, kar));
     }
 
     /** One SKU, two SKUs, or the first and the last with a dash: enough to find the family in a price list. */
@@ -1262,8 +1508,10 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
             List<Product> variants, Language language, Map<String, String> copy,
             /** Null without prices. */
             CatalogExportService.PriceBook prices, String priceHeading,
-            /** Null when the variants differ in pallet, 20ft or 40ft: the variant table then carries all three. */
-            java.util.function.Function<Product, String> pallet) {
+            /** Null when the variants differ in pallet, kar, 20ft or 40ft: the variant table then carries all four. */
+            java.util.function.Function<Product, String> pallet,
+            /** The kar figure, null exactly when {@code pallet} is. */
+            java.util.function.Function<Product, String> kar) {
         List<SpecRow> rows = new ArrayList<>();
         Product first = variants.getFirst();
         boolean single = variants.size() == 1;
@@ -1302,6 +1550,10 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         if (pallet != null) {
             addSpec(rows, copy(copy, ownWords
                     ? "catalog.spec.capacitypallet" : "catalog.spec.pallet"), variants, pallet);
+            if (kar != null) {
+                addSpec(rows, copy(copy, ownWords
+                        ? "catalog.spec.capacitykar" : "catalog.spec.kar"), variants, kar);
+            }
             addSpec(rows, copy(copy, ownWords
                     ? "catalog.spec.capacity20ft" : "catalog.spec.container20ft"), variants,
                     product -> capacity20Ft(product, language, copy));
@@ -1348,14 +1600,18 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         return capacity == null || capacity <= 0 ? "-" : capacityQuantity(product, capacity, language, copy);
     }
 
-    /** Whole omdozen on one pallet as Palletberekening stacks them; 0 when the carton size is incomplete. */
-    private int cartonsPerPallet(Product product) {
-        return product.carton() == null ? 0 : pallets.cartonsPerPallet(product.carton());
+    /**
+     * Whole omdozen on one pallet as Palletberekening stacks them, at this export's height and spill;
+     * 0 when the carton size is incomplete.
+     */
+    private static int cartonsPerPallet(Product product, CataloguePallet.Loads loads) {
+        return product.carton() == null ? 0 : loads.cartonsPerPallet(product.carton());
     }
 
     /** Units on one pallet, worded like the container figures: "864", "96 displays", "480 bowls". */
-    private String palletCapacity(Product product, Language language, Map<String, String> copy) {
-        int cartons = cartonsPerPallet(product);
+    private static String palletCapacity(Product product, CataloguePallet.Loads loads, Language language,
+                                         Map<String, String> copy) {
+        int cartons = cartonsPerPallet(product, loads);
         return cartons <= 0 ? "-"
                 : capacityQuantity(product, (long) cartons * product.carton().piecesPerCarton(), language, copy);
     }
@@ -1364,14 +1620,52 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
      * The pallet figure with the omdozen it takes, where there is room for them: "864 (72 omdozen)"
      * in the specification list, "864 st. (72 omdozen)" with {@code unitWord} in the compact catalogue.
      */
-    private String palletLabel(Product product, Language language, Map<String, String> copy, boolean unitWord) {
-        int cartons = cartonsPerPallet(product);
+    private static String palletLabel(Product product, CataloguePallet.Loads loads, Language language,
+                                      Map<String, String> copy, boolean unitWord) {
+        return loadLabel(product, cartonsPerPallet(product, loads), language, copy, unitWord);
+    }
+
+    /** Whole omdozen on one Deense kar, stacked as on a pallet; 0 when the carton size is incomplete. */
+    private static int cartonsPerKar(Product product, CataloguePallet.Loads loads) {
+        return product.carton() == null ? 0 : loads.cartonsPerKar(product.carton());
+    }
+
+    /** Units on one Deense kar, worded like the pallet's: "480", "96 displays", "1.120 bowls". */
+    private static String karCapacity(Product product, CataloguePallet.Loads loads, Language language,
+                                      Map<String, String> copy) {
+        int cartons = cartonsPerKar(product, loads);
+        return cartons <= 0 ? "-"
+                : capacityQuantity(product, (long) cartons * product.carton().piecesPerCarton(), language, copy);
+    }
+
+    /** The kar figure with its omdozen, exactly as {@link #palletLabel} words the pallet's. */
+    private static String karLabel(Product product, CataloguePallet.Loads loads, Language language,
+                                   Map<String, String> copy, boolean unitWord) {
+        return loadLabel(product, cartonsPerKar(product, loads), language, copy, unitWord);
+    }
+
+    /** "864 (72 omdozen)" for a pallet or a kar of this many whole omdozen; "-" when none fit. */
+    private static String loadLabel(Product product, int cartons, Language language,
+                                    Map<String, String> copy, boolean unitWord) {
         if (cartons <= 0) return "-";
         long units = (long) cartons * product.carton().piecesPerCarton();
         return copy(copy, "catalog.quantity.palletcartons")
                 .replace("{units}", unitWord ? namedCapacity(product, units, language, copy)
                         : capacityQuantity(product, units, language, copy))
                 .replace("{cartons}", integer(cartons, language));
+    }
+
+    /** The units on a load of whole omdozen, always naming the unit: "3.360 bowls"; "-" when none fit. */
+    private static String loadUnits(Product product, int cartons, Language language, Map<String, String> copy) {
+        if (cartons <= 0 || product.carton() == null || product.carton().piecesPerCarton() <= 0) return "-";
+        return namedCapacity(product, (long) cartons * product.carton().piecesPerCarton(), language, copy);
+    }
+
+    /** "(84 omdozen)": the pallet label's own words for the omdozen; empty when none fit. */
+    private static String loadCartons(Product product, int cartons, Language language, Map<String, String> copy) {
+        if ("-".equals(loadUnits(product, cartons, language, copy))) return "";
+        return copy(copy, "catalog.quantity.palletcartons").replace("{units}", "")
+                .replace("{cartons}", integer(cartons, language)).strip();
     }
 
     /** A capacity that always names its unit ("9.600 st.", "96 displays", "480 bowls"); "-" when unknown. */
@@ -1386,11 +1680,30 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                 : unitsText(product, quantity, language, copy);
     }
 
-    /** What the per-pallet figures assume, once per document: footprint, loaded height, weight. */
-    private String palletBasis(Language language, Map<String, String> copy) {
-        CataloguePallet.Basis basis = pallets.basis();
-        return copy(copy, "catalog.common.palletbasis")
+    /**
+     * What the per-pallet figures assume, once per document: footprint, loaded height, weight. With
+     * a spill the sentence of its own key names it ("omdozen tot 2 cm over de rand"); without one
+     * (a PDF made at spill 0) the older sentence prints, word for word what it always printed.
+     */
+    private static String palletBasis(CataloguePallet.Basis basis, Language language, Map<String, String> copy) {
+        return basisText(copy(copy, basis.spills()
+                ? "catalog.common.palletbasisspill" : "catalog.common.palletbasis"), basis, language);
+    }
+
+    /**
+     * What the per-kar figures assume, once per document: the kar's floor, loaded height, weight.
+     * With a spill: "omdozen tot 2 cm over de lange zijden", the only sides a kar's load may pass.
+     */
+    private static String karBasis(CataloguePallet.Basis basis, Language language, Map<String, String> copy) {
+        return basisText(copy(copy, basis.spills()
+                ? "catalog.common.karbasisspill" : "catalog.common.karbasis"), basis, language);
+    }
+
+    /** The size is the nominal floor (120 × 80, 127 × 54,5): the spill is named, never added to it. */
+    private static String basisText(String sentence, CataloguePallet.Basis basis, Language language) {
+        return sentence
                 .replace("{size}", measure(basis.widthCm(), language) + " × " + measure(basis.depthCm(), language))
+                .replace("{spill}", measure(basis.spillCm(), language))
                 .replace("{height}", measure(basis.maxHeightCm(), language))
                 .replace("{weight}", measure(basis.maxWeightKg(), language));
     }
@@ -1509,6 +1822,7 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
                 + capacityText(variant.productSize(), 40)
                 + capacityText(variant.cartonSize(), 48)
                 + (capacitiesPerVariant ? capacityText(variant.palletCapacity(), 14)
+                        + capacityText(variant.karCapacity(), 14)
                         + capacityText(variant.gpCapacity(), 14)
                         + capacityText(variant.hcCapacity(), 14) : 0)
                 + capacityText(variant.ean(), 24)
@@ -1737,14 +2051,6 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         format.setMinimumFractionDigits(2);
         format.setMaximumFractionDigits(2);
         return format.format(price);
-    }
-
-    private static List<List<Item>> chunk(List<Item> items) {
-        List<List<Item>> rows = new ArrayList<>();
-        for (int index = 0; index < items.size(); index += 3) {
-            rows.add(items.subList(index, Math.min(index + 3, items.size())));
-        }
-        return rows;
     }
 
     private static String categoryKey(Category category, CatalogFamilyReader.Family family) {
@@ -2011,16 +2317,6 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
             return List.copyOf(diverse.values());
         }
 
-        PhotoLayout simpleLayout(List<PhotoRef> refs) {
-            List<PhotoRef> unique = uniquePhotos(refs);
-            List<String> images = new ArrayList<>();
-            for (int index = 0; index < unique.size(); index++) {
-                String image = simple(unique.get(index), unique.size(), index);
-                if (present(image)) images.add(image);
-            }
-            return photoLayout(images);
-        }
-
         PhotoLayout brochureLayout(List<PhotoRef> refs, boolean largeDetail) {
             List<PhotoRef> unique = uniquePhotos(refs);
             List<String> images = new ArrayList<>();
@@ -2067,13 +2363,14 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
             return editorialRows(images);
         }
 
+        /* A colour's photo in the compact catalogue: small and square, the whole product fitted. */
+        String compactColour(PhotoRef ref) {
+            return contained(ref, "compact-colour", 1, 1, 480);
+        }
+
         /* The small overview still shows the complete selected product, including its packaging. */
         String overview(PhotoRef ref) {
             return contained(ref, "overview-landscape", 4, 3, 1_200);
-        }
-
-        private String simple(PhotoRef ref, int count, int index) {
-            return contained(ref, "simple-row", 4, 3, 1_000);
         }
 
         /* Specification pages show the whole product: fitted, never cropped. */

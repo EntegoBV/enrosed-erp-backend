@@ -97,6 +97,9 @@ public class SalesOrderService {
     Instance<ActivityLogService> activity;
     @Inject
     Instance<PartnerInvoiceDeclarations> invoiceDeclarations;
+    /** The document's own VAT route (fiscal representative, Belgian rules, service); absent in a bare unit set-up. */
+    @Inject
+    Instance<SalesVatChoices> vatChoices;
     @Inject
     Instance<PartnerFinancingService> partnerFinancing;
 
@@ -156,9 +159,12 @@ public class SalesOrderService {
 
     public SalesOrder preview(long id, SalesOrder proposed) {
         SalesOrder stored = get(id);
-        /* No height from the client: the document's own, as a save keeps it. */
+        /* No height from the client: the document's own, as a save keeps it (on a move between a pallet
+           and the Deense kar, the standard of the one it moves to). */
         if (proposed != null && proposed.maxPalletHeightCm() == null)
-            proposed = proposed.withMaxPalletHeightCm(stored.maxPalletHeightCm());
+            proposed = proposed.withMaxPalletHeightCm(unaskedHeight(stored, palletProfileAfter(stored, proposed.palletProfileOrNull())));
+        /* No spill from the client: the document's own, as a save keeps it; a number (0 included) is tried as sent. */
+        if (proposed != null) proposed = proposed.withPalletSpillCm(spillAfter(stored, proposed.palletSpillCm()));
         SalesOrder normalized = lineAvailability != null && lineAvailability.isResolvable() ? lineAvailability.get().normalize(stored, proposed) : proposed;
         if (normalized == null || normalized.lines() == null) return normalized;
         /* Priced with the step a save would remember: today's for a document that rounds (1 on a line
@@ -173,7 +179,12 @@ public class SalesOrderService {
     }
 
     public void captureCustomerRequest(long id) {
-        if (customerMessages != null && customerMessages.isResolvable()) customerMessages.get().capture(get(id));
+        captureCustomerRequest(id, null);
+    }
+
+    /** The website intake: the customer's message, and whether the website showed them prices (null: not known). */
+    public void captureCustomerRequest(long id, Boolean pricesShown) {
+        if (customerMessages != null && customerMessages.isResolvable()) customerMessages.get().capture(get(id), pricesShown);
     }
 
     void copyCustomerRequest(SalesOrder source, SalesOrder target) {
@@ -281,13 +292,13 @@ public class SalesOrderService {
      * made with, and only the id says which: a draft of it, or any copy of the record rebuilt in
      * memory, counts exactly as the stored document does. A document not made yet counts as it will
      * be made: a credit note like its invoice, an invoice like the quote it comes from, any other
-     * new document mixed.
+     * new document by the rule for new documents (PalletCountRule.forNew).
      */
     PalletCountRule palletRule(SalesOrder order) {
         if (order.id() != null) return orders.palletCountRule(order.id());
         if (order.creditedInvoiceId() != null) return orders.palletCountRule(order.creditedInvoiceId());
         if (order.sourceQuoteId() != null) return orders.palletCountRule(order.sourceQuoteId());
-        return PalletCountRule.MIXED;
+        return PalletCountRule.forNew();
     }
 
     /**
@@ -317,6 +328,14 @@ public class SalesOrderService {
     }
 
     /**
+     * A split part not stored yet, priced by the rule it will be stored with (its source's): without an
+     * id or a source it would otherwise count as a new document (forNew).
+     */
+    PricedOrder priceSplit(SalesOrder order, SalesSplitPricing splitPricing, PalletCountRule palletRule) {
+        return priceSplit(order, splitPricing, null, false, palletRule);
+    }
+
+    /**
      * The pricing of one document for its own staff view: every priced line says where its price
      * comes from and, where that is worth a look, carries the catalogue price and this customer's
      * active agreed price of today. Never on the list, a PDF, the portal or the website.
@@ -331,6 +350,11 @@ public class SalesOrderService {
     }
 
     private PricedOrder priceSplit(SalesOrder order, SalesSplitPricing splitPricing, PageLookups page, boolean staffHints) {
+        return priceSplit(order, splitPricing, page, staffHints, null);
+    }
+
+    private PricedOrder priceSplit(SalesOrder order, SalesSplitPricing splitPricing, PageLookups page, boolean staffHints,
+                                   PalletCountRule givenRule) {
         splitPricing = SalesSplits.activePricing(order, splitPricing);
         Map<Long, Product> byId = page != null ? page.products()
                 : products.list().stream().collect(Collectors.toMap(Product::id, Function.identity()));
@@ -343,18 +367,71 @@ public class SalesOrderService {
 
         be.enrosed.shipping.domain.Carrier carrier = order.freightCarrierId() == null
                 ? null : shippingCarriers.findById(order.freightCarrierId()).orElse(null);
-        PalletCountRule palletRule = page != null && order.id() != null && page.palletRules().containsKey(order.id())
+        PalletCountRule palletRule = givenRule != null ? givenRule
+                : page != null && order.id() != null && page.palletRules().containsKey(order.id())
                 ? page.palletRules().get(order.id()) : palletRule(order);
 
         return pricing.price(order, byId, new SalesPricingCalculator.Context(
                 country,
                 /* A website order is delivered where the customer ordered it; VAT stays the record's. */
                 deliveries() == null ? customer : deliveries().pricingCustomer(order, customer),
-                settings.pallet(order.palletProfile(), order.maxPalletHeightCm()),
+                palletSpec(order),
                 page == null ? tiers.list(TierScope.LINE) : page.lineTiers(),
                 page == null ? tiers.list(TierScope.ORDER) : page.orderTiers(),
-                vat.determine(country, customer),
+                vatOf(order, country, customer, splitPricing),
                 carrier, splitPricing, palletRule, staffHints ? priceHints(order, byId) : null, minimumExempt(order)));
+    }
+
+    /**
+     * The VAT regime of this document: its own route where staff chose one (SalesVatChoices), else its
+     * customer's standard. A service taxed in Belgium for a customer elsewhere needs the Belgian rate.
+     */
+    private VatCalculator.Result vatOf(SalesOrder order, Country country, Customer customer, SalesSplitPricing split) {
+        if (vatChoices == null || !vatChoices.isResolvable()) return vat.determine(country, customer);
+        /* An issued invoice or credit note holds the regime it left concept with: the customer's tick,
+           VAT number or the country's rate may change afterwards without moving it. */
+        SalesVatChoices.Pin pin = vatChoices.get().pinned(order);
+        if (pin != null) return new VatCalculator.Result(pin.treatment(), pin.ratePct(), "Vastgelegd bij uitgifte van het document");
+        /* A split delivery was divided in one regime and keeps it: before 2026-11-26 a change of the
+           customer's VAT facts made every pricing of it fail (SalesPricingCalculator's split check),
+           and with it the whole sales list. */
+        if (split != null && split.vatTreatment() != null && split.vatRatePct() != null)
+            return new VatCalculator.Result(split.vatTreatment(), split.vatRatePct(), "Vastgelegd bij de splitsing van de levering");
+        SalesVatChoice route = vatChoices.get().effective(order, customer, country);
+        return vat.determine(country, customer, route, route == SalesVatChoice.SERVICE ? vatChoices.get().homeRate() : null);
+    }
+
+    /**
+     * An invoice or credit note left concept: it holds its VAT regime from here (SalesVatChoices.pin).
+     * {@code leftWith} is the pricing of the CONCEPT, taken before the status change: what the screen,
+     * the send checks and the mailed PDF showed. Pricing the issued document instead would read back
+     * the regime of an earlier issue (a reopened invoice) or price a credit note live instead of in
+     * its invoice's regime.
+     */
+    private void pinVat(SalesOrder issued, PricedOrder leftWith) {
+        if (vatChoices != null && vatChoices.isResolvable()) vatChoices.get().pin(issued, leftWith);
+    }
+
+    /** A service by choice (SalesVatChoices): no product lines, nothing shipped. */
+    boolean isServiceDocument(SalesOrder order) {
+        return vatChoices != null && vatChoices.isResolvable() && vatChoices.get().isService(order);
+    }
+
+    /** A derived document (invoice, split part, copy, credit note) takes its source's VAT route at creation. */
+    void copyVatChoice(Long sourceId, Long targetId) {
+        if (vatChoices != null && vatChoices.isResolvable()) vatChoices.get().copy(sourceId, targetId);
+    }
+
+    /**
+     * The pallet or kar a document counts on: its own profile, height and STORED spill (SalesSettings.pallet).
+     * The one place a document's spec is asked, so pricing, the freight checks and sending agree; a
+     * document without a stored spill counts without one. Pricing may still count such a document
+     * without its spill, where the spill would cost a pallet (SalesPricingCalculator.floorFor); it
+     * does so only when every product that fits with the spill also fits without it, so the freight
+     * checks and sending, which ask here whether a product fits at all, get the same answer on both floors.
+     */
+    private PalletSpec palletSpec(SalesOrder order) {
+        return settings.pallet(order.palletProfile(), order.maxPalletHeightCm(), order.palletSpillCm());
     }
 
     /**
@@ -517,10 +594,12 @@ public class SalesOrderService {
                 null, defaultCarrierId, null,
                 docType, invoice ? BusinessDays.add(today, 30) : null, null, null, null,
                 List.of(), List.of())
-                .withSalesChannel(staffAction ? null : "WEBSITE");
+                .withSalesChannel(staffAction ? null : "WEBSITE")
+                /* And the spill it is made with (2 cm since 2026-11-26), the website's request and order included. */
+                .withPalletSpillCm(settings.standardSpillCm());
         validateForSave(draft);
-        /* A new quote, invoice, website request or website order counts mixed pallets. */
-        SalesOrder created = orders.create(draft, PalletCountRule.MIXED);
+        /* A new quote, invoice, website request or website order counts by the rule for new documents. */
+        SalesOrder created = orders.create(draft, PalletCountRule.forNew());
 
         events.add(new QuoteEvent(null, created.id(), QuoteEvent.Type.OPGEMAAKT,
                 java.time.Instant.now(), creator == null ? null : creator.displayName(), false,
@@ -541,6 +620,26 @@ public class SalesOrderService {
      */
     @Transactional
     public SalesOrder createInvoiceFrom(long quoteId) {
+        return createInvoiceFrom(quoteId, false);
+    }
+
+    /**
+     * {@link #createInvoiceFrom(long)}, also afterwards: {@code agreedOutsideLink} says staff confirmed
+     * that the customer agreed outside the quote link (by phone, by mail, at a fair). A quote sent and
+     * not answered, or a website order whose figures the customer never approved, is invoiced only
+     * with it; the quote then stands as accepted, unsigned, and its history says who noted it.
+     */
+    @Transactional
+    public SalesOrder createInvoiceFrom(long quoteId, boolean agreedOutsideLink) {
+        return createInvoiceFrom(quoteId, agreedOutsideLink, null);
+    }
+
+    /**
+     * The same, with how the customer agreed ("telefonisch", "per e-mail"), which the history then
+     * names; null keeps "buiten de link".
+     */
+    @Transactional
+    public SalesOrder createInvoiceFrom(long quoteId, boolean agreedOutsideLink, String agreedHow) {
         lockDocumentForMutation(quoteId);
         SalesOrder source = get(quoteId);
         if (source.isCreditNote()) throw new BusinessRuleException("Van een creditnota maak je geen factuur");
@@ -558,8 +657,18 @@ public class SalesOrderService {
             archive(quoteId);
             return existing;
         }
-        /* A website order is invoiced unsent only while it is what the customer ordered, or approved. */
-        if (webOrders() != null && webOrders().find(quoteId).isPresent()) webOrders().requireInvoiceable(source, price(source));
+        /* A website order is invoiced unsent only while it is what the customer ordered, or approved,
+           or once staff note that the customer agreed outside the link to the figures it holds now. */
+        boolean webOrder = webOrders() != null && webOrders().find(quoteId).isPresent();
+        PricedOrder pricedSource = webOrder ? price(source) : null;
+        boolean awaitsAnswer = source.status() == QuoteStatus.VERZONDEN || source.status() == QuoteStatus.BEKEKEN;
+        boolean noteAgreement = webOrder
+                ? WebOrders.agreementOutsideLinkFits(source, webOrders().termsState(source, pricedSource))
+                : awaitsAnswer;
+        if (webOrder && !(noteAgreement && agreedOutsideLink)) webOrders().requireInvoiceable(source, pricedSource);
+        if (noteAgreement && !agreedOutsideLink)
+            throw new BusinessRuleException("De klant heeft deze offerte nog niet aanvaard. "
+                    + "Bevestig dat de klant buiten de link akkoord ging om ze toch te factureren.");
         if (source.isPartnerAdvance() && orders.findAll().stream().anyMatch(order -> order.isInvoice()
                 && order.isPartnerAdvance() && PartnerFinancingService.live(order)
                 && Objects.equals(order.linkedPurchaseOrderId(), source.linkedPurchaseOrderId())))
@@ -586,22 +695,28 @@ public class SalesOrderService {
                                 line.unitsPerOrderStep(), null, line.priceSource(), line.perPiece()))
                         .toList(),
                 source.pallets().stream()
+                        /* The copy source goes along: the ERP uses it only while profile and height still match
+                           and the spill the document counts with is not below the copy's. */
                         .map(pallet -> new OrderPallet(null, pallet.label(), pallet.type(),
-                                pallet.heightCm(), pallet.items()))
+                                pallet.heightCm(), pallet.items(), pallet.source()))
                         .toList());
         List<SalesExtraLine> extras = new java.util.ArrayList<>(source.extraLines());
         if (deductions != null) extras.addAll(deductions.lines());
         invoice = invoice.withExtraLines(List.copyOf(extras))
                 .withPartnerDeal(source.partnerPurchaseOrderId(), source.partnerSharePct())
                 .withSalesChannel(source.rawSalesChannel())
-                .withPurpose(source.purpose(), source.linkedPurchaseOrderId(), source.paymentPlan());
+                .withPurpose(source.purpose(), source.linkedPurchaseOrderId(), source.paymentPlan())
+                /* The quote's spill as stored, none staying none: the invoice counts the floor its quote counted. */
+                .withPalletSpillCm(source.palletSpillCm());
         validatePartnerAdvanceReservation(invoice, null);
         /* The hand layout is copied as the quote stands, never brought in line here as a save and
            Overnemen do: a layout its lines outgrew (an omdoos content changed after acceptance) is
            refused by name, so an invoice never bills fewer hand pallets than its quote unannounced. */
         validateForSave(invoice);
+        if (noteAgreement) noteAgreementOutsideLink(source, webOrder ? WebOrderTerms.of(pricedSource) : null, creator, agreedHow);
         /* The invoice, a slotfactuur included, bills the pallets its quote counted. */
         SalesOrder created = orders.create(invoice, palletRule(source));
+        copyVatChoice(source.id(), created.id());
         if (splitOrders != null && splitOrders.isResolvable()) splitOrders.get().copyToInvoice(source, created);
         copyCustomerRequest(source, created);
         captureAdvanceContents(created);
@@ -618,6 +733,21 @@ public class SalesOrderService {
         fireCreationPush(SalesCreationPushNotifier.Ready.invoiceFromQuoteCreated(
                 created.id(), created.number(), source.number(), creator));
         return created;
+    }
+
+    /**
+     * The customer agreed outside the quote link and staff note it while making the invoice: the quote
+     * stands as accepted from now, without a signature, so its link takes no second answer and the
+     * customer reads it as confirmed. A website order keeps these figures as the approved ones, which
+     * its invoice is held to when it is issued. No mail leaves; the history names who noted it.
+     */
+    private void noteAgreementOutsideLink(SalesOrder quote, String webOrderTerms, ActorRef by, String how) {
+        Instant now = Instant.now();
+        SalesOrder accepted = orders.save(quote.withAcceptance(now));
+        if (webOrderTerms != null) webOrders().recordAccepted(quote.id(), webOrderTerms);
+        String summary = "Akkoord van de klant " + (how == null || how.isBlank() ? "buiten de link" : how.strip()) + " genoteerd";
+        events.add(new QuoteEvent(null, quote.id(), QuoteEvent.Type.GETEKEND, now, by.displayName(), false, summary, null));
+        recordActivity(ActivityLogService.ACTION_UPDATED, accepted, summary);
     }
 
     /** What the sheet asks for when a container becomes a quote: whose, at which prices, with which of its costs. */
@@ -830,7 +960,9 @@ public class SalesOrderService {
                 .withSalesChannel(channel)
                 .withPurpose(partner ? SalesPurpose.PARTNER_ADVANCE : SalesPurpose.STANDARD, container.id(),
                         request.paymentPlan() != null ? request.paymentPlan()
-                                : partner ? SalesPaymentPlan.THIRD_TWO_THIRDS_PRODUCTION : SalesPaymentPlan.FULL);
+                                : partner ? SalesPaymentPlan.THIRD_TWO_THIRDS_PRODUCTION : SalesPaymentPlan.FULL)
+                /* A new document: the standard spill with the standard height. */
+                .withPalletSpillCm(settings.standardSpillCm());
         /* At sales prices the lines are new lines like any other: the customer's agreed prices come first. */
         if (!atCost) draft = withPriceSources(null, draft);
         if (partner) {
@@ -853,8 +985,8 @@ public class SalesOrderService {
             validatePartnerAdvanceReservation(draft, null);
         }
         validateForSave(draft);
-        /* A container's goods on a new document: mixed pallets. */
-        SalesOrder created = orders.create(draft, PalletCountRule.MIXED);
+        /* A container's goods on a new document: the rule for new documents. */
+        SalesOrder created = orders.create(draft, PalletCountRule.forNew());
 
         String how = partner
                 ? " als partnercontainer: " + pct(share) + " % winstdeling, " + pct(costPct) + " % van de kost vooraf"
@@ -1018,13 +1150,16 @@ public class SalesOrderService {
                 DocumentType.FACTUUR, dueDate == null ? BusinessDays.add(today, 30) : dueDate, null, sourceQuoteId, null, List.of(), List.of())
                 .withExtraLines(List.of(new SalesExtraLine("Voorschot · " + label, BigDecimal.ONE, amount)))
                 .withPartnerDeal(purchase.id(), purchase.partnerSharePctOrDefault()).withSalesChannel("PARTNER")
-                .withPurpose(SalesPurpose.PARTNER_ADVANCE, purchase.id(), SalesPaymentPlan.FULL);
+                .withPurpose(SalesPurpose.PARTNER_ADVANCE, purchase.id(), SalesPaymentPlan.FULL)
+                /* A new document: the standard spill with the standard height. */
+                .withPalletSpillCm(settings.standardSpillCm());
         requireAdvanceBeforeSettlement(invoice);
         validatePartnerAdvanceReservation(invoice, rowId);
         validateForSave(invoice);
-        /* A term made from a quote counts like that quote; a term of the plan alone is new: mixed. */
+        /* A term made from a quote counts like that quote; a term of the plan alone is new (PalletCountRule.forNew, PACKED since 2026-11-25). */
         SalesOrder saved = orders.create(invoice,
-                sourceQuoteId == null ? PalletCountRule.MIXED : orders.palletCountRule(sourceQuoteId));
+                sourceQuoteId == null ? PalletCountRule.forNew() : orders.palletCountRule(sourceQuoteId));
+        copyVatChoice(sourceQuoteId, saved.id());
         captureAdvanceContents(saved);
         events.add(new QuoteEvent(null, saved.id(), QuoteEvent.Type.OPGEMAAKT, Instant.now(), currentActor().displayName(), false,
                 "Voorschottermijn " + label + " aangemaakt", null));
@@ -1330,10 +1465,12 @@ public class SalesOrderService {
                 FreightPricingStrategy.FIXED, null, null, null,
                 DocumentType.FACTUUR, BusinessDays.add(today, 30), null, null, null, plan.lines(), List.of())
                 .withExtraLines(plan.extras()).withPartnerDeal(purchaseId, profitShare).withSalesChannel("PARTNER").asPartnerSettlement()
-                .withPurpose(SalesPurpose.PARTNER_SETTLEMENT, purchaseId, SalesPaymentPlan.FULL);
+                .withPurpose(SalesPurpose.PARTNER_SETTLEMENT, purchaseId, SalesPaymentPlan.FULL)
+                /* A new document: the standard spill with the standard height. */
+                .withPalletSpillCm(settings.standardSpillCm());
         validateForSave(invoice);
-        /* The auction's own lines on a new document: mixed pallets. */
-        SalesOrder created = orders.create(invoice, PalletCountRule.MIXED);
+        /* The auction's own lines on a new document: the rule for new documents. */
+        SalesOrder created = orders.create(invoice, PalletCountRule.forNew());
         if (partnerSettlements != null && partnerSettlements.isResolvable())
             partnerSettlements.get().save(created.id(), purchaseId, new PartnerSettlements.Snapshot(fullTotal, costTotal, advance,
                     finalSettlement, List.copyOf(plan.snapshotLines())));
@@ -1527,9 +1664,11 @@ public class SalesOrderService {
                 FreightPricingStrategy.FIXED, null, null, null,
                 DocumentType.FACTUUR, BusinessDays.add(today, 30), null, null, null, lines, List.of())
                 .withExtraLines(request.extras()).withSalesChannel("PARTNER")
-                .withPurpose(SalesPurpose.STANDARD, null, SalesPaymentPlan.FULL);
+                .withPurpose(SalesPurpose.STANDARD, null, SalesPaymentPlan.FULL)
+                /* A new document: the standard spill with the standard height. */
+                .withPalletSpillCm(settings.standardSpillCm());
         validateForSave(invoice);
-        SalesOrder created = orders.create(invoice, PalletCountRule.MIXED);
+        SalesOrder created = orders.create(invoice, PalletCountRule.forNew());
         events.add(new QuoteEvent(null, created.id(), QuoteEvent.Type.OPGEMAAKT, Instant.now(), currentActor().displayName(), false,
                 "Factuur uit veilingverkopen (eigen voorraad)", null));
         recordActivity(created, "Factuur uit veilingverkopen (eigen voorraad) aangemaakt");
@@ -1784,6 +1923,15 @@ public class SalesOrderService {
     /** Records an issued invoice without claiming that a customer message was sent. */
     @Transactional
     public SalesOrder issueInvoice(long id) {
+        return issueInvoice(id, false);
+    }
+
+    /**
+     * The same; {@code belowMinimumAccepted}: staff answered "Toch versturen" to an invoice under the
+     * country's minimum order. The history then says it left under the minimum, with what it missed.
+     */
+    @Transactional
+    public SalesOrder issueInvoice(long id, boolean belowMinimumAccepted) {
         lockDocumentForMutation(id);
         SalesOrder invoice = requireClaimDocument(get(id));
         if (invoice.status() == QuoteStatus.UITGEREIKT || invoice.status() == QuoteStatus.BETAALD) return invoice;
@@ -1797,9 +1945,12 @@ public class SalesOrderService {
             validatePartnerAdvanceReservation(invoice, null);
             requireWebOrderIssuable(invoice);
         }
-        validateInvoiceForSend(invoice);
+        validateInvoiceForSend(invoice, belowMinimumAccepted);
+        String belowMinimum = belowMinimumNote(invoice, belowMinimumAccepted);
+        PricedOrder leftWith = price(invoice);
         SalesOrder saved = orders.save(withStatus(invoice, QuoteStatus.UITGEREIKT, null, null));
-        String label = invoice.isCreditNote() ? "Creditnota uitgereikt zonder verzending" : "Factuur uitgereikt zonder verzending";
+        pinVat(saved, leftWith);
+        String label = (invoice.isCreditNote() ? "Creditnota uitgereikt zonder verzending" : "Factuur uitgereikt zonder verzending") + belowMinimum;
         events.add(new QuoteEvent(null, id, QuoteEvent.Type.UITGEREIKT, Instant.now(),
                 currentActor().displayName(), false, label, null));
         recordActivity(ActivityLogService.ACTION_UPDATED, saved, label);
@@ -1812,15 +1963,24 @@ public class SalesOrderService {
     /** Invoices skip the portal: sending is a bookkeeping fact, not a mail flow. */
     @Transactional
     public SalesOrder markInvoiceSent(long id) {
+        return markInvoiceSent(id, false);
+    }
+
+    /** The same; {@code belowMinimumAccepted} as with {@link #issueInvoice(long, boolean)}. */
+    @Transactional
+    public SalesOrder markInvoiceSent(long id, boolean belowMinimumAccepted) {
         lockDocumentForMutation(id);
         SalesOrder invoice = requireClaimDocument(get(id));
         if ((invoice.status() == QuoteStatus.VERZONDEN || invoice.status() == QuoteStatus.BETAALD)
                 && invoice.sentAt() != null) return invoice;
-        validateInvoiceDispatch(invoice);
+        validateInvoiceDispatch(invoice, belowMinimumAccepted);
+        String belowMinimum = belowMinimumNote(invoice, belowMinimumAccepted);
         boolean fromConcept = invoice.status() == QuoteStatus.CONCEPT;
         SalesOrder sent = withStatus(invoice, invoice.status() == QuoteStatus.BETAALD ? QuoteStatus.BETAALD : QuoteStatus.VERZONDEN,
                 java.time.Instant.now(), invoice.paidAt());
+        PricedOrder leftWith = fromConcept ? price(invoice) : null;
         SalesOrder saved = orders.save(sent);
+        if (fromConcept) pinVat(saved, leftWith);
         ActorRef actor = currentActor();
         /* A credit note that leaves straight from concept is issued by that act: its own
            history and the invoice's say so, as they do when it is issued without mail. */
@@ -1830,7 +1990,7 @@ public class SalesOrderService {
             recordCreditedEvent(saved, "Creditnota " + saved.number() + " uitgereikt · € "
                     + money(price(saved).totals().totalInclVat()) + " incl. btw");
         }
-        String label = invoice.isCreditNote() ? "Creditnota gemarkeerd als verstuurd" : "Factuur verstuurd";
+        String label = (invoice.isCreditNote() ? "Creditnota gemarkeerd als verstuurd" : "Factuur verstuurd") + belowMinimum;
         events.add(new QuoteEvent(null, id, QuoteEvent.Type.VERSTUURD,
                 java.time.Instant.now(), actor.displayName(), false,
                 label, null));
@@ -1867,6 +2027,15 @@ public class SalesOrderService {
      * between the two document sorts.
      */
     public void validateInvoiceForSend(SalesOrder invoice) {
+        validateInvoiceForSend(invoice, false);
+    }
+
+    /**
+     * The same; {@code belowMinimumAccepted}: staff answered "Toch versturen", so a concept under the
+     * country's minimum order may leave. Without it that concept is refused with
+     * {@link MinimumOrderNotMetException}, which the screen turns into the question.
+     */
+    public void validateInvoiceForSend(SalesOrder invoice, boolean belowMinimumAccepted) {
         requireActiveProductsWhenExcluded(invoice);
         if (invoice.purpose() == SalesPurpose.STANDARD && invoice.lines().stream().anyMatch(line -> !line.isUnavailable() && line.quantity() <= 0))
             throw new BusinessRuleException("Vul een positief productaantal in of markeer het product uitdrukkelijk als tijdelijk niet bestelbaar");
@@ -1878,9 +2047,16 @@ public class SalesOrderService {
         if (invoice.customerId() == null) {
             throw new BusinessRuleException("Koppel eerst een klant aan de factuur");
         }
-        if (invoice.freight() == FreightState.TE_BEPALEN) {
+        boolean service = isServiceDocument(invoice);
+        /* A service ships nothing: a freight state left on 'later bepalen' prices nothing and blocks nothing. */
+        if (invoice.freight() == FreightState.TE_BEPALEN && !service) {
             throw new BusinessRuleException(
                     "De vracht staat nog op 'later bepalen' - een factuur moet volledig geprijsd zijn");
+        }
+        /* Freight by hand on a Deense kar (Emre, 2026-11-25): an invoice never leaves on an empty fixed amount. */
+        if (!invoice.isCreditNote() && !service && invoice.palletProfile() != null && invoice.palletProfile().isKar()
+                && invoice.freightPricingStrategy() == FreightPricingStrategy.FIXED && invoice.manualFreightEur() == null) {
+            throw new BusinessRuleException("Vul het vaste vrachtbedrag in");
         }
         if (invoice.invoiceDueDate() == null) {
             throw new BusinessRuleException("Vul de vervaldatum van de factuur in");
@@ -1893,13 +2069,6 @@ public class SalesOrderService {
             requireWithinCreditCap(original, invoice);
         }
         if (!invoice.isCreditNote() && advanceBilling() != null) advanceBilling().requireIssuable(invoice);
-        /* An advance invoice claims part of a quote that met the minimum itself; Veilingverkopen bill what the partner sold. */
-        if (!invoice.isPartnerDeal() && !invoice.isCreditNote() && (advanceBilling() == null || !advanceBilling().isAdvance(invoice))
-                && !isReportBacked(invoice)) {
-            PricedOrder priced = price(invoice);
-            if (priced != null && !priced.validation().meetsMinimum())
-                throw new BusinessRuleException("De factuur haalt de minimum orderwaarde niet - er ontbreekt nog " + priced.validation().shortfall() + " EUR");
-        }
         Customer customer = customers.get(invoice.customerId());
         /* An invoice without the customer's address is not valid; the sentence names what is missing. */
         String addressRefusal = CustomerInvoiceData.refusal(customer, invoice.isCreditNote(),
@@ -1908,16 +2077,43 @@ public class SalesOrderService {
         Country country = countries.find(invoice.countryCode());
         boolean intraEu = country != null && country.euMember()
                 && !"BE".equalsIgnoreCase(invoice.countryCode());
-        if (intraEu && isBlank(customer.vatNumber())) {
+        /* A service for an EU customer without VAT number is taxed at the Belgian rate: nothing is shifted. */
+        if (intraEu && isBlank(customer.vatNumber()) && !service) {
             throw new BusinessRuleException("Vul het BTW-nummer van " + customer.company()
                     + " in - zonder geldig BTW-nummer kan de BTW niet verlegd worden");
         }
         if (invoiceDeclarations != null && invoiceDeclarations.isResolvable())
             invoiceDeclarations.get().validateForIssue(invoice, customer);
+        /* Last, so every hard refusal comes first: the minimum is the one rule staff may overrule, once, when
+           the concept leaves. An issued invoice is a fixed claim and is mailed as it stands. */
+        PricedOrder.Validation missed = invoice.status() == QuoteStatus.CONCEPT ? missedMinimum(invoice) : null;
+        if (missed != null && !belowMinimumAccepted)
+            throw new MinimumOrderNotMetException(missed.minOrderValue(), missed.shortfall());
+    }
+
+    /** What the invoice misses of the country's minimum order; null when it meets it or is not held to it. */
+    private PricedOrder.Validation missedMinimum(SalesOrder invoice) {
+        /* An advance invoice claims part of a quote that met the minimum itself; Veilingverkopen bill what the partner sold. */
+        if (invoice.isPartnerDeal() || invoice.isCreditNote() || (advanceBilling() != null && advanceBilling().isAdvance(invoice))
+                || isReportBacked(invoice)) return null;
+        PricedOrder priced = price(invoice);
+        return priced == null || priced.validation().meetsMinimum() ? null : priced.validation();
+    }
+
+    /** The history's " · onder de minimumorder, € 250,00 tekort" for a concept that leaves under it on staff's word. */
+    private String belowMinimumNote(SalesOrder invoice, boolean belowMinimumAccepted) {
+        if (!belowMinimumAccepted || invoice.status() != QuoteStatus.CONCEPT) return "";
+        PricedOrder.Validation missed = missedMinimum(invoice);
+        return missed == null ? "" : " · onder de minimumorder, € " + money(missed.shortfall()) + " tekort";
     }
 
     /** Called before an email leaves as well as before a manual sent marker. */
     public void validateInvoiceDispatch(SalesOrder invoice) {
+        validateInvoiceDispatch(invoice, false);
+    }
+
+    /** The same; {@code belowMinimumAccepted} as with {@link #validateInvoiceForSend(SalesOrder, boolean)}. */
+    public void validateInvoiceDispatch(SalesOrder invoice, boolean belowMinimumAccepted) {
         if (invoice.status() != QuoteStatus.CONCEPT && invoice.status() != QuoteStatus.UITGEREIKT
                 && invoice.status() != QuoteStatus.BETAALD)
             throw new BusinessRuleException("Alleen een actieve conceptfactuur of uitgereikte factuur kan verstuurd worden");
@@ -1929,7 +2125,7 @@ public class SalesOrderService {
                 requireWebOrderIssuable(invoice);
             }
         }
-        validateInvoiceForSend(invoice);
+        validateInvoiceForSend(invoice, belowMinimumAccepted);
     }
 
     /**
@@ -2058,10 +2254,20 @@ public class SalesOrderService {
         if (byCustomer) lockDocumentForCustomer(id);
         else lockDocumentForMutation(id);
         SalesOrder beforeEdit = get(id);
+        /* What the omdozen go on after this save: the client's pick, else what the document has. */
+        PalletProfile palletProfile = palletProfileAfter(beforeEdit, changes.palletProfileOrNull());
         /* No height from the client (a website change, a screen that did not change it) keeps the document's
-           own: the height a document was made with only changes when someone picks another. */
+           own: the height a document was made with only changes when someone picks another. A move between
+           a pallet and the Deense kar takes the standard of the one it moves to instead (unaskedHeight). */
         if (heightAsked(changes.maxPalletHeightCm(), beforeEdit.maxPalletHeightCm(), heightPicked) == null)
-            changes = changes.withMaxPalletHeightCm(beforeEdit.maxPalletHeightCm());
+            changes = changes.withMaxPalletHeightCm(unaskedHeight(beforeEdit, palletProfile));
+        /* No spill from the client (the website, a customer's change, an editor that did not change it)
+           keeps the document's own, none staying none; a number, 0 included, sets it (spillAfter). A
+           screen from before the spill sends none only until it has had an answer from this server:
+           after that its full save echoes the number it got (the whole order goes back), so a spill
+           changed in another window meanwhile is written over, as its pallet type and lines are. */
+        BigDecimal palletSpill = spillAfter(beforeEdit, changes.palletSpillCm());
+        changes = changes.withPalletSpillCm(palletSpill);
         /* Per piece is settled before anything compares or rounds the lines: the request decides on a
            document that rounds, the stored choice stays everywhere else and where the request is silent. */
         changes = changes.withLinesAndPallets(withPerPieceChoices(changes.lines(), beforeEdit.lines(),
@@ -2115,6 +2321,11 @@ public class SalesOrderService {
         FreightPricingStrategy freightStrategy = freightStrategyForUpdate(current, changes);
         BigDecimal manualFreight = freightStrategy == FreightPricingStrategy.FIXED
                 ? changes.manualFreightEur() : null;
+        /* A Deense kar never stays on a per-pallet freight (also not through the legacy fallback above). */
+        if (karFreightByHand(palletProfile, freightStrategy)) {
+            freightStrategy = FreightPricingStrategy.FIXED;
+            manualFreight = current.manualFreightEur();
+        }
         BigDecimal cbmRate = freightStrategy == FreightPricingStrategy.PER_CBM
                 ? changes.freightRatePerCbmEur()
                 : null;
@@ -2150,8 +2361,8 @@ public class SalesOrderService {
                 changes.freightOrNull() == null ? current.freight() : changes.freight(),
                 manualFreight,
                 changes.loadModeOrNull() == null ? current.loadMode() : changes.loadMode(),
-                changes.palletProfileOrNull() == null
-                        ? current.palletProfile() : changes.palletProfile(),
+                /* The client's pick, else what the document has (palletProfileAfter). */
+                palletProfile,
                 /* The document's own height when the client sent none (see above); "Standaard" sends the standard. */
                 changes.maxPalletHeightCm(),
                 freightStrategy, cbmRate, carrierId,
@@ -2177,7 +2388,9 @@ public class SalesOrderService {
                 /* The raw field: an update client that never heard of channels leaves it as it was. */
                 .withSalesChannel(changes.rawSalesChannel() == null ? current.rawSalesChannel() : changes.rawSalesChannel())
                 .withPurpose(current.purpose(), current.linkedPurchaseOrderId(),
-                        changes.paymentPlanOrNull() == null ? current.paymentPlan() : changes.paymentPlan());
+                        changes.paymentPlanOrNull() == null ? current.paymentPlan() : changes.paymentPlan())
+                /* This rebuild carries nothing by itself: the spill settled above, or the document loses it here. */
+                .withPalletSpillCm(palletSpill);
         /* The customer's own path (a website order) and the website's intake price their lines
            themselves; a staff save settles where each price comes from. */
         if (!byCustomer && settlesPrices) updated = withPriceSources(current, updated);
@@ -2190,6 +2403,12 @@ public class SalesOrderService {
         }
         updated = withPalletsFollowingLines(updated);
         requireEuroHeightWithinLimit(current, updated);
+        /* A quote with advance invoices keeps its VAT regime (SalesVatChoices.lockedReason); gaining its first
+           product line, or losing its last, would move it between service and goods behind that lock. */
+        if (!current.isClaimDocument() && advanceBilling() != null && advanceBilling().hasLiveAdvances(current)
+                && isServiceDocument(current) != isServiceDocument(updated))
+            throw new BusinessRuleException("De btw-regeling ligt vast zolang er een voorschotfactuur op deze offerte bestaat:"
+                    + " een dienst blijft zonder productregels, een goederenofferte houdt er minstens één");
         validateForSave(updated);
         validatePartnerAdvanceReservation(updated, null);
         SalesOrder saved = orders.save(updated);
@@ -2276,9 +2495,11 @@ public class SalesOrderService {
     /**
      * Complete transport snapshot; null optional values clear them, and an empty list clears the pallet
      * plan. A null height keeps the document's own height: "Standaard" sends the standard's number.
+     * {@code palletSpillCm} likewise: absent keeps the document's own spill, a number (0 included) sets it.
      */
     public record ShippingUpdate(LoadMode loadMode, PalletProfile palletProfile,
                                  BigDecimal maxPalletHeightCm,
+                                 BigDecimal palletSpillCm,
                                  FreightPricingStrategy freightPricingStrategy,
                                  BigDecimal freightRatePerCbmEur, BigDecimal manualFreightEur,
                                  Long freightCarrierId, BigDecimal freightCarrierExtraEur,
@@ -2299,26 +2520,39 @@ public class SalesOrderService {
         }
         if (request.pallets().stream().anyMatch(pallet -> pallet == null
                 || pallet.items().stream().anyMatch(Objects::isNull))) {
-            throw new BusinessRuleException("Een pallet of palletregel mag niet leeg zijn");
+            throw new BusinessRuleException(request.palletProfile().isKar()
+                    ? "Een kar of karregel mag niet leeg zijn" : "Een pallet of palletregel mag niet leeg zijn");
         }
         FreightState state = current.freight() == FreightState.TE_BEPALEN
                 && request.freight() != FreightState.TE_BEPALEN
                 ? FreightState.AANGEVULD : request.freight();
         BigDecimal askedHeight = heightAsked(request.maxPalletHeightCm(), current.maxPalletHeightCm(), heightPicked);
+        /* No spill asked: the document's own, none staying none. */
+        BigDecimal palletSpill = spillAfter(current, request.palletSpillCm());
+        FreightPricingStrategy strategy = request.freightPricingStrategy();
+        BigDecimal manualFreight = strategy == FreightPricingStrategy.FIXED ? request.manualFreightEur() : null;
+        /* A Deense kar never stays on a per-pallet freight. */
+        if (karFreightByHand(request.palletProfile(), strategy)) {
+            strategy = FreightPricingStrategy.FIXED;
+            manualFreight = current.manualFreightEur();
+        }
         SalesOrder updated = new SalesOrder(current.id(), current.number(), current.customerId(), current.countryCode(),
                 current.orderDate(), current.validUntil(), current.status(), current.incoterm(),
                 current.paymentTerms(), current.notes(), current.markupMode(), current.orderMarkupPct(),
                 current.extraDiscountPct(), current.extraDiscountLabel(), current.portalToken(),
                 current.sentAt(), current.viewedAt(), current.viewCount(), current.decidedAt(),
                 current.signedByName(), current.customerMessage(), current.internalNotes(), current.deliveryTerms(),
-                state, request.freightPricingStrategy() == FreightPricingStrategy.FIXED ? request.manualFreightEur() : null,
+                state, manualFreight,
                 request.loadMode(), request.palletProfile(),
-                askedHeight == null ? current.maxPalletHeightCm() : askedHeight,
-                request.freightPricingStrategy(),
-                request.freightPricingStrategy() == FreightPricingStrategy.PER_CBM ? request.freightRatePerCbmEur() : null,
+                /* No height asked: the document's own, or on a move between a pallet and the Deense kar
+                   the standard of the one it moves to (unaskedHeight). */
+                askedHeight == null ? unaskedHeight(current, request.palletProfile()) : askedHeight,
+                strategy,
+                strategy == FreightPricingStrategy.PER_CBM ? request.freightRatePerCbmEur() : null,
                 request.freightCarrierId(), request.freightCarrierExtraEur(), current.docType(), current.invoiceDueDate(),
                 current.paidAt(), current.sourceQuoteId(), current.goodsShippedAt(), current.lines(), request.pallets())
-                .carrying(current);
+                .carrying(current)
+                .withPalletSpillCm(palletSpill);
         if (splitOrders != null && splitOrders.isResolvable()) splitOrders.get().requireUpdate(current, updated);
         requireNonNegative(request.manualFreightEur(), "Handmatige vracht");
         requireNonNegative(request.freightRatePerCbmEur(), "CBM-vrachttarief");
@@ -2472,6 +2706,11 @@ public class SalesOrderService {
         }
         BigDecimal fixedTotal = strategy == FreightPricingStrategy.FIXED
                 ? manualFreightEur : null;
+        /* A Deense kar never stays on a per-pallet freight (also not through the legacy fallback above). */
+        if (karFreightByHand(current.palletProfile(), strategy)) {
+            strategy = FreightPricingStrategy.FIXED;
+            fixedTotal = current.manualFreightEur();
+        }
         BigDecimal cbmRate = strategy == FreightPricingStrategy.PER_CBM
                 ? (freightRatePerCbmEur == null
                         ? current.freightRatePerCbmEur() : freightRatePerCbmEur)
@@ -2529,7 +2768,7 @@ public class SalesOrderService {
     private void requireOuterCartonsForFreight(SalesOrder order, boolean requirePalletFit) {
         Map<Long, Product> byId = products.list().stream()
                 .collect(Collectors.toMap(Product::id, Function.identity()));
-        PalletSpec palletSpec = settings.pallet(order.palletProfile(), order.maxPalletHeightCm());
+        PalletSpec palletSpec = palletSpec(order);
         for (SalesOrderLine line : order.lines()) {
             if (line == null || line.quantity() <= 0) continue;
             Product product = byId.get(line.productId());
@@ -2540,10 +2779,16 @@ public class SalesOrderService {
             }
             if (requirePalletFit
                     && palletCalculator.fit(product.carton(), palletSpec).cartonsPerPallet() <= 0) {
-                throw new BusinessRuleException(product.describe()
-                        + " past niet binnen het gekozen palletprofiel, de hoogte of het gewicht");
+                throw new BusinessRuleException(product.describe() + noFitWords(order));
             }
         }
+    }
+
+    /** Why a product cannot be loaded, in pallet words or, on a Deense kar, in kar words. */
+    private static String noFitWords(SalesOrder order) {
+        return order.palletProfile().isKar()
+                ? " past niet op de Deense kar binnen de hoogte of het gewicht"
+                : " past niet binnen het gekozen palletprofiel, de hoogte of het gewicht";
     }
 
     /**
@@ -2735,19 +2980,24 @@ public class SalesOrderService {
                                 line.unitsPerOrderStep(), null, line.priceSource(), line.perPiece()))
                         .toList(),
                 source.pallets().stream()
+                        /* The copy source goes along: the ERP uses it only while profile and height still match
+                           and the spill the document counts with is not below the copy's. */
                         .map(pallet -> new OrderPallet(null, pallet.label(), pallet.type(),
-                                pallet.heightCm(), pallet.items()))
+                                pallet.heightCm(), pallet.items(), pallet.source()))
                         .toList());
         duplicate = duplicate.withExtraLines(source.extraLines())
                 .withPartnerDeal(source.partnerPurchaseOrderId(), source.partnerSharePct())
                 .withSalesChannel(source.rawSalesChannel())
-                .withPurpose(source.purpose(), source.linkedPurchaseOrderId(), source.paymentPlan());
+                .withPurpose(source.purpose(), source.linkedPurchaseOrderId(), source.paymentPlan())
+                /* The source's stored spill; a source without one takes today's standard unless its hand pallets go along (copySpill). */
+                .withPalletSpillCm(copySpill(source));
         /* A copy is a new concept: never an agreed price that ended or changed unit since. */
         duplicate = withTodaysCustomerPrices(duplicate);
         validateForSave(duplicate);
         validatePartnerAdvanceReservation(duplicate, null);
-        /* A copy is a new concept: mixed pallets, whatever its source counts. */
-        SalesOrder created = orders.create(duplicate, PalletCountRule.MIXED);
+        /* A copy is a new concept: it counts as a new document does (forNew, PACKED since 2026-11-25), whatever its source counts. */
+        SalesOrder created = orders.create(duplicate, PalletCountRule.forNew());
+        copyVatChoice(source.id(), created.id());
         /* A copy of a website order is priced and shipped on the address the customer ordered for. */
         if (deliveries() != null) deliveries().copy(source.id(), created.id());
         /* PalletHeightPicks reads the source's number back from this step: keep its wording. */
@@ -2756,11 +3006,12 @@ public class SalesOrderService {
                 (created.isInvoice() ? "Factuur" : "Offerte")
                         + PalletHeightPicks.COPIED_FROM + source.number(), null));
         /* A copy that keeps a height other than today's standard says so in its own log: the pick then
-           travels with every further copy, and nothing later takes it for the standard of its day. */
+           travels with every further copy, and nothing later takes it for the standard of its day. A
+           Deense kar compares with the kar's standard: a kar at 230 cm is no pick. */
         recordActivity(ActivityLogService.ACTION_DUPLICATED, created,
                 (created.isInvoice() ? "Factuur" : "Offerte") + " gedupliceerd",
                 ActivityChangeSet.create().add(PalletHeightPicks.FIELD, "Maximale pallethoogte",
-                        settings.standardMaxHeightCm(), created.maxPalletHeightCm()).build());
+                        settings.standardMaxHeightCm(created.palletProfile()), created.maxPalletHeightCm()).build());
         fireCreationPush(created.isInvoice()
                 ? SalesCreationPushNotifier.Ready.invoiceDuplicated(
                         created.id(), created.number(), source.number(), actor)
@@ -2775,6 +3026,10 @@ public class SalesOrderService {
      */
     private BigDecimal copyHeight(SalesOrder source) {
         BigDecimal own = source.maxPalletHeightCm();
+        /* A Deense kar (2026-11-25) keeps its own height, else the kar's standard: no kar document
+           predates stored heights, and the 220 cm of 7-10 November was a pallet standard, so a kar on
+           220 was set by hand. */
+        if (source.palletProfile().isKar()) return own == null ? settings.standardMaxHeightCm(source.palletProfile()) : own;
         BigDecimal standard = settings.standardMaxHeightCm();
         boolean handPallets = !source.pallets().isEmpty();
         /* No stored height: made before 2026-11-07 on 260 cm. Hand-built pallets were stacked under that, so
@@ -2790,6 +3045,41 @@ public class SalesOrderService {
         if (!handPallets && source.palletProfile() == PalletProfile.EURO_120X80
                 && own.compareTo(SalesSettings.EURO_HEIGHT_LIMIT_CM) > 0) return SalesSettings.EURO_HEIGHT_LIMIT_CM;
         return own;
+    }
+
+    /**
+     * The spill a Nieuwe kopie starts with: the source's STORED spill, as a picked height stays (a
+     * seller who set 0 or 3 on a document set it for that load). The stored pick, never the spill a
+     * pricing happened to count with (totals.palletSpillCm). A source without a stored spill was made
+     * before the spill existed: its copy is a new document and takes today's standard, unless
+     * hand-built pallets go along with the copy. Those were built on the floor without spill, so the
+     * copy then stores none either.
+     */
+    private BigDecimal copySpill(SalesOrder source) {
+        BigDecimal own = source.palletSpillCm();
+        if (own != null) return own;
+        return source.pallets().isEmpty() ? settings.standardSpillCm() : null;
+    }
+
+    /**
+     * The spill a save, a preview or a transport update leaves on the document: the number the change
+     * sends (0 is a number: no spill), else the document's own, null staying null (a document made
+     * before the spill existed counts without spill until someone sets one). "Absent keeps, a number sets".
+     */
+    static BigDecimal spillAfter(SalesOrder current, BigDecimal sent) {
+        return sent == null ? current.palletSpillCm() : spillAsked(sent);
+    }
+
+    /**
+     * A spill a client sends: a whole number of centimetres from 0 to SalesSettings.SPILL_LIMIT_CM
+     * (Java and the ERP's packer agree on whole centimetres), refused otherwise. Returned on the
+     * column's scale, so a save of the stored value compares equal and logs nothing.
+     */
+    static BigDecimal spillAsked(BigDecimal sent) {
+        if (sent.signum() < 0 || sent.compareTo(SalesSettings.SPILL_LIMIT_CM) > 0 || sent.stripTrailingZeros().scale() > 0)
+            throw new BusinessRuleException("Spill moet een heel aantal centimeter zijn, van 0 tot "
+                    + SalesSettings.SPILL_LIMIT_CM.stripTrailingZeros().toPlainString());
+        return sent.setScale(2);
     }
 
     /** Someone set this document's pallet height by hand, on it or on what it was made or copied from. */
@@ -2815,6 +3105,34 @@ public class SalesOrderService {
         boolean formerStandard = sent.compareTo(SalesSettings.FORMER_STANDARD_HEIGHT_CM) == 0;
         boolean asStored = stored != null && stored.compareTo(sent) == 0;
         return formerStandard && !asStored ? null : sent;
+    }
+
+    /** What the omdozen go on after a change: the profile the change sends, else the document's own. */
+    private static PalletProfile palletProfileAfter(SalesOrder current, PalletProfile sent) {
+        return sent == null ? current.palletProfile() : sent;
+    }
+
+    /**
+     * The height a save stores when it asks for none (heightAsked): the document's own. A change that
+     * moves the document between a pallet and the Deense kar takes the standard of the one it moves to
+     * instead, 230 cm for the kar and the pallet standard for a pallet, because the height belonged to
+     * the other one (2026-11-25); the ERP sends that height itself, and a height sent in the same change
+     * wins. Between pallet types (Euro, Blok, Half) the height stays as before.
+     */
+    private BigDecimal unaskedHeight(SalesOrder current, PalletProfile palletProfile) {
+        return palletProfile.isKar() != current.palletProfile().isKar()
+                ? settings.standardMaxHeightCm(palletProfile) : current.maxPalletHeightCm();
+    }
+
+    /**
+     * Emre, 2026-11-25 ("Vracht met de hand"): the freight of a Deense kar is filled in by hand. The
+     * country tariff and the carrier staffels price per pallet (the staffels know Euro, Blok and Half
+     * only), so a save that would leave a kar on one of them stores FIXED (Vast bedrag) instead, with the
+     * amount the document stores, or none: sending refuses FIXED without an amount. PICKUP and PER_CBM
+     * count no pallets and stay possible.
+     */
+    private static boolean karFreightByHand(PalletProfile palletProfile, FreightPricingStrategy strategy) {
+        return palletProfile != null && palletProfile.isKar() && SalesPricingCalculator.perPallet(strategy);
     }
 
     /**
@@ -3022,11 +3340,14 @@ public class SalesOrderService {
                 lines, List.of(), null, null, extras,
                 original.partnerPurchaseOrderId(), original.partnerSharePct(), false, original.rawSalesChannel(),
                 original.purpose(), original.linkedPurchaseOrderId(), SalesPaymentPlan.FULL,
-                original.id(), reason, null);
+                original.id(), reason, null,
+                /* The invoice's spill as stored, none staying none. */
+                original.palletSpillCm());
         validateForSave(creditNote);
         requireWithinCreditCap(original, creditNote);
         /* A credit note counts as the invoice it corrects. */
         SalesOrder created = orders.create(creditNote, palletRule(original));
+        copyVatChoice(original.id(), created.id());
         if (invoiceDeclarations != null && invoiceDeclarations.isResolvable())
             invoiceDeclarations.get().copy(original.id(), created.id());
         BigDecimal creditTotal = Money.money(price(created).totals().totalInclVat());
@@ -3179,7 +3500,9 @@ public class SalesOrderService {
                 lines, List.of(), null, updated.archivedAt(), updated.extraLines(),
                 stored.partnerPurchaseOrderId(), stored.partnerSharePct(), false, updated.rawSalesChannel(),
                 stored.purpose(), stored.linkedPurchaseOrderId(), SalesPaymentPlan.FULL,
-                stored.creditedInvoiceId(), stored.creditReason(), stored.goodsReturnedAt());
+                stored.creditedInvoiceId(), stored.creditReason(), stored.goodsReturnedAt(),
+                /* As update settled it: the stored one unless the save sent a number. */
+                updated.palletSpillCm());
     }
 
     /**
@@ -3326,6 +3649,8 @@ public class SalesOrderService {
     public void validateForSend(SalesOrder order) {
         validateForSave(order);
         validateCommercialLinesReady(order);
+        /* A service ships nothing: no freight to fill in, no pallets to lay out. */
+        if (isServiceDocument(order)) return;
         validateLogisticsReady(order);
     }
 
@@ -3415,6 +3740,8 @@ public class SalesOrderService {
         requireNonNegative(order.manualFreightEur(), "Handmatige vracht");
         requireNonNegative(order.freightRatePerCbmEur(), "CBM-vrachttarief");
 
+        /* Whatever built this document: it never stores a spill outside 0 to 5 whole centimetres. */
+        if (order.palletSpillCm() != null) spillAsked(order.palletSpillCm());
         PalletSpec palletSpec = validatePalletHeight(order);
 
         Map<Long, Product> byId = products.list().stream()
@@ -3441,16 +3768,20 @@ public class SalesOrderService {
         validatePallets(order, byId, palletSpec);
     }
 
+    /** Above the base, at most 300 cm: on every pallet type and on the Deense kar (its limit is the same 300 cm). */
     private PalletSpec validatePalletHeight(SalesOrder order) {
-        PalletSpec palletSpec = settings.pallet(order.palletProfile(), order.maxPalletHeightCm());
+        PalletSpec palletSpec = palletSpec(order);
+        boolean kar = order.palletProfile().isKar();
         if (order.maxPalletHeightCm() != null) {
             if (order.maxPalletHeightCm().compareTo(palletSpec.baseHeightCm()) <= 0) {
-                throw new BusinessRuleException(
-                        "Maximale pallethoogte moet hoger zijn dan de palletbasis van "
+                throw new BusinessRuleException((kar
+                        ? "Maximale karhoogte moet hoger zijn dan de bodem van de kar van "
+                        : "Maximale pallethoogte moet hoger zijn dan de palletbasis van ")
                                 + palletSpec.baseHeightCm().stripTrailingZeros().toPlainString() + " cm");
             }
             if (order.maxPalletHeightCm().compareTo(BigDecimal.valueOf(300)) > 0) {
-                throw new BusinessRuleException("Maximale pallethoogte kan niet hoger zijn dan 300 cm");
+                throw new BusinessRuleException(kar ? "Maximale karhoogte kan niet hoger zijn dan 300 cm"
+                        : "Maximale pallethoogte kan niet hoger zijn dan 300 cm");
             }
         }
         return palletSpec;
@@ -3462,12 +3793,16 @@ public class SalesOrderService {
      * priceable and every shipping carton can be measured.
      */
     private void validateLogisticsReady(SalesOrder order) {
+        boolean kar = order.palletProfile().isKar();
         if (order.freight() != FreightState.TE_BEPALEN) {
             if (order.loadMode() == LoadMode.LOOSE_CARTONS
                     && order.freightPricingStrategy() == FreightPricingStrategy.COUNTRY_PALLET) {
                 throw new BusinessRuleException(
                         "Kies bij losse dozen vracht per CBM of een vast vrachtbedrag");
             }
+            /* Saves never leave a kar on a per-pallet freight (karFreightByHand); never send one that is. */
+            if (karFreightByHand(order.palletProfile(), order.freightPricingStrategy()))
+                throw new BusinessRuleException(SalesPricingCalculator.KAR_FREIGHT_BY_HAND);
             if (order.freightPricingStrategy() == FreightPricingStrategy.PER_CBM
                     && (order.freightRatePerCbmEur() == null
                         || order.freightRatePerCbmEur().signum() <= 0)) {
@@ -3482,7 +3817,7 @@ public class SalesOrderService {
 
         Map<Long, Product> byId = products.list().stream()
                 .collect(Collectors.toMap(Product::id, Function.identity()));
-        PalletSpec palletSpec = settings.pallet(order.palletProfile(), order.maxPalletHeightCm());
+        PalletSpec palletSpec = palletSpec(order);
         for (SalesOrderLine line : order.lines()) {
             if (line == null || line.quantity() <= 0) continue;
             Product product = byId.get(line.productId());
@@ -3493,8 +3828,7 @@ public class SalesOrderService {
             }
             if (order.loadMode() == LoadMode.PALLETS
                     && palletCalculator.fit(product.carton(), palletSpec).cartonsPerPallet() <= 0) {
-                throw new BusinessRuleException(product.describe()
-                        + " past niet binnen het gekozen palletprofiel, de hoogte of het gewicht");
+                throw new BusinessRuleException(product.describe() + noFitWords(order));
             }
         }
 
@@ -3502,8 +3836,9 @@ public class SalesOrderService {
             Map<Long, Integer> assigned = new HashMap<>();
             for (OrderPallet pallet : order.pallets()) {
                 if (pallet.items().isEmpty()) {
-                    throw new BusinessRuleException(
-                            "Verwijder lege pallets of zet er minstens één doos op");
+                    throw new BusinessRuleException(kar
+                            ? "Verwijder lege karren of zet er minstens één doos op"
+                            : "Verwijder lege pallets of zet er minstens één doos op");
                 }
                 for (OrderPallet.Item item : pallet.items()) {
                     assigned.merge(item.productId(), item.cartons(), Integer::sum);
@@ -3517,7 +3852,7 @@ public class SalesOrderService {
                         : product.carton().cartonsFor(line.quantity());
                 if (assigned.getOrDefault(line.productId(), 0) != ordered) {
                     throw new BusinessRuleException("Verdeel alle " + ordered
-                            + " dozen van " + product.describe() + " over de pallets");
+                            + " dozen van " + product.describe() + (kar ? " over de karren" : " over de pallets"));
                 }
             }
         }
@@ -3545,28 +3880,33 @@ public class SalesOrderService {
                 .map(SalesOrderLine::productId)
                 .collect(Collectors.toSet());
         Map<Long, Integer> assigned = new HashMap<>();
+        /* The hand units of a Deense kar are karren: the same rules in kar words. */
+        boolean kar = order.palletProfile().isKar();
 
         for (OrderPallet pallet : order.pallets()) {
             if (pallet == null) {
-                throw new BusinessRuleException("Een pallet mag niet leeg zijn");
+                throw new BusinessRuleException(kar ? "Een kar mag niet leeg zijn" : "Een pallet mag niet leeg zijn");
             }
             if (pallet.heightCm() != null
                     && BigDecimal.valueOf(pallet.heightCm()).compareTo(palletSpec.baseHeightCm()) < 0) {
-                throw new BusinessRuleException("Pallethoogte kan niet lager zijn dan de palletbasis");
+                throw new BusinessRuleException(kar ? "Karhoogte kan niet lager zijn dan de bodem van de kar"
+                        : "Pallethoogte kan niet lager zijn dan de palletbasis");
             }
             if (pallet.heightCm() != null
                     && BigDecimal.valueOf(pallet.heightCm()).compareTo(palletSpec.maxHeightCm()) > 0) {
-                throw new BusinessRuleException("Pallethoogte kan niet hoger zijn dan "
+                throw new BusinessRuleException((kar ? "Karhoogte kan niet hoger zijn dan " : "Pallethoogte kan niet hoger zijn dan ")
                         + palletSpec.maxHeightCm().stripTrailingZeros().toPlainString() + " cm");
             }
             for (OrderPallet.Item item : pallet.items()) {
                 if (item == null || item.productId() <= 0 || item.cartons() <= 0) {
-                    throw new BusinessRuleException("Elke palletregel moet een product en positief aantal dozen hebben");
+                    throw new BusinessRuleException(kar ? "Elke karregel moet een product en positief aantal dozen hebben"
+                            : "Elke palletregel moet een product en positief aantal dozen hebben");
                 }
                 if (!productsOnOrder.contains(item.productId()) || !byId.containsKey(item.productId())) {
                     Product stray = byId.get(item.productId());
                     throw new BusinessRuleException((stray == null ? "Een verwijderd product" : stray.describe())
-                            + " staat nog op een pallet; haal het eraf of maak de indeling opnieuw");
+                            + (kar ? " staat nog op een kar" : " staat nog op een pallet")
+                            + "; haal het eraf of maak de indeling opnieuw");
                 }
                 assigned.merge(item.productId(), item.cartons(), Integer::sum);
             }
@@ -3579,7 +3919,7 @@ public class SalesOrderService {
                     : product.carton().cartonsFor(line.quantity());
             if (assigned.getOrDefault(line.productId(), 0) > orderedCartons) {
                 throw new BusinessRuleException(
-                        "Er staan meer dozen van " + product.describe() + " op pallets dan op de offerte");
+                        "Er staan meer dozen van " + product.describe() + (kar ? " op karren" : " op pallets") + " dan op de offerte");
             }
         }
     }
@@ -3703,6 +4043,8 @@ public class SalesOrderService {
                 /* PalletHeightPicks reads this field's name back: a logged change of it is a height set by hand. */
                 .add(PalletHeightPicks.FIELD, "Maximale pallethoogte",
                         before.maxPalletHeightCm(), after.maxPalletHeightCm())
+                /* The stored values: an older document that gets its first spill reads "leeg → 2". */
+                .add("palletSpillCm", "Spill", before.palletSpillCm(), after.palletSpillCm())
                 .add("freightCarrierExtraEur", "Extra vervoerderskost",
                         before.freightCarrierExtraEur(), after.freightCarrierExtraEur())
                 .add("palletCount", "Aantal handmatige pallets",

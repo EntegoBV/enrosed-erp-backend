@@ -15,6 +15,7 @@ import be.enrosed.shared.PaymentReference;
 import be.enrosed.shared.PdfFonts;
 import be.enrosed.shared.UnitNames;
 import be.enrosed.shared.company.CompanyProfileService;
+import be.enrosed.catalog.adapter.out.document.CatalogPdfFonts;
 import be.enrosed.catalog.adapter.out.document.PdfImageEncoder;
 import be.enrosed.catalog.application.ProductService;
 import be.enrosed.catalog.domain.Dimensions;
@@ -53,6 +54,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
 
     private final Template quoteTemplate;
     private final Template packingSlipTemplate;
+    /** The pakbon's second design, in the new purchase order's family (Jost, Cormorant Garamond). */
+    private final Template packingSlipV2Template;
+    private final CatalogPdfFonts brandFonts;
     private final Brand brand;
     private final CompanyProfileService company;
     private final PdfFonts fonts;
@@ -89,10 +93,13 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
 
     public PdfQuoteRenderer(@Location("quote.html") Template quoteTemplate,
                             @Location("packing-slip.html") Template packingSlipTemplate,
+                            @Location("packing-slip-v2.html") Template packingSlipV2Template,
                             Brand brand,
-                            CompanyProfileService company, PdfFonts fonts) {
+                            CompanyProfileService company, PdfFonts fonts, CatalogPdfFonts brandFonts) {
         this.quoteTemplate = quoteTemplate;
         this.packingSlipTemplate = packingSlipTemplate;
+        this.packingSlipV2Template = packingSlipV2Template;
+        this.brandFonts = brandFonts;
         this.brand = brand;
         this.company = company;
         this.fonts = fonts;
@@ -233,9 +240,23 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         String totalWeight = DocumentFormat.kg(cargo == null ? priced.totals().weightKg() : cargo.totals().weightKg());
         /* Goods cleared through our fiscal representative say so on the quote and the advance
            invoice, where the goods are supplied; the final settlement only keeps the shifted VAT. */
-        String customsLine = customer != null && customer.fiscalRepresentative() && !order.partnerSettlement()
+        /* The regime the document is priced with says it, not the customer's tick of today: a document
+           put on the Belgian route, a service, or an issued invoice holding another regime has no clearance. */
+        boolean cleared = priced.totals().vatTreatment() == be.enrosed.sales.domain.VatTreatment.VERLEGD_FISCAAL_VERTEGENWOORDIGER;
+        String customsLine = customer != null && cleared && !order.partnerSettlement()
                 ? text.get("customsClearedBy").formatted(company.get().representativeName(), company.get().representativeVat())
                 : null;
+        /* A document without product lines that is no advance, slotfactuur or partner document: a
+           service, or a plain invoice of free lines. Nothing was packed, so it shows no cartons, pallets,
+           volume or weight, no empty goods rows and freight only where an amount stands. A service
+           (SalesVatChoice.SERVICE) names no incoterm either. */
+        boolean service = priced.totals().vatTreatment() != null && priced.totals().vatTreatment().isService();
+        boolean plainDocument = lines.isEmpty() && cargo == null && !advanceDocument && !finalInvoice && !agreementQuote
+                && !order.isPartnerDeal() && !order.partnerSettlement();
+        boolean plainFreight = plainDocument && !creditNote && !service && (order.freight() == FreightState.TE_BEPALEN
+                || priced.totals().freight() != null && priced.totals().freight().signum() != 0);
+        boolean plainHandling = plainDocument && !creditNote && !service
+                && priced.totals().handling() != null && priced.totals().handling().signum() != 0;
         var declaration = invoiceDeclarations != null && invoiceDeclarations.isResolvable()
                 ? invoiceDeclarations.get().presentation(order, priced, customer, language) : null;
         if (declaration != null && declaration.replaceCustomsLine()) customsLine = null;
@@ -291,6 +312,8 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                         order.paymentTermsOr(customer == null ? null : customer.paymentTerms()),
                         language))
                 .data("t", text)
+                /* What the load goes on, by every count: "Karren" on a Deense kar, else "Pallets" as always. */
+                .data("loadUnits", loadUnits(order, text))
                 .data("languageCode", language.code())
                 .data("documentFooterSentence", text.get(invoice ? "invoiceFooter" : "footer"))
                 .data("termsSentence", text.get(invoice ? "invoiceTermsSentence" : "termsSentence"))
@@ -366,7 +389,11 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 .data("totalCbmText", totalVolume)
                 .data("includePhotos", options.includePhotos())
                 .data("includeProductDetails", options.includeProductDetails())
-                .data("includeLogistics", options.includeLogistics())
+                .data("includeLogistics", options.includeLogistics() && !plainDocument)
+                .data("plainDocument", plainDocument)
+                .data("plainFreight", plainFreight)
+                .data("plainHandling", plainHandling)
+                .data("serviceDocument", service)
                 .data("includeTerms", options.includeTerms())
                 .data("includePaymentDetails", options.includePaymentDetails())
                 .data("showOuterCarton", options.showOuterCarton())
@@ -802,7 +829,8 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         SalesPdfOptions options = requestedOptions == null
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
         String html = packingSlipHtml(slip, options);
-        return new Document(fileSafe(slip.order().number()) + "-pakbon.pdf", fonts.render(html),
+        byte[] pdf = options.packingSlipV2() ? brandFonts.render(html) : fonts.render(html);
+        return new Document(fileSafe(slip.order().number()) + "-pakbon.pdf", pdf,
                 "application/pdf");
     }
 
@@ -817,16 +845,25 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
         Language slipLanguage = slip.customer() == null ? Language.NL : slip.customer().language();
         Map<String, String> text = DocumentText.of(slipLanguage);
-        return packingSlipTemplate
+        boolean kar = slip.order() != null && slip.order().onKar();
+        return (options.packingSlipV2() ? packingSlipV2Template : packingSlipTemplate)
                 .data("slip", slip)
                 .data("logo", brand.logoDataUri())
                 .data("company", company.get())
                 .data("lang", slipLanguage.code())
                 .data("date", DocumentText.date(java.time.LocalDate.now(), slipLanguage))
                 .data("t", text)
+                /* A Deense kar's slip counts karren and names what is on none of them; a pallet's as always. */
+                .data("loadUnits", text.get(kar ? "karren" : "pallets"))
+                .data("notOnLoad", text.get(kar ? "notOnKar" : "notOnPallet"))
                 .data("showOuterCarton", options.showOuterCarton())
                 .data("showBarcode", options.showBarcode())
                 .render();
+    }
+
+    /** The word next to every load count: "Karren" on a Deense kar, else the "Pallets" every document always printed. */
+    private static String loadUnits(SalesOrder order, Map<String, String> text) {
+        return text.get(order.onKar() ? "karren" : "pallets");
     }
 
 }

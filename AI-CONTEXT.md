@@ -175,7 +175,52 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
 - Pricing: markup modes, country discount tiers, optional extra discount
   with a label that prints verbatim, VAT treatment per customer
   (intracommunautair verlegd prints the legal mention), freight per pallet
-  by destination country, minimum order value warning.
+  by destination country, minimum order value warning. The minimum reads
+  the goods plus every free line that adds to the order (a custom line
+  sold on its own counts); a negative free line (lump-sum discount, a
+  slotfactuur's advance deduction) never lowers it.
+- **Btw-regeling per document** (2026-11-26, `SalesVatChoices`, table
+  `sales_order_vat_choice`, routes `GET/PUT /api/sales-orders/{id}/vat-choice`).
+  The customer record stays the standard (`fiscalRepresentative`); a document
+  stores its own route (`SalesVatChoice`) only where it differs:
+  FISCAL_REPRESENTATIVE (cleared in NL, art. 12.3 Wet OB), BELGIUM (plain
+  Belgian rules: domestic / intra-community from Belgium / export) or SERVICE
+  (only without product lines, STANDARD purpose: `VatTreatment`
+  DIENST_BINNENLAND / DIENST_VERLEGD / DIENST_BUITEN_EU; no freight, no
+  handling, no country minimum, no logistics check at sending). Pricing asks
+  `SalesOrderService.vatOf`; a stored route the document no longer fits reads
+  as the standard. Derived documents copy the route at creation
+  (`copyVatChoice`: invoice from quote, advance, slotfactuur, split part,
+  duplicate, credit note). The route changes on a CONCEPT only; credit notes,
+  advance/slot invoices and split parts are locked.
+  A quote with live advance invoices is locked too (also after a full
+  credit: the slotfactuur is held to the regime), may not gain its first or
+  lose its last product line (`update`), and an advance only leaves concept
+  in its quote's regime (`SalesAdvanceBillingService.requireIssuable`). A
+  stored route the source no longer fits is never copied. A quote without
+  product lines still cannot be SENT by the customer link
+  (`QuoteService.send`): a service is invoiced, or its PDF goes out by hand.
+  **Pin**: an invoice or credit note that leaves concept (`issueInvoice`,
+  `markInvoiceSent`) keeps the treatment and rate it left with
+  (`treatment`, `rate_pct`): the pricing of the CONCEPT, taken before the
+  status change (`pinVat(saved, leftWith)`). Never pin `price(issued)`: that
+  reads back the regime of an earlier issue, or prices a credit note live; `SalesVatPinJob` (10 min after start, every
+  10 min) pins what was issued earlier or left by another path. A pinned
+  document no longer follows the customer's tick, VAT number or the country's
+  rate. Reopened (CONCEPT again) it stays on the route it was issued on
+  (only VERLEGD, INTRACOMMUNAUTAIR and DIENST_* name a route), and
+  changing that route needs `confirmed: true` (the screen's warning). A
+  concept credit note prices in its invoice's pinned regime. A **split
+  delivery** prices in the regime stored with its split (before this, a
+  change of the customer's VAT facts made every pricing of it throw 409 and
+  with it the whole sales list). Quotes are never pinned (a website request
+  must follow a corrected VAT number).
+- **PDF without goods** (`PdfQuoteRenderer`, `plainDocument`): a document
+  without product lines that is no advance, slotfactuur or partner document
+  prints no logistics block, cartons/pallets columns, subtotal/goods rows and
+  shows freight/handling only where an amount stands; a service also drops
+  the incoterm. The clearance line ("Ingeklaard in Nederland door ...")
+  prints only when the priced treatment is VERLEGD_FISCAAL_VERTEGENWOORDIGER.
 - Quantities round up to each product's **order step** ("Verkocht per": full
   carton, display or single piece; see "Sales units" below). The editor
   shows the notice at once and prices a typed quantity after a 5-second
@@ -385,12 +430,25 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   destination→warehouse trucking (outside customs value) + optional
   "extra revenue" the seller wants folded in. Allocation modes decide how
   shared costs spread over lines. Container fill/overflow is computed.
+- "Varianten als één product" (`groupVariants`, null = on,
+  `LandedCostCalculator.levelVariants`): the variants of one family share
+  the container costs (origin, freight, destination, Enrosed kost,
+  inspection/other costs) per piece. Since 2026-11-23 the goods are NOT
+  levelled: each line keeps its own goods (price + extra per stuk, ×
+  quantity) and pays its own duty rate on its own customs value; the
+  container's duty total is kept (what shared transport moves between
+  two duty rates goes back over the series by pieces). Before, goods and
+  duty were averaged too, so Red at $ 1,10 read $ 1,40 / € 1,302 goods
+  per piece next to sisters at $ 1,10 + $ 1,00 extra (Emre: "kan toch
+  niet"). The year-end lot cost already valued goods at the own price.
 - Status: CONCEPT → BESTELD → ONDERWEG → ONTVANGEN; the screens call
   ONDERWEG "Vertrokken" (the enum name stays). Leaving CONCEPT snapshots
   `orderedQuantity` per line so short shipments stay visible; arrival
   books stock. `shippedOn` is server-owned: set to today (Brussels) the
   first time the status says ONDERWEG, then kept; the form value is
-  ignored.
+  ignored. Only tracking (within three days), a bill of lading taken over
+  and the Aankomst sheet (by hand, since 2026-11-16) correct it later; see
+  "Aankomst met de hand".
 - Step back (2026-10-14), for a status set by mistake: the same
   `PUT /purchase-orders/{id}` with `?stepBack=true` (service
   `update(id, order, true)`) accepts an earlier status
@@ -450,6 +508,56 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   (asks confirmation - every sales margin recalculates from it).
 - Purchase PDF has an internal variant (extra revenue as its own line)
   and a customer-safe variant (folded into the piece price).
+- **Purchase PDF look (2026-11-18, Emre: "de pakbon bij aankoop is ook lelijk zeker die B x d x h
+  enzo in de titel")**: `purchase-portrait.html` (Staande inkooporder and Leveranciersorder) and the
+  product cell of `purchase.html` (Interne calculatie / horizontaal) follow the compact catalogue:
+  - white paper (the warehouse prints the Dutch copy as its pakbon), one white rounded card per line:
+    photo, name, one sentence-case spec line (Maat · Verpakking · Kleur), a figure ribbon on the grid
+    of the repeating table head;
+  - Jost for every figure, code, product name and the PO number; Cormorant only for wordy titles
+    (its old-style figures made "PO-2026-011" and "11x11" ambiguous for a factory);
+  - order totals Stuks / Kartons / Volume also in the masthead; a receiving tick box per line in the
+    Dutch copy only; no "maten B × D × H" legend (every value carries its unit);
+  - Kleur / Colour only when `!line.colourInName` (`PdfPurchaseRenderer.nameCarriesColour`: the
+    colour as a whole word in the product name, any case);
+  - the supplier copy shows the logo, lets the agreed instructions follow the product table (each
+    card prints its first variant once, in its head), keeps short instruction cards whole and starts
+    the binding terms on their own page;
+  - the renderer renders through `CatalogPdfFonts` (Jost, Cormorant Garamond, DejaVu Sans for every
+    glyph they lack). openhtmltopdf: a fixed cell's padding adds to its width; a collapsed-border
+    table ignores its own padding; `page-break-before: avoid` on rows stops the thead repeating, so
+    the last two cards and the totals are kept together in one unbreakable group instead.
+- **Purchase PDF Klassiek / v2 (2026-11-19, Emre: "inkooporder i meant v1/v2")**: the design of
+  before 2026-11-18 is kept as a choice. `GET /api/purchase-orders/{id}/pdf?design=v1` renders
+  `purchase-v1.html` / `purchase-portrait-v1.html` (the templates of 14d1d59b, unchanged) through
+  `PdfFonts` (DejaVu Sans), as they printed then; without `design`, or any other value, it is the
+  current design above (`PdfPurchaseRenderer.Design`). It covers all three outputs (Staande
+  inkooporder, Leveranciersorder, Interne calculatie), not the inspection file. Both designs read the
+  same template data: a renamed or removed data key must be changed in both template pairs.
+- **Sales pakbon v2 (2026-11-19, Emre: "Maak design bij inkoop order de nieuwe als optie v2")**:
+  `GET /api/sales-orders/{id}/packing-slip?design=v2` renders `packing-slip-v2.html` through
+  `CatalogPdfFonts`; without `design` (or any other value) it is `packing-slip.html`, unchanged
+  (`SalesPdfOptions.packingSlipV2`, default false in every older constructor).
+  - Per line: the name, one spec line of values without labels (size · colour · Maat · EAN when asked),
+    the outer-carton facts under it; no "B × D × H:" title. `PackingItem` carries `name`, `colour`,
+    `size`, `variantSize` and `colourInName`; `description` is version 1's one-string Dutch title.
+  - The colour always prints under a family name (`colourInName` is true only when a product without
+    a family is named by its colour alone). A whole-word check would hide it: "Rose" / "Rosa" is the
+    flower in the family name and the pink colour in French, Spanish and Portuguese.
+  - v2 leaves out a carton content nobody measured (`OrderSteps.knownPiecesPerCarton` 0: the one-piece
+    default) and an outer-carton line without any fact; version 1 still prints "1 stuk per doos".
+  - **The v2 name is the product's family name in the slip's language** (`CatalogFamilyReader`, the
+    catalogue's language fallback), loaded only for v2. A variant's own translated name is often just
+    its colour ("Red", "Rouge", "Kırmızı") and in several products another variant's colour, so it is
+    never the v2 title; products without a family fall back to `nameIn(language)`.
+  - Turkish and Greek labels keep their own case (the engine uppercases without language rules); the
+    Greek slip is set in DejaVu Sans because Jost and Cormorant lack Greek letters.
+  - Pagination: lines never split, a section head never stays alone at a page foot, and the last two
+    lines, the Totaal card and the signatures form one unbreakable group.
+  - The last line's branch is `{#else if (!pallet_hasNext && !slip.loose && !item_hasNext)}`, in
+    parentheses (2026-11-27): without them Qute read it as `!slip.loose && !item_hasNext`, so the last
+    line of EVERY pallet printed the Totaal card and the signatures, and a pallet before the last with
+    two or more products left its row unopened: HTTP 500 (hand layouts without loose omdozen).
 - Container payments carry an optional **bank euro amount** (2026-09-25):
   `PaymentRequest.amountEur` on POST/PUT `/purchase-orders/{id}/payments`.
   Absent, the order's frozen rates convert as before (and a PUT that
@@ -564,41 +672,227 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   At most five layouts (only the last writes the PDF); whatever still does not
   fit is logged as WARN ("Catalogusfiche … is ook compact … mm te lang",
   "Overzichtspagina N loopt … mm in de voetnoot"), the room left at DEBUG.
-  `renderHtml` shows the first layout only. Before any layout,
-  `ensureFamilyPageCapacity` refuses a family whose text budget passes 3 400
-  units (409 "Cataloguspagina voor … bevat te veel tekst"; the budget per
-  sheet is logged at DEBUG). Pallet, 20ft and 40ft count per variant only
-  when the variant table prints them per variant (`capacitiesDiffer`);
-  shared, they are specification rows and count as such, never twice. In
-  the overview's narrow price cell a display total puts its amount under
-  its words ("Display (12 st.):" / "€ 49,00 - € 54,00", split at the last
-  ": "), and every price there wraps at its spaces (a range after its
-  dash; an amount never breaks inside), so a long one stays inside the cell
-  instead of running over the logistics column.
-- **Pallet, 20ft and 40ft always together** (Emre, 2026-11-06), in that order,
-  in every layout: the compact facts (Europallet "864 st. (72 omdozen)",
-  20ft, 40ft HC), the brochure range table (one line of three figures that
-  wraps between figures), the family specification list (the pallet with its
-  omdozen in brackets) when every variant shares all three, else one line
-  under each variant row of the variant table with all three (never split
-  between the two). An unknown figure prints "-", 40ft included, which used
-  to disappear. Per pallet = whole omdozen from
-  `PalletCalculator.fit` (the Palletberekening stacking) on
-  `SalesSettings.pallet()` × pieces per carton, worded like the container
+  Before any layout, `ensureFamilyPageCapacity` refuses a family whose text
+  budget passes 3 400 units (409 "Cataloguspagina voor … bevat te veel
+  tekst"; the budget per sheet is logged at DEBUG). Pallet, 20ft and 40ft
+  count per variant only when the variant table prints them per variant
+  (`capacitiesDiffer`); shared, they are specification rows and count as
+  such, never twice. In the overview's narrow price cell a display total
+  puts its amount under its words ("Display (12 st.):" / "€ 49,00 - € 54,00",
+  split at the last ": "), and every price there wraps at its spaces (a
+  range after its dash; an amount never breaks inside), so a long one stays
+  inside the cell instead of running over the logistics column.
+- **Compact overzicht = one card per product** (Emre, 2026-11-15: "Compact pdf kan iets beter", then
+  "die compacte design kan beter aub en mooier"): `catalog.html` prints a family's colours as one white,
+  softly rounded card with a fine hairline on a light page tint (the look of the ERP's own phone
+  screens). Card: the family's catalogue name (as the brochure; a product's own name only without a
+  family, or where the family has no name in that language and the product has), a Maat pill, product
+  size and HS code, the price at the right (display total first, piece price under it); then the
+  colours as the picture: four or more colours as centred 25 mm photos with swatch, name, SKU and EAN
+  under each, two or three with the caption beside the photo, one colour as a compact photo-left card;
+  without photos, swatch discs. At the foot one ribbon on five shared columns: Omdoos, Europallet,
+  Deense kar, 20ft, 40ft, each with its line icon, a large numeral, the unit word and a detail
+  ("(84 omdozen)", the carton size). An unknown figure is a soft icon, a grey label and a dash.
+  "Niet op voorraad" is one rust pill in the heading when every colour is out, a rust line under a
+  colour otherwise. `compactProducts` still splits a family into one card per set of colours whose
+  printed figures are equal (`compactFigures`), so every figure is true for every colour under it.
+  The template reads the figures split (`CompactFigure`: number, unit, detail, known), the display
+  price split (`displayPriceHead` / `displayPriceAmount`), `priceOnRequest`, `colourCount`,
+  `allOutOfStock` and the `icons` map (`catalog-assets/icons/*.png`, gold and `-soft` grey, drawn on a
+  64-unit grid; the template fails without the map). The container labels beside their icons are the
+  short `catalog.simple.short20ft` / `short40ft` ("20ft GP", "20' GP"): the long ones wrapped in Spanish
+  and Greek and cost a page. Greek is set DejaVu-first (no letter of a word from Jost), no forced
+  capitals in Greek or Turkish, nothing under 6.8 pt but the footer note. Production data, 80 colours
+  in 32 cards: 8 pages in all nine languages (6 without photos), about 3 MB. The design came out of a
+  panel of four rendered directions judged on real data; the strict copy check still asks the product
+  names in this layout (unchanged, so no export starts failing).
+- **Greek in one face** (2026-11-27): the six catalogue fonts (Jost, Cormorant Garamond in
+  `fonts/catalog`) have no Greek code points in their cmap any more (`scripts/catalog-fonts-without-greek.py`;
+  run it again after replacing a font file). They held Δ Ω μ π as maths symbols and no other Greek, and
+  openhtmltopdf takes every character from the first face that maps it, so about 1 800 letters of every
+  Greek Handelscatalogus came from Jost (Ω read as a small ω in the capital labels) while the rest of each
+  word came from DejaVu Sans. Now DejaVu Sans draws every Greek letter in every PDF set in these fonts
+  (catalogues, v2 pakbon, purchase PDFs), also Greek typed into another language's catalogue (a Greek
+  recipient on an English cover), and Latin text and figures keep their face. DejaVu's Δ Ω μ π are wider
+  than Jost's, so a few Greek lines wrap anew: "ΧΩΡΗΤΙΚΌΤΗΤΑ ΕΥΡΩΠΑΛΈΤΑΣ" takes two lines on 11 family
+  sheets (3.0-3.7 mm less room, least room 4.2 mm on the priced sheets, measured without photos; no
+  sheet changed layout). Setting the Greek brochure in DejaVu Sans by CSS instead (backup branch
+  `pdf-fixes-css-variant`, not used) made every figure wider: a price ran into the next column and
+  sheets lost up to 6.2 mm. Check a Greek PDF by font per letter, not by eye: `pdffonts` only lists faces.
+- **Pallet, kar, 20ft and 40ft always together** (Emre, 2026-11-06; the Deense kar
+  joined both layouts on 2026-11-15, "Ja, ook brochure"), in that order: the compact strip
+  (Europallet "864 st." with "(72 omdozen)" under it, Deense kar likewise, 20ft, 40ft HC),
+  the brochure range table (`catalog.brochure.range.kar` between pallet and 20ft; the kar
+  basis line follows the pallet's in the overview footnote), the family specification list
+  (`catalog.spec.kar` / `catalog.spec.capacitykar` after the pallet row) and the variant
+  table's per-SKU line (`BrochureVariant.karCapacity`, also in `capacitiesDiffer`). So the
+  extra row costs no sheet its photos, compact and tight sheets set their specification
+  rows closer (.85 mm / .7 mm padding instead of 1.1 mm): on the local data copy every sheet
+  kept the compact/tight level it had before in EN, NL and DE (without that, sheets went
+  "bare"). The brochure range table puts the four figures on one line that
+  wraps between figures; the family specification list carries them (pallet
+  and kar with their omdozen in brackets) when every variant shares all four,
+  else one line under each variant row of the variant table carries all four
+  (never split between the two). An unknown figure prints "-", 40ft included, which used
+  to disappear. Per pallet = whole omdozen of a FULL pallet,
+  `PalletCalculator.fullLoad` (since 2026-11-27, see "Full carrier" below; before: the whole
+  upright layers of `PalletCalculator.fit`) on
+  the export's pallet (the standard `SalesSettings.pallet()` unless the PDF asks its own
+  height or spill, next bullet) × pieces per carton, worded like the container
   figures (displays, named units). Catalog reaches it through the out-port
   `CataloguePallet`, implemented in sales by `CataloguePalletFit` (catalog
   never imports sales). One basis line per document ("Per pallet: europallet
   120 × 80 cm, max. 260 cm hoog incl. pallet, max. 700 kg.", 220 from
   2026-11-07 to 2026-11-10, key
-  `catalog.common.palletbasis`) closes the overview footnote and the compact
+  `catalog.common.palletbasis`; with a spill, so on every standard PDF since 2026-11-26,
+  `catalog.common.palletbasisspill`: "… europallet 120 × 80 cm, omdozen tot 2 cm over de
+  rand, max. 260 cm hoog …") closes the overview footnote and the compact
   footer. A carton without a weight is counted by height only, and there is
-  no hand count per product for the pallet.
+  no hand count per product for the pallet. Per Deense kar = the same
+  `PalletCalculator.fullLoad` on the export's kar (the standard `SalesSettings.standardKar()`:
+  127 × 54,5 cm floor, 16,5 cm base counted as wood, 230 cm loaded from the floor, 450 kg,
+  no shelves, every side allowed, the standard spill across its width only: the
+  ERP's `karSpec(KAR_MAX_HEIGHT_CM, STANDARD_SPILL_CM)`), through `CataloguePallet.Loads.cartonsPerKar`; its basis
+  line (`catalog.common.karbasis`, with a spill `catalog.common.karbasisspill`, label
+  `catalog.simple.kar`) follows the pallet's in the compact footer.
+- **Full carrier (2026-11-27).** Emre, on 12 Steelrozen - Display (omdoos 68 × 50 × 40 cm): "Op 3d
+  kan ik meer steelrozen drukken dan de catalogus op hoogte van europallet 230 ... normaal gaan er 13
+  steelrozen op een pallet van 230, en jij geeft op catalogus 10 aan", "die 13 ... heb ik zelf moeten
+  kantelen, dit moet automatisch kunnen". The catalogue printed whole upright layers (`fit`: 2 per
+  layer × 5 = 10); `PalletCalculator.fullLoad(carton, spec)` is what the packer (`PalletPacker`, every
+  side, the steps a PACKED document counts with) loads on EACH carrier from plenty, at least `fit`'s
+  count: 14 there at 218,4 cm (two stacks of 4 on the side, two of 3 on the end). A per-carrier figure for
+  any number of carriers: a new (PACKED) quote of k times it counts k carriers (proved for k = 1..5 on
+  69,023 cases, the packer capped by MIXED as `packedPallets` does). Steps (the ERP's `pallet-full.ts`
+  `fullLoad`, identical on 6,696 cases incl. all 29 real omdozen at heights 160-260 and spill 0/2/5, keep the
+  two alike): `fit` 0 (nothing fits on any side) returns 0 BEFORE any `PalletPacker.units` call (review of
+  2026-11-27: an EAN typed into Breedte overflowed `intValueExact` and failed every catalogue export and the
+  partner containers page); bound = min(deck volume ÷ omdoos volume, weight limit ÷ weight) in pack units, at
+  most `fit`'s count or above `FULL_LOAD_MAX_SEARCHED` 1500 and the layers stand; the packer's first pallet
+  from bound + 1 omdozen; that count must also go on one pallet ALONE (`pack(…, 1)` leaves nothing), else one
+  fewer, at most 8 times, never below `fit`; no hole just under it: each of the 8 counts below
+  (`FULL_LOAD_HOLE_WINDOW`) must go on one pallet alone too, else the figure drops below the highest hole and must
+  again go alone (at most 4 rounds), since from F + m omdozen the first pallet takes F and the rest m needs one more
+  (second review of 2026-11-27: 14,22 × 50,15 × 72,67 cm read 42 while a quote of 83 counted 3 = 42 + 40 + 1; none
+  of the 29 real omdozen had a hole); `fit`'s count where it is as high. No climb above the plenty
+  count: the first version climbed while one more went alone and printed 21 bowls (40 × 30 × 38) per kar where
+  the packer loads 20 per kar from plenty, so a quote of 42 counted 3 karren. The packer is untouched (still
+  frozen for PACKED documents); this only asks it for one full pallet. `CataloguePalletFit.Fit` (a class now,
+  no longer a record) keeps each omdoos's figure per export (`ConcurrentHashMap`), a search being a few packer
+  runs of well under a millisecond. Effect on the 29 omdoos sizes of 2026-11-26: 48 of the 87 standard figures
+  (europallet 260 and 230, kar 230) went up, none down, e.g. steelrozen 12 → 16 at 260 cm, 10 → 14 at 230,
+  kar 5 → 9; DOM-15X30 12 → 22; DOM-7X23 46 → 87 (thin omdozen on their side). The partner portal's pallets
+  per product (`PartnerContainerReader.palletsOf`, through the port's `cartonsPerPallet`) follow: fewer pallets
+  where more go on one.
+- **Loading heights and spill per catalogue PDF (2026-11-26).** Emre: "Catalogus pdf zowel korte en
+  lange daar moet ik ook eigenlijk kunnen aanpassen op pallet en deense car de hoogte zodat dan de
+  aantallen kunnen veranderen ook dynamisch want sommige klanten hebben andere standaard hoogtes en
+  die willen dan een andere overzicht van ons. ... De spill willen wij ook kunnen aanpassen."
+  - **Request** (`POST /api/catalog/export` and `/preflight`, same body): `palletHeightCm`,
+    `karHeightCm`, `spillCm`, all nullable; null = the standard (260 / 230 / 2:
+    `SalesSettings.standardMaxHeightCm()`, `KAR_STANDARD_HEIGHT_CM`, `STANDARD_SPILL_CM`), so an
+    older studio keeps working and gets the standard. Since 2026-11-26 that standard includes the
+    2 cm spill: against the PDFs of before, more per pallet or per kar for the omdozen the spill
+    helps (none fewer) and the spill basis sentences; only `spillCm: 0` gives the old figures.
+    Whole centimetres within what a sales document may store,
+    so a catalogue never promises a load no quote can be made on: europallet 16..260 (just above its
+    wood to `EURO_HEIGHT_LIMIT_CM`), Deense kar 18..300, spill 0..5 (`SPILL_LIMIT_CM`; 0 is a value:
+    no spill). Anything else answers 409: "Pallethoogte moet een heel aantal centimeter zijn, van 16
+    tot 260", "Hoogte van de Deense kar moet een heel aantal centimeter zijn, van 18 tot 300",
+    "Spill moet een heel aantal centimeter zijn, van 0 tot 5" (the sentence a document's spill is
+    refused with). 220.0 is 220. Checked in `CatalogExportService.model()` before anything is read,
+    so preflight and export refuse alike, in both layouts.
+  - **Port**: `CataloguePallet.loads(Choice)` resolves one export's choice once into `Loads`
+    (`pallet()` / `kar()` → `Basis`: the NOMINAL floor, the height used, the weight limit and
+    `spillCm`; `cartonsPerPallet(carton)` / `cartonsPerKar(carton)`). `CataloguePalletFit` builds
+    both specs with `SalesSettings.pallet(profile, height, spill)`, the builder every document uses,
+    so the kar takes the spill across its width only (`PalletProfile.spillsAlongLength()`) and the
+    counting path is untouched (the floor is an input). The limits and the refusals live there too
+    (catalog never imports sales). `basis()` and `cartonsPerPallet(carton)` stay on the port as
+    defaults on the standard, for the partner portal (`PartnerContainerReader`), which did not
+    change; `karBasis()` and `cartonsPerKar(carton)` had no other reader and are gone.
+  - **The choice travels on the model**: `CatalogExportService.Model.loads` (required, resolved in
+    `model()`). `PdfCatalogRenderer` no longer holds the port. It is ONE shared bean and two exports
+    can render at once: every helper takes the `Loads` as a parameter (`cartonsPerPallet(product,
+    loads)`, `palletCapacity`, `palletLabel`, `karCapacity`, `karLabel`, `palletBasis(basis, …)`,
+    `karBasis(basis, …)`). Never keep a per-export choice in a field of the renderer.
+  - **Both layouts** count every per-pallet and per-kar figure on the export's loads: the compact
+    ribbon, the brochure range table, the family specification list and the per-variant line. The
+    block splitting follows by itself (`compactFigures` and `capacitiesDiffer` compare the printed
+    strings), and the brochure re-measures its sheets and overview pages as always.
+  - **Basis sentences**: `{height}` prints the height used. With a spill above 0 the sentence comes
+    from two NEW keys, nine languages, placeholders `{size} {spill} {height} {weight}`:
+    `catalog.common.palletbasisspill` ("… omdozen tot {spill} cm over de rand …") and
+    `catalog.common.karbasisspill` ("… omdozen tot {spill} cm over de lange zijden …"; EN "carton
+    overhang up to {spill} cm (on the long sides)", DE "Umkartons bis {spill} cm Überstand (an den
+    Längsseiten)"). `{size}` stays the nominal floor: never print 124 × 84. At spill 0 the old keys
+    print, word for word. New keys because startup seeding never overwrites a stored value
+    (rewording `palletbasis` / `karbasis` in the CSV would never reach production); they print from
+    the shipped seed even before the store has them. The translations were written here and not
+    read by native speakers, like the older rows.
+  - **Compact footer**: the note stands in the bottom page margin, 20 mm = three note lines above the
+    brand line, and a page margin does not grow with its text. With the extra clause a price list
+    for a named recipient with a validity ran to a fourth line (brand line and page number 1,3 to
+    1,7 mm from the paper edge): in Greek with any recipient name and, with a long recipient name,
+    in other languages too. Measured with four long names on the note with named units, a validity
+    and spill 2: Portuguese from 75-77 characters, Turkish at 79-80 (one of the names); a name in
+    capitals from 60 (Portuguese), 64 (Turkish) and 70 (French) characters; NL, EN, DE, ES and PL
+    stayed at three lines and nothing reached a fifth. So the second layout (3 mm more bottom
+    margin, a few seconds, possibly a page) follows the note's length, not two languages.
+    `CompactFooterFit` counts the lines of a
+    hidden copy of the note (`.footer-probe` in `catalog.html`: absolute, `visibility: hidden`, the
+    width, padding, font size and line height of `.running-footer`; a footer in a margin box is not
+    in the document's box tree, an absolute box hangs off the root layer) and `compactPdf` lays the
+    document out again with `footerRoomMm` 3 mm deeper per extra line (at most three), photos
+    reused. Every other compact PDF is written from its first layout, as before. The note is
+    composed once in Java (`compactFooterNote` → `{footerNote}`), so the footer and its probe cannot
+    differ; a change to `.running-footer`'s text metrics must be made on `.footer-probe` too (they
+    share one rule). The brochure's overview footnote needs nothing: it is measured already.
+  - **Preflight** answers `load: {palletHeightCm, karHeightCm, spillCm}`, the resolved numbers
+    (260, 230, 2 without a choice). Its presence tells the studio this server honours the fields:
+    an older backend drops them silently (Jackson ignores unknown fields) and prints the standard,
+    so the studio holds a non-standard export until it sees `load`. That makes the round's release
+    order (frontend first) safe for the catalogue too.
+  - **Journal**: `catalog_export.pallet_height_cm numeric(6,1)`, `kar_height_cm numeric(6,1)`,
+    `spill_cm numeric(4,1)`, nullable: the values the PDF was MADE with, the standard of that day
+    included (the standard has moved before), null on a row from before. `Header` and `Detail`
+    carry `palletHeightCm`, `karHeightCm`, `spillCm`; the customer's Logboek entry lists
+    "Pallethoogte", "Hoogte Deense kar", "Spill" only for what the request chose (no unit in the
+    label, as a document's "Maximale pallethoogte" and "Spill": one wording for the load in the
+    Logboek; the field names are unchanged and nothing reads the labels).
+    `docs/migrations/2026-11-26/catalog-export-load-basis-postgresql.sql` (rerunnable, Dockerfile
+    COPY and runner line after the spill's; Hibernate's update adds the same three columns).
+    Unchanged: a PDF without prices and without a recipient is not journaled, whatever its heights,
+    and the file name does not carry the height (two PDFs for two heights share a name unless made
+    for a named recipient).
+  - **Rollback**: an older image ignores the request fields and the three columns (its journal rows
+    store nulls) and prints the standard of its own build; the two copy keys stay in the store
+    unused. Fix forward.
+  - **Checked 2026-11-26** on local PostgreSQL copies of production (today's without photos, the one
+    of 11-15 with photos), jar on 127.0.0.1 with every outward switch off. Each of the 84 non-demo
+    products exported on its own, both layouts, at four loads (standard, 220 / 190, 180 with spill 0,
+    spill 5): 1 344 printed figures equal an independent reference of the rule, 0 differences.
+    Figures that differ from the standard: at 220 / 190 pallet 78 and kar 73 of 84; at 180 with
+    spill 0 pallet 82 and kar 21; at spill 5 pallet 29 and kar 23. 34 × 20 × 35 cm: 84 per
+    europallet at spill 0, 98 at 2. Refused: 261, 15, 220.5 (pallet), 301, 17 (kar), 6, 1.5, -1
+    (spill), on preflight and on export. The compact footer with an 86-character recipient, prices
+    and a validity in nine languages: lowest ink at least 4,2 mm above the paper edge in each (PT and
+    EL through the second layout; no other case took one with this name, which prints cut at 76
+    characters; a wider name, 79-80 characters or in capitals, takes TR and FR there as well: read
+    from the laid-out note in a throwaway driver, not exported). 48 exports eight at a time on three loads,
+    both layouts: each printed its own figures and heights. The port's standard answers (pallet and
+    kar basis, both figures of 101 omdozen) are identical to the commit before, so the partner
+    portal's pallets did not move. 54 PDFs with photos were rendered and looked at (both layouts; NL,
+    EN, DE, EL at five loads, the compact price list in all nine): 48 pages per Handelscatalogus, 9
+    per Compact overzicht (8 in Greek, 9 for its price list), no overview page ran into its footnote.
+    The migration ran twice by hand on a copy without the columns. Not run: the partner portal's own
+    endpoints (no partner login locally), H2, an older studio against this backend.
 - **Photo export (ZIP)**: `POST /api/products/photo-export` (admin) takes
   `{scope: ACTIVE|WEBSITE|ALL, photos: ALL|WEBSITE, language}` and returns a
   15-minute `downloadUrl`; `GET /api/products/photo-export/{token}` is
   PermitAll (the 256-bit token is the authorization) so the browser
   downloads natively. One folder per SKU (`SKU - name - colour[ - size]`,
-  Windows/macOS-safe), `01-hoofdfoto` = `Product.photoForSalesDocument()`,
+  Windows/macOS-safe), `01-hoofdfoto` = `Product.mainPhoto()`,
   then website photos, then the rest; always the stored original bytes
   (family photos: the `large` object, never `small`), STORED entries, one
   blob in memory at a time. LEESMIJ.txt/README.txt is written last, texts
@@ -621,9 +915,9 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   website/catalogue choices map onto them (positive F, negative P).
 - `GET /api/products/{id}/photo-overview` is the one read model for the ERP
   photo section; `PUT /{id}/photo-roles` (MAIN, QUOTE, CATALOGUE_VARIANT,
-  CATALOGUE_OVERVIEW, CATALOGUE_DETAIL) and `POST /{id}/photos/promote`
+  CATALOGUE_OVERVIEW, CATALOGUE_DETAIL, DOCUMENTS) and `POST /{id}/photos/promote`
   ("Zet in de reeks") answer with it. Picking an unpublished series photo for
-  a role publishes it for that channel first.
+  a role publishes it for that channel first; DOCUMENTS publishes nothing.
 - `ProductFamilyEntity.websiteQuotePhotoId` is the quote-page photo
   (`WebsiteQuotePhotoChoice`): a stored choice counts only while it is in the
   WEBSITE gallery, else the first colour's primary. Public `quoteImageId` and
@@ -636,10 +930,57 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   rule (all channels only with a non-blank explicit alt, else internal), so
   the deploy publishes nothing new; the publication command stores explicit
   channels and then the generated alt applies.
-- The overview's automatic Hoofdfoto (`main`, explicit false) is what quotes,
-  invoices, portal and ERP lists print (`Product.photoForSalesDocument`: first
-  series projection). Series photos carry `publishedChannels` (stored choice)
-  next to the effective `visibility`; channel switches start from the former.
+- The overview's `main` (explicit false while automatic) is the colour's main
+  photo, `Product.mainPhoto`: the website lead, else the first series
+  projection, else the first photo. The photo export and the legacy field
+  read it. Quotes and invoices no longer do: see "Quotes and invoices have
+  their own photo (2026-12-07)". Series photos carry `publishedChannels`
+  (stored choice) next to the effective `visibility`; channel switches start
+  from the former.
+
+### Quotes and invoices have their own photo (2026-12-07)
+- Owner's ask: "Offertes en facturen foto product manueel kunnen veranderen
+  ... mag de catalogusfoto standaard nemen maar wij moeten ook manueel kunnen
+  wijzigen". Before, they printed the website choice.
+- One rule, `Product.photoForSalesDocument()`: the photo that leads
+  `PhotoRole.DOCUMENT` (chosen by hand), else the one that leads `CATALOGUE`
+  (the colour's catalogue choice), else the first own photo (what the
+  catalogue takes for a colour without a choice), else `mainPhoto()`. It needs
+  nothing but the product's own photo rows, so pricing, the pdf and the
+  portal pay no extra query. It is the colour's own catalogue photo, not the
+  series' "Grote catalogusfoto": in a one-colour series with a series choice
+  the two can differ, and the hand choice is there for that.
+- Read by: `PdfQuoteRenderer.productImage` (quote and invoice pdf),
+  `SalesPricingCalculator` (`PricedOrder.Line.photoUrl`: the ERP's order
+  lines and, through `CustomerQuoteMapper`, the customer's quote page) and
+  `PortalResource` (the page's product list and its token photo route,
+  cached a day). Not read by: the photo export and `main` (`mainPhoto`), the
+  partner portal (`SalesPhotoService`), purchase documents, the ERP's other
+  thumbnails (frontend `salesPhoto`).
+- Stored as the word `DOCUMENT` in `product_photo.lead_roles`, next to
+  WEBSITE and CATALOGUE: no schema change. On an own row or on the colour's
+  projection of a series photo (this colour's or one of all colours; another
+  colour's is refused with 409). `ProductPhotoCommandService.setRole(…,
+  DOCUMENTS, key)` goes through `setLead` without `publish`; a null key hands
+  it back to the automatic rule. `ProductService.setPhotoLead` logs "Foto op
+  offertes en facturen gekozen / losgelaten" and queues no website rebuild
+  for it. `promote` carries the lead to the series photo like the other two;
+  a projection that disappears (photo deleted or given to another colour)
+  takes the choice with it, and the automatic rule answers again. The public
+  feeds test for the exact words WEBSITE and CATALOGUE, so the new word
+  reaches no channel.
+- Overview: `places.documents` now has role `DOCUMENTS`, `chosenKey` = the
+  stored choice, state CHOSEN or AUTOMATIC (never CHOSEN_NOT_SHOWN: a document
+  prints an unpublished photo too) and for AUTOMATIC the reason of the step
+  that decided: `CATALOGUE_CHOICE`, `FIRST_OWN_PHOTO`, `WEBSITE_CHOICE`,
+  `FIRST_SERIES_PHOTO`, or `NO_PHOTO`. `Places.documents()` repeats the steps
+  of `Product.photoForSalesDocument` on the entity rows: change the two
+  together. `photos[].chosenFor` also lists DOCUMENTS; `photos[].roles` and
+  the other legacy fields did not change.
+- Checked 2026-12-07 on a local copy of production (2026-11-18, 84 products):
+  73 products print another photo than before, 11 the same; nothing but the
+  documents place differs in any overview; 36 sales pdfs keep their words and
+  page counts; the portal view of a sent quote differs in `photoUrl` only.
 
 ### What each place really shows (2026-10-12)
 - The photo overview (and so the answers of `PUT photo-roles` and
@@ -1080,6 +1421,32 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   buckets are committed and shared by the whole run, so use unique
   e-mails and clear the notice buckets where a notice is expected.
 
+### Login activity of website customers (2026-11-15)
+- **Why**: choosing a password with the one-time link logs the customer in, but
+  only a password login wrote `last_login_at`, so an active login read "Nog niet
+  ingelogd" in the ERP. `consume()` now writes it too; the migration
+  `docs/migrations/2026-11-15/customer-login-activity-postgresql.sql` filled it from
+  `password_set_at` where it was empty.
+- **Table `customer_login_event`** (`CustomerLoginEventEntity`): one row per moment a
+  logged-in customer used the site: ACTIVATION, LOGIN, LOGOUT (written in their own
+  transaction) and, through `CustomerSessionGuard.require`, every call of a logged-in
+  page (PAGE, PRICES, ORDER_PAGE, ORDER, ORDER_CHANGE, ORDER_CANCEL, ORDERS, PDF; the
+  kind comes from the path, `CustomerLoginActivity.kindOf`). Device = MOBILE/TABLET/
+  DESKTOP from the User-Agent; no page, product, address or User-Agent is stored. The
+  guard's row is written with `QuarkusTransaction.requiringNew()` and a failure is
+  logged and swallowed: statistics never fail a customer's call. Kept 731 days
+  (`AccountHousekeeping`), deleted with the customer.
+- **History rows** (`history = true`, kinds ACTIVATION / LOGIN / SEEN) were made once
+  by the migration from the activity log, `last_login_at` and the sessions on record.
+  They are moments without a length. The insert only runs while the table is empty.
+- **Visits** are worked out at read time (`CustomerLoginActivity.visits`): a login's
+  rows with at most 30 minutes between them, a logout ends one, history rows never
+  join measured ones. Length = first to last row (the last page's time is not in it).
+- **Staff**: `GET /api/customer-logins/activity?days=1|7|30|90|365[&accountId=]`
+  (`CustomerLoginReport`, Belgian days, previous period of equal length, web orders
+  from `WebOrders.indexStates()`); `AccountView` gained `lastActiveAt` and
+  `recentVisits` (30 days).
+
 ### Website orders of logged-in customers (2026-10-08)
 - **What it is**: a logged-in customer places an ORDER on the website
   quote page; Enrosed confirms it. Anonymous visitors keep the quote
@@ -1172,6 +1539,18 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   No split and no partner deal on a web order before approval; no delete
   unless cancelled or declined; no reopen of a customer-cancelled order.
   There is no override; soften a rule there and nowhere else.
+- **"Factuur versturen" on a web order** (`POST /{id}/web-order/invoice`,
+  `QuoteService.invoiceWebOrder`, asked by Emre 2026-11-20: "the customer
+  already approved it, they should get the invoice"): one transaction makes
+  the invoice and mails it. An order equal to what the customer ordered
+  needs nothing more. Other figures (ORDER_DIFFERENT, ORDER_UNKNOWN,
+  RESEND_REQUIRED, AWAITING_APPROVAL) need `agreedVia` (TELEFOON, EMAIL,
+  WHATSAPP, TER_PLAATSE) and go through the same agreement rule as "Factuur
+  maken" afterwards: `createInvoiceFrom(id, true, how)` notes "Akkoord van de
+  klant telefonisch genoteerd" (GETEKEND, byCustomer=false, no signature,
+  `accepted_terms` = the current figures), then `sendInvoiceByMail`. A
+  refused invoice (address, VAT number, freight, minimum) or a failed mail
+  rolls the whole thing back.
 - **Mails**: order received and order in processing
   (`order-mail.html`, `WebOrderMails`, observers after the commit, the
   timestamp claimed with one conditional update, no job and no outbox).
@@ -1267,12 +1646,36 @@ Postgres service), `CORS_ORIGINS` + `PORTAL_BASE_URL` =
 https://enrosed-erp-frontend.vercel.app, `BREVO_API_KEY`, optional SMTP_*.
 Public domain: enrosed-erp-backend-production.up.railway.app.
 
+Memory (2026-12-06): Railway bills the memory the container holds. After the
+deploy of 2026-11-28 production went from ~1.2 GB to ~5.2 GB in four working
+days and stayed there (CPU near zero), so ~$52 a month at $10 per GB-month.
+The heap may shrink (periodic full GC), so the growth sits outside it: glibc
+keeps memory that image decoding, fonts and PDF work free in per-thread
+arenas. The Dockerfile sets `MALLOC_ARENA_MAX=2` and
+`-XX:TrimNativeHeapInterval=60000` against that. `shared/runtime/MemoryWatch`
+logs one `Geheugen:` line an hour (container with file cache, Java process,
+heap, JVM outside heap, native rest, threads, child processes such as TICA's
+Chromium); read it from the deployment logs to see which part grows. At 04:00
+Europe/Brussels it asks Railway to restart the deployment (`deploymentRestart`,
+same container image, about a minute down) when the container holds more than
+`MEMORY_RESTART_ABOVE_GB` (2.5) and has run six hours; that needs a Railway
+token in `RAILWAY_RESTART_TOKEN` (project token tried as `Project-Access-Token`,
+then as a bearer token). Without a token the night check only logs a warning.
+`MEMORY_RESTART_CRON=off` switches it off.
+
 ## Gotchas learned the hard way
 
 - `@ConfigProperty String` + `${VAR:}` crashes startup when VAR is unset;
   inject `Optional<String>`.
 - Qute templates call record accessors reflectively - grep templates too
   before declaring code dead.
+- Qute 3.38 loses the first operand of an `{#else if}` that starts with a negation (`!a`, `! a`,
+  `!(a)`) when any operator follows (`&&`, `||`, `and`, `or`, `==`, `!=`, `<`, `>` ...): `{#else if !a && b}`
+  reads as `b`, `{#else if !a == b}` as `b` (`IfSectionHelper.parseParams` loses the else block's "if"
+  token, and the block then drops the negated group in its place; measured 2026-11-27 over every truth
+  value). A plain `{#if !a && b}` and `{#else if b && !a}` are right. Wrap the whole condition:
+  `{#else if (!a && b)}` (`{#else if !a && (b)}` is still wrong). The v2 pakbon was the only template
+  with the pattern.
 - SalesEntities holds several entities in one file; pattern-matching an
   edit can silently hit the wrong entity - target the exact class.
 - Tests are green at 19; the DocumentText parity test is the guard rail
@@ -2034,15 +2437,15 @@ concept keeps the count and freight it was sent with.
   pre-release rows are ever null, and every run after the first changes nothing. A forgotten listing is harmless too:
   Hibernate adds the column and the job decides every row the same way. On PostgreSQL a run waits at most 15 s for a
   row lock (`lock_timeout`); a failure is logged, rolls the run back and the next run retries.
-- Creation: `Orders.save` refuses a new document; `Orders.create(order, rule)` writes the rule with the row. MIXED:
+- Creation: `Orders.save` refuses a new document; `Orders.create(order, rule)` writes the rule with the row. MIXED (since 2026-11-25 PACKED, `PalletCountRule.forNew()`):
   `create` (quote, invoice, website request and order), `createFromPurchaseOrder`, `createAuctionSettlement`,
-  `duplicate`, a schedule term without source quote. The source's rule: `createInvoiceFrom` (slotfactuur included),
+  `createPartnerSalesInvoice`, `duplicate`, a schedule term without source quote. The source's rule: `createInvoiceFrom` (slotfactuur included),
   `SalesAdvanceBillingService.createAdvanceInvoice`, `createCreditNote`, the later part of `SalesSplits.split`, a
   schedule term made from a quote.
 - Pricing: `SalesOrderService.palletRule(order)` reads the rule by id, never from the record: a draft or copy of a
   stored document counts like it (`preview` puts the path id on the draft). A draft without id counts like the invoice
-  it credits or the quote it comes from, else MIXED; `priceAll` reads every rule once. `PublicQuoteService` estimates a
-  request and a new website order MIXED; a change of a stored website order (`WebOrderService.previewByCustomer` with an
+  it credits or the quote it comes from, else `forNew()` (PACKED since 2026-11-25); `priceAll` reads every rule once.
+  `PublicQuoteService` estimates a request and a new website order with `forNew()`; a change of a stored website order (`WebOrderService.previewByCustomer` with an
   `orderId`, `validateChange`, and `changeByCustomer` through `orderFacts` and `replaceOrder`) passes that order as
   `changing` and is priced by its rule (`salesOrders.palletRule`) and its kept prices, so the estimate, the stored change
   and its ordered terms agree (a website order from before the release stays strict). `PricedOrder.Totals`:
@@ -2059,6 +2462,95 @@ concept keeps the count and freight it was sent with.
   of een hogere maximale pallethoogte". It is raised only on a concept that was never sent (status CONCEPT, `sentAt`
   null); a document that left concept keeps the validation it had, its freight shown and its transport saves accepted.
 
+## PACKED: pallet per pallet zo vol mogelijk (2026-11-25)
+
+Emre on VF-2026-0017: "bij een order van 3 pallets eerst de eerste proberen helemaal te vullen en je mag kantelen",
+then "Ja, ook telling en vracht". A third `PalletCountRule`, PACKED, for every document made from nothing
+(`PalletCountRule.forNew()`: the former MIXED paths of the section above; a document made from another still takes its
+source's rule, so an invoice of a MIXED quote stays MIXED).
+- `PalletPacker` (pure, no CDI) = the ERP's `pallet-pack.ts` step for step, in whole hundredths of a cm and a kg
+  (`units`: BigDecimal × 100 half up = `Math.round(x * 100)`). Per pallet: free floor rectangles carried in full by the
+  deck or flat tops; the lowest gets a block of one kind on one side (rows × rows × layers); up to 8 candidate blocks
+  plus each one's lower twin (only as high as the floor's best pattern of rows needs) are each finished the quick way
+  (largest block each time); a try that takes everything still to load wins (else 89 cartons went on 2 pallets where 88
+  and 90 go on 1), then the fullest end, a carton on a side counting 5 % less (`TIP_COST`), a tie goes to the lowest end;
+  the load is centred. A pallet that could take all that is left (volume and weight) but leaves cartons over is tried
+  again from every first block of the empty pallet with the full search after it, the first that takes everything
+  standing (17 cartons of 81 × 54,5 × 26,5 cm went on 2 pallets where 16 and 18 go on 1); never more pallets, and
+  single-product dips fell from 6 to 1 in 1,200 random cartons. Proved identical to the TS on 9,000 random kind lists
+  (2.97 million boxes, every box, in order: up to 12 kinds of 400, weight-limited, a kar deck, pallet limits).
+- FROZEN since the push of 2026-11-25. Pricing is live on every read and only the rule's name is stored, so any change
+  to the counting path re-counts every sent, accepted, invoiced and paid PACKED document (pallets, per-pallet freight,
+  PDFs, portal, open amounts, credit caps). The counting path is `PalletPacker` and `pallet-pack.ts`, and also
+  `PalletCalculator.packedPallets` (kinds per size, heaviest weight, line order, the MIXED cap and fallback),
+  `mixedPallets` and `fit` (which loads are placeable, the MIXED count that caps PACKED), and `units` / `deck`. A change in behaviour gets a new rule value (PACKED_2:
+  `forNew()` moves to it, PACKED keeps this code for the documents that have it), with its own copies of both packers;
+  3D tuning never touches the counting steps. The count is not monotone either (a few cartons more can take a pallet
+  less), so nothing promises "+N past" under PACKED. `PalletCalculator.fullLoad` (2026-11-27, the catalogue's full
+  carrier) is NOT on that path: no document counts with it; it only asks the packer for one full pallet.
+- The floor is an INPUT of that path, like the profile and the height, and since 2026-11-26 it may carry a spill
+  ("Spill per document" below). `fit` (`PalletCalculator.standing`) and `PalletPacker.deck` read the spec's LOAD floor
+  (`PalletSpec.loadLengthCm()` / `loadWidthCm()`: the nominal floor plus the document's own spill at both ends of an
+  axis, added in cm before `units`); those two reads are the only lines of the path that changed, no counting step
+  did, and there is no PACKED_2. A document that stores no spill (every one made before this release) gets the nominal
+  floor itself, so its count is what it was: the base commit and this one give the same text on 1,111 fits and 99,000
+  order counts (every real omdoos, 33,000 seeded random orders × STRICT, MIXED, PACKED, on Euro, Blok, Half at
+  220/260/300 cm and the kar at 230/260), also with a spill of 0 or 0.00. The packer's boxes are relative to the corner
+  of the deck it was given: with a spill the real floor's corner lies at (spill, spill) in it, on a Deense kar at
+  (0, spill). PACKED stays capped by MIXED on the same floor, but it is not monotone in the floor either: on 3,000
+  random europallet orders at 260 cm a spill of 2 cm counts fewer pallets on 824, the same on 2,152 and MORE on 24
+  (23 × one more, 1 × two). Pricing therefore never lets a spill cost a pallet: it chooses between the floor with
+  and the floor without the spill OUTSIDE this path (`SalesPricingCalculator.floorFor`, "A spill never costs a pallet"
+  under "Spill per document"); no step of the path changed for it.
+- `PalletCalculator.packedPallets`: placeable loads merged per product (line order), one kind per carton size (the
+  heaviest colour's weight), every side; packed with at most the MIXED count; more pallets, or cartons left, and the
+  mixed layout stands, so PACKED never counts more than MIXED. Items in the order their first carton was laid, `layers`
+  = the heights an item's cartons start at, `heightCm` = base + top, `weightKg` = the cartons' own weights. `Load`
+  gained the carton's `box` sizes. A carton without sizes is not placeable and drops out of every count, as under MIXED;
+  the rest is packed.
+- The frontend lays the same pallets in 3D (`orderLoad3d` re-packs and matches `autoPallets`), the planner explains
+  PACKED (no "+N past" hints under PACKED), a hand pallet copied from PACKED stands as high as its `autoPallets` twin
+  (else as the server would load the list, else as part of the pallet it was copied from: pallet-hand-load.ts), and
+  Palletberekening keeps its own "Omdozen mogen kantelen" switch (its plan uses the cards' fits).
+- Hand pallets remember the copy (2026-11-26): `OrderPallet.source`, column `sales_pallet.copy_source` varchar(4000)
+  (Hibernate's update adds it; `docs/migrations/2026-11-25/sales-pallet-copy-source-postgresql.sql` adds the same,
+  rerunnable). Zelf indelen on a PACKED document writes on every copied pallet
+  `PACKED|<profile>|<loaded height>|<run: productId:cartons,… in line order>|<place in the run>|<its own cartons>`, e.g.
+  `PACKED|EURO_120X80|260|12:24,15:8|0|12:20,15:8`; the ERP loads that run again and judges a pallet that holds no more
+  than its copy as that part of it, so a pallet that fits never reads "te hoog" after later edits (frontend AI-CONTEXT,
+  "The copy remembered"). The server only keeps it: nothing here counts, prices or validates with it, and the counting
+  path is untouched. The record's compact constructor drops (null) a source past 4,000 characters or with characters
+  outside `[A-Za-z0-9_|:,.-]`; there is no constructor without it, so every path that builds a pallet passes
+  `pallet.source()` on (merging another round: keep it on every `new OrderPallet(`). It travels wherever a pallet
+  is carried: the mapper both ways, REST in and out (`OrderView.order`), `reconcilePallets`, `prunePallets` and
+  `renumbered` (a trimmed pallet keeps it), Factuur maken (`createInvoiceFrom`) and Kopie maken (`duplicate`; the ERP uses
+  it only while profile and height still match and, since 2026-11-26, the spill the document counts with is at least
+  the copy's: "Hand pallets" under "Spill per document"). A layout change logs "Handmatige palletindeling" as before (the
+  source is part of the pallet's value). Either release order is safe: an older backend ignores the field, an older
+  ERP keeps it on the pallets it loads and writes none.
+- The split preview prices the later part with the source's rule (`priceSplit(order, terms, rule)`), as `split` stores it.
+- Cost: PACKED runs the packer on every pricing, 8-80 ms for a container-size document against about 1 ms for MIXED.
+  `PartnerFinancingService.get` prices each partner document several times; when container documents pile up there,
+  price once and reuse the PricedOrder (or memoize `packedPallets` by its inputs).
+- `PalletPackedRollout` (scheduled once, `pallet-count-packed`, 10 minutes after the start, marker row
+  `2026-11-25-pallet-count-packed` in `country_policy_version`; lock, re-select, update, one VRACHT_INGEVULD history
+  step per document "Pallets zo vol mogelijk geteld …"): MIXED untouched concept quotes only
+  (`UNTOUCHED_CONCEPT_QUOTE`: never sent, nothing made from it). Reopened or resent quotes, concept invoices, credit
+  notes and split parts (each counts like its source) and everything sent, accepted, invoiced or paid keep MIXED. Its
+  count and freight can only go down (ENR-2026-0031 4 → 3 and ENR-2026-0034 3 → 2 on the production read of 2026-11-25).
+- Release order: the frontend first, the backend 20-30 minutes later. The live frontend before 2026-11-25 judges hand
+  pallets in whole layers and reads almost every Zelf indelen copy of a PACKED pallet as "te hoog" (91 %), and its 3D
+  draws 12 % of PACKED documents above the maximum. An open tab takes a new frontend only after it has been live for
+  10 minutes (fresh-build.ts BUILD_MIN_AGE_MS) and then on the next screen change or when left alone, so the old tabs
+  need that time before PACKED documents exist. The new frontend against the old backend's MIXED and STRICT documents
+  is harmless (identical layouts on 8,106 orders). The old release reads PACKED as STRICT (`stored`), so a document
+  made in the deploy overlap may show the strict count until the new one serves.
+- Never roll the backend back below the commit "Pallets: PACKED, the pallets loaded one after the other, each as full as
+  it goes" of 2026-11-25 (3a9cc5c on main; it would count every PACKED document STRICT: more pallets, more per-pallet
+  freight, and what it derives in that time is stored STRICT for good): fix forward. If a rollback cannot be avoided,
+  first `update sales_order set palletcountrule = 'MIXED' where palletcountrule = 'PACKED'` (MIXED is never below
+  PACKED, but sent documents change), only with Emre's go.
+
 ## Pallethoogte per document: standaard 260 cm (2026-11-10; 220 van 7 tot 10 november)
 
 Emre, 2026-11-10: "260 cm standaard": a europallet is loaded at most 2,60 m high, the pallet itself included. (On
@@ -2072,8 +2564,10 @@ payments and the paid state, Facturen, bank matching, credit caps, advances, Odo
 document keeps the height it was made with instead of following the setting:
 
 - `SalesSettings.pallet()` (catalogue per-pallet figure and basis line, every website estimate of a request or a new
-  order) is the standard. `pallet(profile, height)` gives a document its own stored height; a null height reads
-  `LEGACY_MAX_HEIGHT_CM` = 260: only rows made before 2026-11-07 have none. `FORMER_STANDARD_HEIGHT_CM` = 220 is what
+  order) is the standard. `pallet(profile, height, spill)` gives a document its own stored height (and spill, see
+  "Spill per document" at the end of this section); a null height reads
+  `LEGACY_MAX_HEIGHT_CM` = 260: only rows made before 2026-11-07 have none (a Deense kar without one reads its 230:
+  "Deense kar op orders (2026-11-25)"). `FORMER_STANDARD_HEIGHT_CM` = 220 is what
   documents made from 2026-11-07 to 2026-11-10 store without anyone having picked it. `EURO_HEIGHT_LIMIT_CM` = 260.
 - New documents store the standard: `create` (staff quote and invoice, website request and order),
   `createFromPurchaseOrder`, `createScheduledPartnerAdvance`, `createAuctionSettlement`. Documents made from another
@@ -2131,6 +2625,263 @@ document keeps the height it was made with instead of following the setting:
   maxpalletheightcm = 220 and deleted_at is null order by id`.
 - History: the 220 round's `PalletHeightBackfill` ran on production 2026-11-07 ~15:55 (ENR-2026-0016, a website
   request, went from 1 to 2 pallets) and wrote 260 down for untouched concepts with hand-built pallets.
+
+**Spill per document (2026-11-26).** Emre: "Je mag ook standaard maximaal 2cm spill doen. De spill willen wij ook
+kunnen aanpassen." His answers: 2 cm per kant (an omdoos may stick out at most 2 cm past every edge of the floor);
+overal, nieuwe documenten (existing documents keep their count until he changes the spill on that order himself);
+Deense kar alleen lange zijden (across the width, past the open long sides; never along the length, where the posts
+stand). Main's calls: a constant in code like 260 / 230 (no Instellingen field, no Railway variable), whole
+centimetres 0 to 5, never on the height, no rollout job. It follows the height's route:
+
+- The rule. Nominal floor (shown and printed, never 124 × 84) against LOAD floor (what the counts read), s = spill:
+  Europallet 120 × 80 → (120 + 2s) × (80 + 2s); Blokpallet 120 × 100 → (120 + 2s) × (100 + 2s); Halve pallet 80 × 60 →
+  (80 + 2s) × (60 + 2s); Deense kar 127 × 54,5 → 127 × (54,5 + 2s). `PalletSpec` keeps `lengthCm` / `widthCm` nominal
+  and gained `lengthSpillCm` / `widthSpillCm` (per axis; the six-argument constructor is a spec without spill),
+  `loadLengthCm()` / `loadWidthCm()`, `spillCm()` (the width's: every carrier spills there; 0 without one) and
+  `withSpill(spill, alongLength)`. `PalletProfile.spillsAlongLength()` is false for the kar only. Base, height and
+  weight never take a spill. The frontend must count on the same load floor (same numbers, 2s added in cm first).
+- **A spill never costs a pallet (the guard; main's rule of 2026-11-26).** The spill is an allowance: a seller may
+  always load inside the floor. But the packer is a search, not an optimum, and an omdoos that had to lie down may stand
+  up on a larger floor, so the same load now and then counts MORE pallets with a spill than without (80 omdozen of
+  56 × 47 × 10,5 cm + 17 of 58 × 58 × 58 cm on a europallet at 260 cm: 3 pallets without spill, 4 with 2 cm). The rule
+  lives in ONE place, `SalesPricingCalculator.floorFor`, called once in `price` (after the split check, before any line
+  is priced), the only method that prices a document's load (`SalesOrderService.price` / `priceForStaff` / `priceSplit`
+  for every screen, list, PDF, portal, payment and Odoo reader, the planner's preview, and `PublicQuoteService`'s
+  website estimate), so everything follows alike. In short: it steps in only when the NOMINAL floor takes every
+  product the spill floor takes, never on a document with hand pallets, and the answer says which floor it used
+  (totals = effective, order = stored). As built:
+  - It acts only when the load goes on pallets or karren, the context's pallet carries a spill above 0 and the
+    document has NO hand-built pallets. A hand layout was made on a floor and the ERP judges it on that floor: such a
+    document stays on its stored spill (so saving a hand layout on a guarded document moves the answer from the floor
+    without spill back to the stored spill, and clearing it moves it back again).
+  - It acts only when the floor without spill (the nominal floor: `own.withSpill(null, false)`, the same carrier,
+    height, base and weight limit) takes EVERY product the floor with spill takes. An omdoos that stands
+    on the pallet or kar only thanks to the spill (58 × 58 × 58 cm across a Deense kar: 6 per kar at 2 cm, none at 0)
+    would drop out of the count without it; fewer karren then is not the same load, and the document keeps its spill.
+    Judged per line whatever its quantity: one such product on the document, also on a line of 0 omdozen or an
+    unavailable one, keeps the whole document on its spill (the simple and safe side). The reverse does not exist: what
+    fits without the spill fits with it.
+  - It counts the automatic pallets by the document's own rule (STRICT / MIXED / PACKED) with the spill and without.
+    Fewer WITHOUT: the whole answer is priced on the floor without spill: every per-line figure (per layer, per
+    pallet, pallets, layers, height), `palletsStrict`, `palletsOptimised`, `autoPallets`, the freight. The same or
+    more: with the spill, as before. A load of at most one pallet is not counted a second time.
+  - `priced.totals.palletSpillCm` is the EFFECTIVE spill, the floor the figures came from: 0 when the guard chose the
+    floor without spill. `order.palletSpillCm` stays the stored pick. The ERP draws and judges on the totals' value
+    and shows / sends the order's; nothing on the server reads the totals' value back (grep `palletSpillCm()`: every
+    read is the order's), and a save without the field keeps the stored one. Never write the effective value into
+    `order.palletSpillCm`: the next change of the lines would then be counted without the spill the seller picked.
+  - Nothing is stored and no existing document is touched (their spill is null, the guard never runs). Every pricing
+    chooses again, so the effective spill of a concept may move between the stored value and 0 as its lines change.
+  - The comparison is with the floor without spill only, never with a spill in between: a load may still count more
+    pallets at 2 cm than at 1 or 3 cm, never more than the same load at 0. Palletberekening (frontend only, no server
+    call) does the same for its own plan (`countedPlan` in the ERP's pallet-packed-plan.ts: the plan without spill
+    stands when it carries the very same omdozen on fewer carriers).
+  - It is a choice between two INPUTS of the frozen counting classes: `PalletCalculator` and `PalletPacker` have no
+    line changed. Lines are priced once (on the chosen floor, `loadOn` builds a line's load for the choice and for the
+    lines alike) and the count made for the chosen floor is handed on, so a document with a spill costs one extra
+    count. Measured: on the 40 largest proof sets (1,000 to 1,539 omdozen, 35 to 154 europallets, PACKED) one pricing
+    takes 2,7 ms on average with the guard against 1,4 ms without (worst 8,7 against 4,3 ms); a document without
+    spill is not slower (1,3 ms). Through the API a 1,213-omdozen PACKED quote answers in 126 ms with and 124 ms
+    without the second count.
+  - The freight checks and sending (`requireOuterCartonsForFreight`, `validateLogisticsReady`) keep asking the STORED
+    spec whether a product fits at all; because of the second condition both floors give the same answer there.
+  - Checked 2026-11-26 through `price` itself (throwaway driver, the proof round's 3,033 line sets × 4 carriers ×
+    heights = 36,807 documents × STRICT, MIXED, PACKED): at spill null, 0 and 0.00 every pallet figure is byte-equal to
+    the base commit (110,421 answers); at spill 1 to 5 (552,105 answers) the answer is always the count, layout, line
+    figures and freight of the floor its totals name, equal to min(with, without) wherever both floors take the same
+    products and never above the count with spill; 0 deviations. At 2 cm the guard chose the floor without spill on
+    1,374 PACKED (3,7 %), 105 MIXED and 33 STRICT documents of 36,807; at the standard heights 117 of 3,033 on the
+    europallet at 260 cm and 90 on the kar at 230 cm (PACKED). 1,939 documents hold a product that fits only with the
+    2 cm and keep their spill. No fit ever exists without the spill and not with it (0 of 552,105).
+- `SalesSettings.STANDARD_SPILL_CM` = 2 and `SPILL_LIMIT_CM` = 5. `pallet(profile, height, spill)` is the only spec
+  builder (no two-argument form: a caller that forgets the spill does not compile); null or 0 gives exactly the spec
+  of before. `pallet()` (the standard europallet) and `standardKar()` (230 cm) count WITH the standard spill: the
+  catalogue's per-pallet and per-kar figures (`CataloguePalletFit`; 14 of 101 omdozen gain per pallet, 26 per kar of
+  which 6 fit a kar for the first time, none loses; the basis sentences still print the nominal floor), the partner
+  portal's "± pallets" and every website estimate of a request or a new order, so an estimate equals the document it
+  becomes. `PalletSpec.deenseKar()` itself stays the kar's figures without spill.
+- Stored once per document: `sales_order.palletspillcm numeric(5,2)`, nullable, no default (Hibernate's update adds it;
+  `docs/migrations/2026-11-26/sales-order-pallet-spill-postgresql.sql` adds the same, rerunnable, with its Dockerfile
+  COPY and runner line), `SalesOrder.palletSpillCm`. **Null = 0, never the standard**: every row from before stays
+  null and no job moves one. Reading null as 2 would count every sent, invoiced and paid document again.
+- `palletSpillCm` is the LAST record component and there is no constructor of the arity before it: positional callers
+  of the canonical constructor fail to compile without it. The short constructors leave it null; `carrying(source)`
+  restores it (0 is a value and stays). Every `new SalesOrder(` and what keeps the spill there: `SalesMapper.toDomain`
+  (the column); `create`, `createFromPurchaseOrder`, `createScheduledPartnerAdvance`, `createAuctionSettlement`,
+  `createPartnerSalesInvoice` (`.withPalletSpillCm(settings.standardSpillCm())`, the website's request and order
+  through `create`); `createInvoiceFrom`, `createCreditNote`, `SalesSplits.copy` (both parts; the first is saved over
+  the source's own row) and `SalesAdvanceBillingService.createAdvanceInvoice` (the source's raw value, null staying
+  null); `duplicate` (`copySpill`: the source's STORED spill, as a picked height stays; a source without one takes the
+  standard, unless hand-built pallets go along with the copy: those were built on the floor without spill, so the copy
+  then stores none either. Stored 0, 3, null, null with hand pallets give 0, 3, 2, null; a guarded source that stores
+  2 gives 2, never its effective 0); `update` (settled before anything compares, then `.withPalletSpillCm(palletSpill)` on the
+  rebuild, which carries nothing by itself; `asStoredCreditNote` passes `updated`'s on); `updateShipping`
+  (`.carrying(current).withPalletSpillCm(...)`); the status and freight rebuilds through `carrying`
+  (`withTermDueDateAndNotes`, `withGoodsShipped`, `withStatus`, `withCarrier`, `copyWithTerms`, and `QuoteService`'s
+  proposal adoption, `withStatus`, `withValidity`); `PublicQuoteService.orderDocument` and `store` send none and
+  `update` keeps the stored one; `PublicQuoteService.draft` is an estimate, never stored. Merging another round: keep
+  it on every new `new SalesOrder(`.
+- Saves (`spillAfter`): "absent keeps, a number sets". No `palletSpillCm` in the body keeps the document's own, null
+  staying null; a number sets it, 0 included (0 is not "absent"). In `update` (so also the website intake and a
+  customer's change), `updateShipping` (`ShippingUpdate.palletSpillCm`) and `preview` (the planner tries a spill
+  before saving). `spillAsked` refuses anything but a whole number from 0 to 5 with "Spill moet een heel aantal
+  centimeter zijn, van 0 tot 5" (409), also in `preview`, and returns the value on the column's scale (2 → 2.00) so
+  that re-sending the stored number compares equal and logs nothing; `validateForSave` asks the same of every
+  document it stores. A split part keeps its spill (`SalesSplits.requireUpdate`, as its height). The activity log
+  shows field `palletSpillCm`, label "Spill", stored values ("2 → 0"; a first spill on an older document: empty → 2).
+  A switch between a pallet and the kar keeps the stored number; the spec applies it across the width only.
+- API: `order.palletSpillCm` (the stored value, null on older documents; 2 right after creation, 2.00 once read
+  back) and `priced.totals.palletSpillCm` (the EFFECTIVE spill the calculation counted with: 0 for none and 0 where the
+  guard chose the floor without spill; never null: its presence tells the ERP that this server counts with spill).
+  The two may differ (stored 2, effective 0). The order body, the preview body and the transport patch accept
+  `palletSpillCm`, always the stored pick.
+- One document's spec is asked in one place: `SalesOrderService.palletSpec(order)` (pricing,
+  `requireOuterCartonsForFreight`, `validatePalletHeight`, `validateLogisticsReady`), always with the STORED spill;
+  only `SalesPricingCalculator.floorFor` may then price without it (the guard above). The website's change of a stored
+  order is estimated on that order's own height and spill (`OrderPricing.pallet`), guarded alike (the estimate never
+  has hand pallets, also when the stored order does).
+- Hand pallets: no server check reads the floor. `OrderPallet.source` (4,000 characters, `[A-Za-z0-9_|:,.-]`) has room
+  for the ERP's optional 7th part (the spill of the day of the copy, written only above 0; six parts read as spill 0);
+  the server only keeps the string. The rule that reads it is the frontend's: a hand layout's copy keeps counting
+  while profile and height are the copy's and the spill the answer counts with is AT LEAST the copy's (a load that
+  stands on a floor also stands with a larger allowance; `copiedLoader` in the ERP's pallet-hand-load.ts). That is
+  what keeps Zelf indelen on a guarded document whole: the copy is made at effective 0, and with the hand layout
+  saved the answer comes at the stored 2 again.
+- Quote, invoice and pakbon PDFs print counts only: no template or text changed.
+- Release order: the frontend first, the backend 20-30 minutes later, as for PACKED. A frontend from before this round
+  against this backend would judge a new document's hand pallets and 3D on the nominal floor ("te hoog", cartons left
+  over) while the server counts on the load floor. Its transport patch sends no spill (it lists its own fields). Its
+  full save of a concept sends the whole order object back, so it echoes the `palletSpillCm` it last got from this
+  server: that keeps what is stored, unless the spill was changed in another window meanwhile. Then the last write
+  wins, as for the pallet type and the lines, and the log shows e.g. "Spill 0 → 2". `update` takes no `spillPicked`
+  mark, the way `heightPicked` shields an unmarked 220: left unbuilt on purpose (the case needs an old tab that
+  survived the fresh-build reload plus a second window, and the mark would make the spill stricter than the height).
+  The new editor sends a spill only when it was changed there. The new frontend
+  against an older backend sees no `totals.palletSpillCm` and counts 0. A split preview made before the deploy asks to
+  be previewed again (its token hashes the document).
+- Rollback: an older image reads the nullable column harmlessly and leaves it null on what it makes, but while it
+  serves it counts every document that stores a spill without it (more pallets and per-pallet freight on PDFs and the
+  portal), and what it derives from one (invoice, credit note, split, copy) stores none for good. Fix forward. The
+  documents concerned: `select id, number from sales_order where palletspillcm > 0`.
+- Checked 2026-11-26 on a local PostgreSQL copy of production: all 48 readable documents and the list answer
+  byte-equal figures to the base commit, apart from the two new fields (null and 0). A new concept quote (BOWL-M-NV
+  34 × 20 × 35 cm × 196 omdozen, FH-15-PK 53 × 16,8 × 31,5 cm × 154) stores 2 and counts 98 and 77 per pallet,
+  4 pallets, € 247,97 freight; at spill 0: 84 and 63, 5 pallets (6 strict), € 281,84. On a kar at spill 2 the
+  58 × 58 × 58 cm omdoos fits across (6 per kar; none at 0) while 43 × 32 × 37 stays 15 per kar and 64 × 48 × 61 stays
+  3 (20 and 6 if the length took the spill too).
+- The guard and the copy rule, checked the same day on the same copy (the fix's jar): the 48 readable documents and the
+  list again differ from the base only by the two new fields. A new quote of 80 omdozen DOM-7X23-PK + 17 BOX16-RD
+  stores 2 and answers effective 0, 3 pallets, € 203,25 freight, the same answer as with 0 stored; with the hand
+  layout the ERP's Zelf indelen copies (3 pallets) it answers effective 2, 3 hand pallets, the same freight, automatic
+  4 beneath; cleared: effective 0 again. Saves and transport updates without the field keep the stored 2 (the activity
+  log shows no spill row). Its copy stores 2, its invoice stores 2, both effective 0. The website estimate of the same
+  omdozen says 3 pallets. A kar quote with 12 BOX16 keeps effective 2 and 4 karren. BE-1's table above (98 / 77,
+  84 / 63, 105 / 77, the refusals, preview) reads the same.
+- The catalogue export's own heights and spill per PDF (request fields, basis sentences that name the spill, journal
+  columns) are in "Loading heights and spill per catalogue PDF (2026-11-26)" under Catalog / products. Release the two
+  together: without it the standard catalogue already counts with 2 cm while its basis sentence does not say so.
+
+## Deense kar op orders (2026-11-25)
+
+Emre, with a screenshot of a quote's Transport & levering sheet (Lading: Euro | Blok | Half): "Daarna moet ik ook hier
+deense kar kunnen selecteren. Ook bij 3d weergave kunnen switchen." His answers: freight on a kar is "Vracht met de hand"
+(choosing Deense kar puts the freight on Vast bedrag, FIXED, and he types the amount); the 3D switch is "Alleen bekijken"
+(a Pallet | Deense kar switch in the order's 3D view that only shows: it opens on the order's own pallet or kar, changes
+and stores nothing; frontend only, see `preview` below).
+- One value in both repos: `PalletProfile.DEENSE_KAR` (the frontend's `PalletProfile` union in models.ts spells it the
+  same). `isKar()`; `SalesOrder.onKar()` = load mode PALLETS and the kar (the documents' test). The enum takes the kar's
+  floor from `PalletSpec.deenseKar()` (a second constructor: 54,5 cm is no int).
+- The figures exist once: `PalletSpec.deenseKar()`, floor 127 × 54,5 cm, base 16,5 cm, 230 cm with the base, 450 kg,
+  equal to the frontend's `karSpec(KAR_MAX_HEIGHT_CM)` / `KAR_*` in pallet-calculator-model.ts (change both or neither;
+  the catalogue's per-kar figure uses the same figures with the standard spill, `SalesSettings.standardKar()`, since
+  2026-11-26). The kar's height limit is the 300 cm every document has
+  (`validatePalletHeight`). `SalesSettings.pallet(DEENSE_KAR, height, spill)` gives those figures at the document's own height;
+  a null height on a kar reads 230 (no kar document predates stored heights); `KAR_STANDARD_HEIGHT_CM` (= the spec's
+  230) and `standardMaxHeightCm(profile)`. Everything else follows from that spec with no kar code of its own: the
+  STRICT, MIXED and PACKED counts, `autoPallets`, the line pallet columns, `Totals.palletBaseHeightCm/palletMaxHeightCm`
+  (16,5 / 230 on a kar) and the frontend's 3D. The frozen counting path (PalletPacker, packedPallets, mixedPallets, fit,
+  units, deck) did not change a line; an omdoos stands upright for the counts unless it fits no kar upright (`fit`),
+  the packer keeps its own sides.
+- Who makes a kar: only the seller, by picking it. New documents still start on the europallet; copies carry the
+  profile as before (invoice, slotfactuur, credit note, split parts, Nieuwe kopie). Website requests and orders stay
+  EURO (customers never choose a kar; a staff save takes a web order into processing, which closes the customer's
+  change path). The advance invoice stays EURO with its quote's height (it has no lines).
+- Freight by hand (`SalesOrderService.karFreightByHand`): when `update`, `updateShipping` or `updateFreight` would leave a
+  kar on COUNTRY_PALLET or CARRIER (also through the legacy fallbacks that turn FIXED without an amount back into
+  COUNTRY_PALLET), it stores FIXED with the amount the document already stores, or none; sending refuses FIXED without
+  an amount ("Vul het vaste vrachtbedrag in"). PICKUP and PER_CBM stay (they count no pallets). The ERP's switch sends
+  palletProfile DEENSE_KAR, maxPalletHeightCm 230 and freightPricingStrategy FIXED in one patch, and Vracht hides
+  Landentarief and the staffel on a kar. Pricing, defensive (`SalesPricingCalculator`): a kar on COUNTRY_PALLET or
+  CARRIER gets no amount and the issue `KAR_FREIGHT_BY_HAND` "Bij een Deense kar vul je de vracht met de hand in (Vast
+  bedrag)"; the staffel's pallet kind comes from an exhaustive switch (`staffelKind`) that has none for the kar, so a kar
+  never reaches the EUROPALLET rung (the staffels know Euro, Blok and Half only); `palletFitIssue` never fires on a kar
+  (what fits no kar is still in productsWithoutPalletFit and refused at sending); `validateLogisticsReady` refuses to
+  send a kar on a per-pallet freight. The country handling fee still adds on a FIXED kar, as on every FIXED order.
+- Height on a switch (`unaskedHeight`, in `update`, `updateShipping` and `preview`): a change between a pallet (Euro,
+  Blok, Half) and the kar that asks no height takes the target's standard, 230 for the kar and the pallet standard
+  (`enrosed.pallet.max-height-cm`, 260) for a pallet; a height sent in the same change wins (heightAsked as before).
+  Between pallet types the document keeps its height, as always. On the way back the europallet's 260 applies (a picked
+  280 is refused by `requireEuroHeightWithinLimit`). `preview` without a height on a switch counts on the target's
+  standard, so the 3D can ask a kar count of a pallet order without sending 230 (it may also re-pack locally:
+  pallet-pack.ts = PalletPacker).
+- Nieuwe kopie (`copyHeight`): a kar keeps its own height, without one 230; the 220 rule of 7-10 November is a pallet
+  rule (a kar on 220 was picked). The DUPLICATED activity row compares with the copy's own standard (230 on a kar), so a
+  kar at 230 is no pick.
+- Hand units on a kar are karren. `OrderPallet.KAR_TYPE` "Deense kar"; `OrderPallet.typeOn(profile)`: `SalesMapper`
+  stores a blank type on a kar as "Deense kar" (a pallet's as before: "Europallet" through `type()`).
+  `OrderPallet.AUTOMATIC_LABEL` = `(Pallet|Kar) n`: `SalesLineAvailability.renumbered` renumbers both, each keeping its
+  own word, as the frontend's relabelPallets does (keep the two alike, or the backend rewrites labels the seller saw).
+  The backend converts no type or label on a switch: the ERP sends them converted ("Pallet n" ↔ "Kar n", the type).
+- Words: on a kar order the server's messages say kar/karren ("Maximale karhoogte moet hoger zijn dan de bodem van de kar
+  van 16.5 cm", "Maximale karhoogte kan niet hoger zijn dan 300 cm", "X past niet op de Deense kar binnen de hoogte of het
+  gewicht", "Verwijder lege karren of zet er minstens één doos op", "Verdeel alle N dozen van X over de karren", "Een kar
+  mag niet leeg zijn", "Karhoogte kan niet lager zijn dan de bodem van de kar", "Karhoogte kan niet hoger zijn dan N cm",
+  "Elke karregel moet ...", "X staat nog op een kar; ...", "Er staan meer dozen van X op karren dan op de offerte", "Een
+  kar of karregel mag niet leeg zijn"); a pallet order's messages are byte for byte what they were. The activity log's
+  "Pallettype" shows enum names (EURO_120X80 → DEENSE_KAR); the frontend history may translate them.
+- Documents: quote.html (quote, invoice, slotfactuur, credit note; every PDF channel) and both pakbon templates print
+  `{loadUnits}` where they printed `{t.pallets}`, the pakbons `{notOnLoad}` where they printed `{t.notOnPallet}`.
+  `PdfQuoteRenderer` binds them from document-text: `karren` / `notOnKar` on a kar order (`onKar()`), else `pallets` /
+  `notOnPallet`, so a pallet order's documents are unchanged byte for byte (Qute renders strictly: a template variable
+  nobody binds fails every PDF). The pakbon of a kar (`QuoteService.packingSlip`): a unit without a label prints "Kar n"
+  (Dutch, as "Pallet n" is), a stored "Pallet n" prints "Kar n", an own name stays; every unit's type prints `karType` in
+  the slip's language, whatever type is stored. The counts on every document are the kar counts.
+- document-text.csv gained four rows, every language column filled (TranslationCsv refuses a row of the wrong width at
+  class init, which breaks every PDF, mail and portal call; an empty cell would print empty): `karren` (Karren · Chariots
+  CC · CC trolleys · CC-Container · Carros CC · Wózki CC · Carros CC · CC arabası · Καρότσια CC), `karType` (the
+  catalogue's catalog.simple.kar words: Deense kar · Chariot danois (CC) · Danish trolley (CC) · CC-Container · ...),
+  `notOnKar` (Niet op een kar · Hors chariot · Not on a trolley · Nicht im CC-Container · ...) and `portalKarrenShort`
+  (kar(ren) · chariot(s) CC · CC trolley(s) · ...). They are the round's proposals; Emre may still change them. Never
+  edit the `pallets` row: every document reads it. Portal: `CustomerQuoteView.palletProfile` (the PalletProfile name,
+  after loadMode); the frontend portal says `portalKarrenShort` / `karren` when it is DEENSE_KAR; the keys ship in
+  `text` like every other.
+- Migration: production's sales_order.palletprofile carries Hibernate's `sales_order_palletprofile_check` (EURO_120X80,
+  BLOCK_120X100, HALF_80X60), and schema update never widens a check. `docs/migrations/2026-11-25/sales-order-deense-kar-postgresql.sql`
+  (Dockerfile COPY and a `--file` line in scripts/run-postgresql-schema-migrations.sh; rerunnable, rewrites no row)
+  extends a single-column check on palletprofile that knows EURO_120X80 but not DEENSE_KAR with `OR palletprofile =
+  'DEENSE_KAR'`, keeping its name. Read-only pre-check: `select conname, pg_get_constraintdef(oid) from pg_constraint
+  where conrelid = 'sales_order'::regclass and contype = 'c';`. Its first PostgreSQL run is production's pre-deploy (no
+  test environment, no local PostgreSQL). The dev H2 file widens its native ENUM column at start-up in
+  `InvoiceStatusMigration` (`alter table sales_order alter column palletProfile varchar(24)`); restart the dev backend
+  after the enum change (hot reload does not apply entity changes).
+- Rollback rule: an image without DEENSE_KAR cannot boot while a row stores it (Hibernate cannot map the value,
+  `IncomingPaymentBackfill` reads every order at start-up, and every whole-table read answers 500). Roll back only after
+  moving the kar rows onto a europallet: `update sales_order set palletprofile = 'EURO_120X80' where palletprofile =
+  'DEENSE_KAR';` and the trash's copies (`deleted_item.order_json`, the statement is in the migration's header). Their
+  freight stays FIXED with its amount, their units keep 'Deense kar' as free text, and they then count on a europallet
+  at the kar's height; with Emre's go only. The widened check is harmless to an older image. Release order: the backend
+  first, then the ERP (an older backend answers 400 to DEENSE_KAR).
+- Not changed: the website (Astro) and the iOS shell; `PublicQuoteService` (EURO); `CarrierResource`'s quote (the
+  staffel tester in the settings, not an order); `PalletHeightReturn` (ran on production; a kar on 220 is always a pick);
+  `PricedOrder.Totals` carries no weight limit (the frontend uses its own KAR_MAX_WEIGHT_KG).
+- Checked 2026-11-26 by build and throwaway drivers outside the repository against target/classes (base 133a3bf against
+  this round): pallet orders identical in 5,760 count cases (every rule × Euro/Blok/Half × no height, 220, 260, 300), 400
+  pricings over every freight basis, 1,500 saves (update, updateShipping, updateFreight, Nieuwe kopie, validateForSend:
+  stored fields and refusals), every existing document text and the renumbering; the templates differ only by the load
+  word. Kar: the spec reads 127 × 54,5 / 16,5 / 230 / 450 and each figure decides a probe (63,5 × 27,25 cm: 4 per layer,
+  2 on 126 × 54,5 or 127 × 54; 71,2 cm high: 2 layers, 3 with a 14,4 base; 45 cm: 12 per kar, 15 at 260; 50 kg: 9, 14 at
+  700); 238 omdozen of 40 × 40 × 50 cm at 30,7 kg count 20 karren STRICT and MIXED, 17 PACKED (europallet 11), every
+  kar at most 230 cm and 450 kg; the freight and save rules above hold.
 
 ## Batches (2026-10-25)
 
@@ -2219,13 +2970,29 @@ genomen worden", plus one-off adjustments per PDF and a record of which customer
   Only ACTIVE rows apply; the others are kept.
 - **History** (`customer_product_price_history`) is append-only: one row per set, change of
   price, basis or end date, and removal (null price), with the previous price and the source
-  CUSTOMER_SCREEN, CATALOG_EXPORT ("Ook bewaren als prijzen van {klant}" in the export popup) or
-  CUSTOMER_DELETED. A note-only edit writes no history row. Each save with a change writes one
+  CUSTOMER_SCREEN, CATALOG_EXPORT ("Ook bewaren als prijzen van {klant}" in the export popup),
+  SALES_DOCUMENT (with the document's number as `reference`, below) or CUSTOMER_DELETED. A note-only edit
+  writes no history row. Each save with a change writes one
   Logboek entry on the customer ("Klantprijzen bijgewerkt (n)" / "Klantprijzen bewaard vanuit de
   catalogus (n)", fields "Klantprijs · SKU", "Geldig tot · SKU"; at most 40 shown).
+- **From a quote or invoice** (2026-11-25, Emre: "als ik een factuur maak en andere prijzen noteer, ook een
+  knop hebben om die dan zijn catalogus prijs van dat te maken zodat ook die inlog prijzen van hun aanpassen
+  meteen"): source SALES_DOCUMENT with `salesOrderId` in the PUT body (the ERP's "Als klantprijs bewaren").
+  The document must exist (404 "Document n bestaat niet", also once deleted) and be this customer's (409
+  "Dit document hoort bij een andere klant ..."); SALES_DOCUMENT without one is refused. Its number goes on
+  every history row of the save (`customer_product_price_history.reference`, varchar 80, null for every
+  other source; `docs/migrations/2026-11-25/customer-price-history-reference-postgresql.sql`, rerunnable,
+  Dockerfile COPY + migration script line), the customer's Logboek reads "Klantprijzen bewaard vanuit
+  VF-2026-0031 (n)" and the document gets an entry of its own ("Prijzen van deze factuur bewaard als
+  klantprijzen voor {klant} (n)", "offerte" on a quote, same fields: the ERP's Logboek tells an invoice from
+  a quote only by "factuur" in the label or summary). The document itself is not touched: a concept's lines move to CUSTOMER in
+  the ERP's draft and are stored by the next normal save (settle keeps CUSTOMER, the price being today's
+  agreed price). The other sources ignore `salesOrderId`. A saved price is live for the customer's website
+  login at once (`activeFor`, see "Customer logins"), checked locally on 2026-11-25 through
+  `/api/v1/public/account/prices` and the logged-in quote configuration.
 - **REST** (admin): `GET /api/customers/{id}/prices` (the rows with sku, name, catalogue price at
   set and now, status, updatedBy as display name), `PUT /api/customers/{id}/prices`
-  `{source, changes:[{productId, priceExclVat|null, validUntil?, note?, basis?, piecesPerUnit?}]}`
+  `{source, salesOrderId?, changes:[{productId, priceExclVat|null, validUntil?, note?, basis?, piecesPerUnit?}]}`
   (patch: only the listed products change, null removes, a gone product can still be removed;
   answers the full list),
   `GET /api/customers/{id}/prices/history?productId=` (newest first, 200). The save locks the
@@ -2267,7 +3034,12 @@ genomen worden", plus one-off adjustments per PDF and a record of which customer
   CATALOGUE|CUSTOMER|ONE_OFF|ON_REQUEST; an empty list with prices off), `priceWarnings` and
   `recipient`. `ready` still means translations only. The studio refuses a recipient or
   one-off prices when `prices` is missing (an older backend would silently drop them), so
-  deploy the backend first.
+  that round (2026-11-06) needed the backend first. Since 2026-11-26 also `load` (the loading
+  heights and the spill the PDF would count with; "Loading heights and spill per catalogue PDF"
+  under Catalog / products), the same kind of signal for a chosen height or spill, but NOT the
+  same release order: the spill round goes FRONTEND first, the backend 20-30 minutes later, never
+  the other way (Release order under "Spill per document"); the studio holds a non-standard
+  export until it sees `load`, so nothing chosen is dropped in between.
 - **Renderer**: every printed amount comes from the model's `PriceBook` (`catalogPrices(product,
   amount)`); the display/piece wording is unchanged. With a recipient and prices: "Prijslijst
   voor {klant}" on the brochure cover (between the rule and the title) and under the compact
@@ -2310,10 +3082,13 @@ genomen worden", plus one-off adjustments per PDF and a record of which customer
   says "gemaakt": it cannot know whether the PDF was sent. REST (admin):
   `GET /api/customers/{id}/catalog-exports?limit=20` (newest first, max 100) and
   `GET /api/catalog/exports/{id}` (the header fields plus `lines`). A deleted customer's
-  exports stay, under the name they were made for.
+  exports stay, under the name they were made for. Since 2026-11-26 each row also keeps the
+  pallet height, the kar height and the spill its figures were counted with (`pallet_height_cm`,
+  `kar_height_cm`, `spill_cm`; null on older rows), in `Header` and `Detail` too.
 - **Schema**: `docs/migrations/2026-11-06/customer-prices-and-catalog-exports-postgresql.sql`,
   rerunnable, new tables only, copied in the Dockerfile and listed in the migration script before
-  `sales-line-price-source-postgresql.sql` (round 3b below).
+  `sales-line-price-source-postgresql.sql` (round 3b below). The three load columns of 2026-11-26:
+  `docs/migrations/2026-11-26/catalog-export-load-basis-postgresql.sql`, the last line of the script.
 
 ### Klantprijzen on quotes, invoices, the portal and the website (round 3b, 2026-11-06)
 
@@ -3172,7 +3947,8 @@ works without ShipsGo and keeps working with it. Details: `docs/integrations/con
 - **Failure** = last attempt failed (`TrackingStore.Snapshot.checkFailed`: error and `checkedAt` ≠
   `updatedAt`), also without a source; `failureDataAt` is the failing snapshot's own last success.
   Not a failure: a date that could not be applied (`checkDates` writes it with the same instant as
-  its success: keep that), and `BexyClient.NO_DATA_YET` while the bill never gave data (once it did,
+  its success: keep that; `adoptStoredDates` may replace that note through `TrackingStore.noted`,
+  which keeps the instants), and `BexyClient.NO_DATA_YET` while the bill never gave data (once it did,
   it is the failure "De datumbron gaf bij de laatste controle geen gegevens."). A received order
   sends no failure.
 - **Manual check**: `refreshOutcome` CHECKED / COOLDOWN / BUSY / OFF / NO_SOURCE; `manualCheckAt` is
@@ -3192,7 +3968,9 @@ works without ShipsGo and keeps working with it. Details: `docs/integrations/con
   more from the last named one; its time is `arrival_notice_at`, so a one-day correction neither
   re-shows a dismissed row nor moves it to the top).
 - **Ship link**: `VesselLinkStore.rebind` (called in `PurchaseOrderService.update`) keeps the link
-  when the reference text is rewritten, unless both texts are recognised with no number in common.
+  when the reference text is rewritten, unless both texts are recognised with no number in common
+  (2026-11-16: and neither text still shows a number of the other; it also runs after
+  `changeTracking`, see "Track & trace uit de bill of lading").
   The order's port-call snapshot moves with it (`ContainerTrackingService.vesselKey` holds the
   reference hash).
 - **Time**: "today" in `shipmentPlan` is the Brussels day; the Voydar window starts the day before
@@ -3204,3 +3982,459 @@ works without ShipsGo and keeps working with it. Details: `docs/integrations/con
   port). The write side (a check that moves the arrival: 5 → 8 → 9 → 10 → 5 december, the bell row
   following by the two-day rule) ran against a local stand-in for the date source that only the
   test JVM trusted. Never run against the real Bexy, Voydar or ShipsGo, nor on PostgreSQL.
+
+## Aankomst met de hand: container en Zaltbommel, op dag en uur (2026-11-15)
+
+Emre: "aankomst container ook manueel kunnen zetten en aankomst Zaltbommel manueel op dag en uur van de
+inkooporders; Verhoeven moet het op zijn portaal terugzien."
+
+- **Columns** (migration `docs/migrations/2026-11-15/purchase-order-arrivals-postgresql.sql`, in the Dockerfile and
+  the pre-deploy runner): `purchase_order.expected_arrival_time` (time), `arrival_by_hand` (boolean),
+  `warehouse_arrival_on` (date), `warehouse_arrival_time` (time). All nullable; null everywhere = as before.
+- **`sourcing.tracking.ArrivalPlanStore`** owns them (the `PurchaseOrder` record does not carry them, as
+  `ArrivalMoveStore`): `all()`, `find(id)`, `set(id, Request)`. PUT `/api/purchase-orders/{id}/arrival`
+  (`SourcingResource.setArrival`) with `{containerOn, containerAt "HH:mm", containerByHand, warehouseOn,
+  warehouseAt}` writes `expected_arrival` too (a moved day clears the four arrival-moved columns as a form save
+  does), refuses a received order, an hour without its day and an hour that is not uu:mm (409 in Dutch), and
+  logs the changes ("Aankomst container", "Uur aankomst container", "Aankomst container met de hand", "Aankomst
+  {plaats}", "Uur aankomst {plaats}"). Do not read the order before the write in that request: outside a
+  transaction the request keeps the first read and answered the old day (seen and fixed while building).
+- **By hand** counts only while the order has a track & trace reference and a day: `TrackingDateSync.apply`
+  then keeps `expected_arrival` (the departure follows only while it is not by hand, see "Vertrek met de hand"
+  below); a day tracking does move clears the hour. The tracking row has `arrivalByHand` and `sourceArrival` (the
+  source's usable date while it differs; no "wijkt af" dateError then). `containerByHand: false` on a by-hand order
+  gives it back: `ContainerTrackingService.adoptStoredDates` applies the stored source date at once when it is
+  fresh, else the next check does.
+- **Order form save** (`PanacheSourcingRepositories.save`): a day that changes there drops the hour and the hand
+  mark (the screens no longer edit the day in the form; an older screen or a stale draft is planning).
+- **Order answer**: `PurchaseOrderView.arrival` (`ArrivalPlanStore.View`, never null; the list reads all plans
+  once).
+- **Partner portal** (`PartnerContainerReader`): `Container.expectedArrivalTime`, `warehouseArrivalOn`,
+  `warehouseArrivalTime` (null once received; the warehouse ones only where the place may be named: his own
+  container or the main warehouse), `ContainerPage.warehouseName` (the MAIN location's name, Zaltbommel).
+- Checked on a local dev jar through the API (both modes, the form save, the refusals, the portal answer).
+- **Vertrek met de hand** (2026-11-16, Emre asked whether to add a departure day to the sheet: "Ja, voeg toe").
+  `shipped_on` was the day staff pressed "Container vertrokken"; only a source within three days of it or a final
+  bill could correct it, so PO-2026-011 (final B/L a scan, the ship's feed missing the Yantian call) kept 26/10 for
+  good. Details: `docs/integrations/container-tracking.md` (section "2026-11-16: the departure day by hand").
+  - **Who writes the departure day now**: the departure step (today, the first time ONDERWEG), a status step back
+    (empties it), a bill of lading taken over (its on-board day, through `PurchaseOrderService.changeTracking`),
+    tracking (`TrackingDateSync.write`, within three days, never while the day is by hand) and this sheet. The form
+    save never takes a day (`shippedOnAfter`).
+  - **Column** `purchase_order.departure_by_hand` (boolean, null = no; migration
+    `docs/migrations/2026-11-16/purchase-order-departure-by-hand-postgresql.sql`, Dockerfile COPY and the last runner
+    line). Entity only, beside `arrival_by_hand`: the `PurchaseOrder` record does not carry it, so a form save cannot
+    set or undo it.
+  - **Request** `shippedOn` ("yyyy-MM-dd", the sixth component of `ArrivalPlanStore.Request`): null or absent leaves
+    the departure alone (older screens). The screen sends it only when the user set the day, so a request that
+    carries it means by hand, also when the day equals the stored one (then only "Vertrek met de hand" is logged,
+    nothing when it already was). Only for ONDERWEG with a day: another day on any other order is refused "De
+    vertrekdag kan je aanpassen zodra de container vertrokken is." (an equal day is ignored). A new day after today
+    (Brussels) or before the order date is refused ("De vertrekdag kan niet in de toekomst liggen.", "De vertrekdag
+    kan niet vóór de orderdatum liggen.").
+  - **Order of `set(...)`**: the departure first, then the container's day against the order as it stands (follow
+    mode reads the stored day). A day that was written takes back a stored ship arrival outside its voyage
+    (`TrackingDateSync.forgetPortArrivalOutsideVoyage`: before day + 7 or after day + 180, the ship check's own
+    window; the expected arrival goes back to the planning when it was the ship's day and not by hand).
+  - **History**: one record. "Vertrokken op", "Vertrek met de hand"; the arrival lines compare with the arrival read
+    before the departure block, and of the forget only "Schip aangekomen" joins (never a second "Verwachte aankomst"
+    the other way). Summaries "Vertrek bijgewerkt", "Vertrek en aankomst bijgewerkt" ("Schip aangekomen" counts as
+    arrival), else the texts of before.
+  - **The mark** stays until the day is written through an order save (`PanacheSourcingRepositories.save` clears it
+    when the day changes): a status step back, or a bill of lading's day; that day is then the day tracking may
+    refine again. A form save, a receipt, an archive or a partner change keeps it. While set, `TrackingDateSync.apply`
+    applies no source's departure (port calls or carrier dates); the arrival part of a plan applies as before.
+  - **After the save** (`SourcingResource.setArrival`): `Result.departureChanged` (the day itself was written) runs
+    `adoptStoredDates` (also after `followed`) and then `tracking.refresh(id)` in try/catch, as after a bill; the
+    answer is built from `TrackingDateSync.reread(id)`, never `currentView(id)` after a check. A save that leaves the
+    departure alone answers `currentView(id)` as before. The row shows the date lookup's stored note instead of
+    judging live, so `adoptStoredDates` stores its own verdict for the new day in place of the last check's note
+    (`TrackingStore.noted`: only while that check's success is still the last attempt; the instants and the
+    schedule stay). A refresh held back by the 15-minute cooldown therefore no longer leaves a refusal that names
+    the old day. `adoptStoredDates` also judges the linked ship's feed as last fetched (shared feed row, fresh
+    within 24 hours) through `TrackingDateSync.vessel`, asking nothing: a departure put right just after a typo took
+    "schip aangekomen" back gets it back at once, though the order's own check is in its cooldown (seen locally
+    2026-11-17: 12/11 dropped the 15/11 arrival, 06/10 brought it back in the same request).
+  - **JSON**: `arrival.departureByHand` (`ArrivalPlanStore.Plan` / `View`), always a boolean on this server: the
+    screens take its presence as the server knowing the feature. The tracking row, the partner portal and the native
+    app's feed get nothing new.
+  - **Refusal text** (`TrackingDateSync.shipmentPlan`, rule unchanged): when the order has a departure day and the
+    source's start is usable (not after today, at most 180 days old) and more than three days from it, "De datumbron
+    noemt vertrek dd/MM/yyyy, de order dd/MM/yyyy. De opgeslagen planning blijft behouden."; every other case keeps
+    "De datumbron kan niet aan de huidige reis worden gekoppeld. ...". No code matches either text; keep it so.
+  - **Consequences**: (a) the day by hand is the anchor of the three-day voyage test (`TrackingDateSync.voyageDate`;
+    for the Evergreen lookup the carrier's own date is bexy's `estimated_departure`): a day more than three days from
+    the carrier's departure date makes the date lookup refuse its dates, and tracking cannot heal the day by itself,
+    until the day is put right by hand (or a final bill is taken over). (b) The year-end inventory reads the day for
+    "under way on the closing date" (`ClosingSeparations.inTransit`): a concept closing recomputes with the new day,
+    a final closing keeps its copy.
+  - Checked by build only (no server, no database).
+
+## Track & trace uit de bill of lading (2026-11-16)
+
+Emre, pasting the panel's "Schip koppelen" block (IMO number only): "Moet ook met bill of lading kunnen, bekijk
+onze documenten en pas alles fatsoenlijk aan aub ook zodat alle track traces nu wel correct zijn." Production
+showed three causes: the ship could only be linked by typing an IMO number although the B/L in the dossier names
+it; a linked ship's arrival was ignored (EVER ALLY was in at Europoort on 15/11, PO-2026-004 still said 30/11);
+ports were compared by exact name ("Europoort" was not "Rotterdam", "Yantian" not "Shenzhen"). No provider, account
+or key was added. Details: `docs/integrations/container-tracking.md` (section 2026-11-16). Screens: the frontend's
+AI-CONTEXT, same title.
+
+- **Reading a bill** (`sourcing.tracking.bill`): `BillText` (PDF → lines of cells with their place on the page;
+  PDFBox 3.0.3, glyph by glyph, at most 8 pages and 25 MB; carrier PDFs locked against editing read, a scan gives
+  no lines, there is no OCR) and `BillParser` (cells → `Reading`: bill, draft, carrier, billNumber, containers
+  with the ISO 6346 check digit, vessel, voyage, portOfLoading, portOfDischarge, onBoard, issuedOn; a value is
+  taken from under its label and nothing is guessed). Verified on the real Evergreen and CMA CGM bills with a
+  scratch harness outside the repo: do not redesign them, and change them only with such documents at hand.
+  A draft names the planned ship (PO-2026-004: draft EVER GLOBE, final EVER ALLY), so only a final bill gives a
+  departure day and a ship name that guards anything.
+- **`BillOfLadingService.overview`** → GET `/api/purchase-orders/{id}/bill-of-lading` (`SourcingResource`, admin;
+  stored documents only, no source asked). Read: PDFs, never a payment's document nor kind PAYMENT_PROOF, INVOICE,
+  COMMERCIAL_INVOICE, PROFORMA_INVOICE; every BILL_OF_LADING document, then the other PDFs newest first, twelve in
+  all (a telex release is often filed as "Andere"). A document counts as a bill when the parser says so and it is
+  filed as B/L or names a ship. Listed: the bills (final with an on-board day first, then final, then drafts; a
+  B/L document before another kind; then newest; `bestDocumentId` is the first), every other B/L document with a
+  Dutch `note`, and a scan of another kind whose name says what it is. Readings are cached in memory by document
+  id (the storage key is checked; 200 entries; a stored document never changes).
+- **The answer is the frontend's contract**: the records `DocumentReading`, `Proposal`, `Current`, `Overview` and
+  `ApplyRequest` are `BillDocumentReading`, `BillProposal`, `BillCurrent`, `BillOverview` and `BillApplyRequest`
+  in the frontend's `core/api/models.ts`. Never rename a component or add a `getX` / `isX` method to them.
+- **Proposal** (one per readable bill; the server decides, the screen only shows). `reference`:
+  `<container> · B/L <number>` (the form production's orders carry: the tracker follows the container, the
+  Evergreen date lookup finds the bill) or `BL: <number>` without a container; with several containers the one
+  the current text names, never a guess; a text that already holds what the bill gives is left alone. `imo` /
+  `imoFrom`: `LINKED` (the order's linked ship is known under the bill's ship name), `KNOWN` (exactly one ship
+  linked before has that name) or null (the user types the IMO once per ship). `shippedOn`: the on-board day of
+  a final bill, between the order date and today (Brussels); it changes an order (BESTELD or ONDERWEG) that has
+  no departure day, an earlier one, or one more than three days later, because Voydar may already have written
+  the real sailing day and the two must not flip. `billShipChanges`, `portNote` (ports are not the same areas;
+  the order's ports are never changed from the bill) and the Dutch `warnings`.
+- **`BillOfLadingService.apply`** → POST on the same path with `{documentId, imo, expectedReference}`; one
+  transaction, no source asked, the proposal worked out again from the stored document. 404 for an unknown order
+  or a document of another order; 409 in Dutch for an archived / concept / received order, a document without a
+  readable bill, a reference changed since the screen read it, an IMO that is none, and an IMO the ERP knows
+  under another ship name than the bill's. Then: (1) reference and departure day through
+  `PurchaseOrderService.changeTracking` (a day written there ends a departure day by hand, see "Vertrek met de
+  hand"); (2) `bill_vessel` / `bill_voyage`; (3) the ship link (IMO typed, else the
+  proposal's) when the order is not linked to that ship, and after it, when the ship that is linked then is one
+  its feed names otherwise than the final bill, that ship's stored arrival is taken back
+  (`VesselLinkStore.forgetArrivalOfOtherShip`), and when step 1 changed the departure day, a stored arrival outside
+  the new day's voyage window too (`VesselLinkStore.forgetArrivalOutsideVoyage`, the Aankomst sheet's rule, same
+  fetch-and-flush); (4) one history line "Track & trace bijgewerkt uit de bill of
+  lading" ("B/L-schip", "B/L-reis", "Schip (IMO)", and "Schip aangekomen" / "Verwachte aankomst" for an arrival
+  taken back; also written when only step 1 changed something, whose own line reads "Inkooporder bijgewerkt").
+  The status is never moved, also for BESTELD.
+- **Traps in the apply** (each one was a review finding):
+  - Never call `PurchaseOrderService.update` for it: `shippedOnAfter` keeps the stored departure and the form
+    rules run against today's suppliers and products. `changeTracking(id, reference, shippedOn)` (a null leaves
+    that value) saves `PurchaseOrder.withTracking` and then runs `rebindAndRecord`, the block the form save runs
+    too (ship link follows the reference, the order is read again, one history line).
+  - `findByIdForUpdate` (inside `getForUpdate` and inside `VesselLinkStore.save`) detaches the managed
+    `PurchaseOrderEntity` and loads a new one: hold no entity across those calls. `VesselLinkStore.saveBillShip`
+    sets the two columns on the instance managed at that moment and flushes.
+  - The POST answers the view from `TrackingDateSync.reread(id)` (its own transaction), never `currentView(id)`:
+    `ContainerTrackingService.refresh` reads the orders outside a transaction before its date sync writes, so a
+    plain read answers the dates from before. A failure of that check never fails the answer.
+  - The document is found and read before the order is locked (reading a PDF is slow); every check runs on the
+    locked order.
+  - A final bill that names another ship than the linked one, taken over without an IMO number for its ship,
+    keeps the link: nothing else is known. An arrival of that linked ship stored before is taken back in the
+    apply itself, after step 3 and with the link as it stands then, by the ship check's own test
+    (`VesselDirectory.differs` on the bill's ship and the feed's name: never for a draft, nor while no feed
+    named the linked ship). The ship check cannot do it: it only skips such a ship's calls and never takes a
+    stored day back, because it runs with nobody looking (9ce19b47). Without this the order, the bell row and
+    the partner portal kept "schip aangekomen" beside the panel's "De aankomst van dit schip wordt niet
+    overgenomen", and no carrier date could move the arrival while the day stood.
+- **Reference form and the ship link**: the form a bill is taken over in reads as its container only, while the
+  desk's departure step writes `BL: <number>`. `VesselLinkStore.rebind` therefore calls two texts another
+  shipment only when both are recognised, they are read as different numbers, and neither text still shows a
+  number of the other (letters and digits only, at least six characters). Without that, taking over the bill
+  unlinked the ship and took back its arrival.
+- **`PortAreas`**: a port and its terminals are one place (Rotterdam = Europoort, Maasvlakte, …; Shenzhen =
+  Yantian, Shekou, …; Ningbo = Beilun, Zhoushan, …; names and UN/LOCODEs; unknown text is its own area).
+  `TrackingDateSync.samePort` delegates to it, so the carrier's dates and the ship's port calls use it;
+  `portZone` also knows FR.
+- **`purchase_order.port_arrived_on`** (entity only, as the other arrival columns): the day the linked ship
+  arrived at the port of destination, "schip aangekomen", never "container gelost". `TrackingDateSync.vessel`
+  finds it on every ship check: an actual ARRIVAL in the destination's area, order ONDERWEG with a departure day,
+  7 to 180 days after it, the earliest such day, the feed fresh and still the linked one, and not while the
+  final bill names another ship than the feed (`VesselDirectory.differs`). It writes the day and, unless the
+  arrival is by hand, the expected arrival (history "Transportdatums bijgewerkt uit Voydar · schip aangekomen in
+  …"), on every pass that finds it. While it is set: a shipment plan no longer moves the arrival, the form save
+  keeps the stored day (`PanacheSourcingRepositories.save`), "Track & trace volgen" lands on it at once
+  (`ArrivalPlanStore.set`, `TrackingDateSync.adoptPortArrival`), the bell row reads "Schip aangekomen …". Cleared
+  in `VesselLinkStore.save` (other IMO or unlink, with a history line), in `VesselLinkStore.rebind` (reference
+  emptied or another shipment, with the bill columns), in the bill's apply when the final bill names another
+  ship than the one that stays linked (`VesselLinkStore.forgetArrivalOfOtherShip`, told in the apply's history
+  line), when the user changes the departure day so that the arrival lies outside the new day's voyage window
+  (before day + 7 or after day + 180: the Aankomst sheet, `ArrivalPlanStore.set`, and a bill's on-board day,
+  `VesselLinkStore.forgetArrivalOutsideVoyage`; both through `TrackingDateSync.forgetPortArrivalOutsideVoyage`)
+  and in the form save when the order is no longer ONDERWEG or has no departure day. The ship check never
+  clears it. `TrackingDateSync.forgetPortArrival` puts the expected arrival back to `arrival_moved_from` when it
+  still was that day and not by hand.
+- **`bill_vessel` / `bill_voyage`**: what the final bill named when it was taken over; a draft empties them; only
+  the apply writes them; unlinking the ship keeps them. `VesselLinkStore.billShip` / `billShips` read them.
+- **`VesselDirectory`**: `nameOf(imo)` and `imoOf(name)` from the shared feed row of every ship ever linked
+  (`TrackingStore.vesselFeeds`: only the row whose id is `vesselFeedReference(imo).key()`; each order's own
+  port-call snapshot carries the same tracking number and must not count). A feed that never answered or has no
+  title ("IMO 9893890") names no ship; two ships with one name answer nothing. It never throws. There is no
+  keyless lookup of a ship by name and no background linking by name: a ship is linked by the apply or by hand.
+- **Fields added** (optional for older clients; the native iOS app reads the feed with its own copy of the
+  rules): `ContainerTracking.Row` ends with `portArrivedOn, billVessel, billVoyage, vesselDiffers`; with
+  `portArrivedOn` the source's planning is not compared (`sourceArrival` null, `dateError` only for a failed
+  check). `ArrivalPlanStore.Plan` / `View` and `PartnerContainerViews.Container` carry `portArrivedOn` (the
+  portal: null once received, a date only).
+- **Date lookup**: a shipment source (bexy, ShipsGo) is fresh for 7 days (`TrackingDateSync.SHIPMENT_FRESH`; bexy
+  refreshes its copy on its own schedule, our one hit was three days old); the vessel feed keeps 24 hours.
+- **Schema and logging**: migration `docs/migrations/2026-11-16/purchase-order-bill-and-port-arrival-postgresql.sql`
+  (three nullable columns; Dockerfile COPY and runner line after the 2026-11-15 files). `application.properties`
+  switches the loggers `org.apache.pdfbox.pdmodel.font` and `org.apache.fontbox` off: PDFBox logs a stack trace
+  for every Chinese font whose CMap it lacks, while the text reads all the same.
+- **Not built**: a ship search by name (needs a Voydar key: Emre's call), several ships per container
+  (transshipment legs), OCR for scans, reading the bill at the "Container vertrokken" step, changing the order's
+  ports from the bill. Left as it is on purpose: when a feed first names the linked ship, or renames it, after
+  the final bill was taken over and that name is not the bill's, the ship check skips its calls from then on but
+  a day it stored before stays until the ship is relinked or unlinked, or the final bill is taken over again.
+- **Checked by build only** (this round ran without a server or a database); the rules were walked by hand
+  against the saved Voydar feed of EVER ALLY and the real bills. Expected at the first ship check after deploy:
+  PO-2026-004 goes from 30/11 to 15/11, PO-2026-006 gets 15/11. Look at the sheet on PO-2026-007 and PO-2026-011
+  (wrong and unrecognised references) on the first deploy.
+
+## TICA-portaal op Filament 5 (2026-11-20)
+
+- On 2026-11-19 around 10:40 UTC exposant.tica.nl moved to Filament 5.10 (asset query `?v=5.10.1.0`). From then
+  every sync failed with `FILTER_FROM_VALUE_INVALID`: login and the avatar check still passed, but the worker
+  looked for Filament 3's fields. What changed for `TicaPortalWorker`:
+  - applied filters live in the URL as `filters[...]` (was `tableFilters[...]`; `ListRecords` binds
+    `#[Url(as: 'filters')]`);
+  - field ids follow the schema key: `tableFiltersForm.date.date_from`, `tableFiltersForm.date.date_until`,
+    `tableFiltersForm.exhibitor_id.value` (were `tableFilters.*`); the export modal's type field is
+    `mountedActionSchema0.file_type` (was `mountedActionsData.0.file_type`);
+  - filters are deferred by default: changing the exhibitor select changes nothing until "Filters toepassen".
+    The worker therefore reads the exhibitor's option value (843 for 2132) from the select, then opens the
+    URL with dates and exhibitor together and checks the URL, both date fields and the selected option.
+- A field that is gone now fails with its own code (`FILTER_FROM_MISSING`, `FILTER_TO_MISSING`,
+  `FILTER_EXHIBITOR_MISSING`) instead of timing out as `*_VALUE_INVALID`, so the next portal change shows where
+  it broke. The date display is still checked as Dutch `EEEE d MMMM yyyy` ("zaterdag 14 november 2026").
+- Checked by build and by the worker's filter steps against a mocked Filament 5 page (route-fulfilled, nothing
+  left the machine), not against the real portal: the first real proof is the next sync after deploy.
+
+## TICA-login: AUTH_PASSWORD on about one try in ten (2026-12-06)
+
+- Production logged `TICA-portaalcontrole mislukt: AUTH_PASSWORD` 5-15 times a day from the oldest kept logs
+  (2026-11-06) on, before and after the Filament 5 move, spread over all hours. A successful sync logs nothing,
+  so the log alone looks like a broken login; `tica_settings.last_success_at` showed it was not (success at
+  17:44 UTC that day). The sync runs about every 15 minutes, so roughly 1 try in 10 failed and the TICA screen
+  showed the error until the next try.
+- Nothing changed on the portal: the login is still Authentik **2022.10.1** (`FlowInterface.js?version=2022.10.1`,
+  flow `beeyond-authentication-flow`), identification stage with `password_fields: false`, button "Log in", then a
+  password stage with "Continue". No captcha or MFA stage in the flow.
+- Cause, in the worker: Authentik's identification stage appends an autofill helper `<form>` with username,
+  password and one-time-code inputs to `<html>` (outside `<body>`, at -2000,-2000) and removes it
+  (`cleanup()`) in the same task that renders the password stage. `formInput`/`checkChallenge` listed every
+  visible match with `.all()` and then called `boundingBox()` on each to skip the helper. When the helper
+  vanished between the two calls, `boundingBox()` on the gone `nth(i)` waited the default 20 s for it, the
+  `TimeoutError` ended the `AUTH_PASSWORD` wait, and the try failed before any password was typed.
+- Fix: lookups are `body <selector>:visible` (Playwright still pierces Authentik's open shadow roots; the helper
+  is outside body so it is never a match) and use `count()` only. No per-element waits, and `count()` survives
+  the redirect after the password (an `evaluateAll` version failed every try there with "Execution context was
+  destroyed"). MFA, captcha and the one-password-submission rule are unchanged; any visible one-time-code field
+  in the body still fails closed.
+- Checked against the real Authentik 2022.10.1 page and scripts with every API call and every exposant.tica.nl
+  page mocked (fake user `TT_1`, no username or password sent): the old worker failed 9 of 80 logins with
+  `AUTH_PASSWORD` after 20 s (the production symptom and rate), the fixed one 0 of 80. On that page the old
+  selectors see the helper (2 username, 1 password and 1 one-time-code match); `body ...` sees only the real
+  field, and still finds a one-time-code input nested in shadow roots inside body.
+  The first real proof is a day of production logs without `AUTH_PASSWORD`.
+- The rare `AUTH_USERNAME` (about once every few days, the two latest at 02:03 UTC) is a different failure: the
+  username field did not appear at all; possibly the portal's night maintenance. Not changed.
+
+## Factuur maken achteraf: akkoord buiten de link (2026-11-20)
+Emre wanted to invoice ENR-2026-0028 (id 114), a taken website order sent for approval on 2026-11-15 that the
+customer never opened. `createInvoiceFrom` had no status check for ordinary quotes (the ERP only offered Concept and
+Geaccepteerd), and `WebOrders.requireInvoiceable` refused every website order whose figures were not the ordered or
+approved ones.
+- `POST /api/sales-orders/{id}/invoice` takes an optional body `{ "agreedOutsideLink": true }` (`InvoiceRequest`):
+  staff confirmed that the customer agreed outside the quote link (phone, mail, fair). `{}` or no body is the old call.
+- `SalesOrderService.createInvoiceFrom(id, agreedOutsideLink)`: a quote that waits for the customer's answer
+  (Verzonden, Bekeken), or a website order where `WebOrders.agreementOutsideLinkFits` (Concept, Verzonden or Bekeken
+  with a terms state other than ORDER_EQUAL / APPROVED), is invoiced only with the flag; without it the old refusal
+  stays (`requireInvoiceable`'s sentence for a website order, "De klant heeft deze offerte nog niet aanvaard. …"
+  otherwise). With it, `noteAgreementOutsideLink` runs in the same transaction, right before the invoice is created:
+  the quote becomes Geaccepteerd with `decidedAt` = now and no `signedByName` (`SalesOrder.withAcceptance`), a website
+  order's `acceptedTerms` become the current fingerprint (`requireIssuable` then holds the invoice to it, as after an
+  approval through the link), a GETEKEND event with byCustomer=false and the staff name ("Akkoord van de klant buiten
+  de link genoteerd"), and an activity line. No mail and no push; the quote is archived with the invoice, so the bell
+  never shows it. The link then answers as accepted; "Mijn bestellingen" shows Bevestigd (order) / Aanvaard (quote).
+- Unchanged: an approved website order whose figures moved (GEACCEPTEERD + RESEND_REQUIRED) is still refused, flag or
+  not; advance invoices on a website order still go through `requireInvoiceable` only.
+
+## Factuur onder de minimumorder: toch versturen (2026-11-25)
+
+Emre: "minimum order waarde bij onze factuur moet je gewoon popup geven dat we alsnog kunnen verzenden indien minimum
+ook niet genoeg is".
+- `SalesOrderService.validateInvoiceForSend(invoice, belowMinimumAccepted)` checks the minimum **last**, after the
+  address, VAT number, freight, due date and declarations, so a hard refusal always comes first. Only a CONCEPT is held
+  to it (`missedMinimum`: never for a partner deal, credit note, advance invoice or report-backed document); an issued
+  invoice is mailed or marked sent as it stands.
+- Without the flag a concept under the minimum gets `MinimumOrderNotMetException`: 409 `{code: MINIMUM_NOT_MET,
+  minimumEur, shortfallEur, message}` (`BusinessRuleMapper`). The message is the old sentence, so an older screen shows
+  the same toast.
+- The flag: `POST /{id}/send` takes `belowMinimumAccepted` next to `message` (`QuoteService.send` passes it to both
+  `validateInvoiceDispatch` and `markInvoiceSent`, so the check before the mail and the one after agree);
+  `POST /{id}/mark-sent` and `POST /{id}/issue` take `{belowMinimumAccepted: true}` (`InvoiceLeaveRequest`; no body
+  still works). With it the VERSTUURD / UITGEREIKT history line and the activity line end
+  " · onder de minimumorder, € 314,90 tekort" (`belowMinimumNote`).
+- Unchanged: a quote (`QuoteService.send` for an OFFERTE) and a web order's one-step "Factuur versturen"
+  (`invoiceWebOrder`, always without the flag) stay refused under the minimum.
+
+## Partnerportaal: de pakbon of a container (2026-11-28)
+
+`GET /api/partner-portal/containers/{id}/pakbon.pdf` (role partner): the packing list of one purchase order, A4
+portrait in the family of the purchase order PDF v2 (`partner-pakbon.html`, `CatalogPdfFonts`: Jost, Cormorant).
+- **Price-free by construction**: `PartnerPakbonRenderer` reads only `PartnerContainerReader.one(customerId, id)` (the
+  same `PartnerContainerViews.Container` the list sends, as a `ContainerPage` with one container and the specs of its
+  own products), the product's sales photo (`SalesPhotoService.choose` + `render(…, "small")`, the portal's photo) and
+  Enrosed's letterhead (`Brand`, `CompanyProfile`: name, address, mail, phone, site). Never `PurchaseOrder`, costing,
+  supplier, notes, alias or tracking reference.
+- **Who may**: `PartnerContainerReader.VISIBLE` (BESTELD, ONDERWEG, ONTVANGEN; trashed never). A concept, a trashed or
+  an unknown id answers 404 as JSON ("Deze container bestaat niet (meer).") — the method produces application/pdf, so
+  the 404 sets its own type.
+- **Prints**: PO number, state word, "zonder prijzen"; Container (type, label) · Besteld · Vertrokken (day, port; "nog
+  niet") · Aankomst haven (± expected day, the hour set by hand without ±, or the day the ship came in) · In {place}
+  (the warehouse day and hour set by hand; "Magazijn —" where another partner's place may not be named) or, once
+  received, Aangekomen; totals Producten · Stuks · Dozen · Volume · Pallets · Gewicht; per category · family group the
+  lines with a tick box, number, photo, title (the colour where the group's products share one name), code · Maat ·
+  packaging (each an inline-block, never split inside a size), the omdoos line, Aantal (number + sales-unit noun, "=
+  pieces" when they differ, "besteld n" on a received line that differs), Dozen, m³, ± Pallets, Gewicht.
+- **Engine note**: `page-break-after: avoid` on the "Producten" heading kept the whole table with it and moved it to
+  page 2 (page 1 stayed empty under the masthead); the heading has no break rule.
+- File name `pakbon-<number>.pdf` (anything but `A-Za-z0-9._-` becomes `-`, e.g. `pakbon-PARTNER-2026-003.pdf`).
+- **Review fixes (same day)**: `Overview` carries `meldingen` (`MeldingSummary`: waiting, waitingNetEur, confirmed,
+  confirmedNetEur) from `PartnerSalesStaffService.partnerSummary(customerId)`, the staff summary's open-part rule for
+  one partner, over all his meldingen (the `reports` list holds only the 10 newest). The pakbon's m³, sizes and kg round
+  half up (`DecimalFormat` defaults to half-even: 0,125 m³ printed 0,12 where the portal shows 0,13).
+
+## Inbox: Gmail in het ERP (2026-12-07)
+
+The company's Gmail mailboxes read inside the ERP: conversations grouped per customer, supplier or prospect, a work
+state of our own per conversation, replies and new mail sent from the ERP. Package `be.enrosed.inbox` (sub-packages
+`gmail`, `demo`); REST under `/api/inbox`; contract with the frontend in `src/app/core/api/inbox-api.ts` (field names
+binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are unrelated and untouched.
+
+- **Data model** (migration `docs/migrations/2026-12-07/inbox-postgresql.sql`, five new tables, no foreign keys, codes as
+  plain varchar without CHECK constraints): `inbox_mailbox` (provider GMAIL|DEMO, lower-case unique email, owner
+  username, visibility TEAM|OWNER, status CONNECTED|NEEDS_RECONNECT + Dutch `status_detail`, `refresh_token_enc`,
+  aliases JSON, plain-text signature, Gmail `history_id`, backfill page token/done/after, last sync and error);
+  `inbox_thread` (one conversation in one mailbox; aggregates recomputed from the messages on every store; ours:
+  `state` OPEN|WAITING|DONE, `follow_up_on`, `assignee`, `party_type`/`party_id`/`link_source` ADDRESS|DOMAIN|MANUAL,
+  `kind` CONVERSATION|NOTIFICATION|INTERNAL; `participants` = lower-case external addresses each wrapped in spaces for
+  LIKE); `inbox_message` (headers, direction IN|OUT, labels, `automated`, sanitised `body_html`, `body_text` without
+  the quote, `quoted_text`, `body_fetched_at`, `sent_by`); `inbox_attachment` (part id, name, type, size, content id,
+  inline; the bytes stay in the mailbox); `inbox_contact` (links staff asked to remember: an address or `@domain`).
+  Deleting a mailbox deletes attachments, messages, threads, mailbox in code, in that order (`InboxMailboxService.deleteRows`).
+- **Endpoints** (`InboxResource`, `InboxMailboxResource`: `@RolesAllowed(admin)`; lists `Cache-Control: no-store`):
+  `GET summary` (counts over visible mailboxes, kind CONVERSATION; "mine" = assignee me, or unassigned in a mailbox I
+  connected; `changeToken` = hash of thread count + max thread updated_at + per mailbox what a screen shows of it (status,
+  visibility, backfill done, address/name/signature/last error) + today; never the mailbox's updated_at, which
+  every sync round moves), `GET threads`
+  (state/owner/filter/partyType+partyId/mailboxId/q, keyset paging on last_message_at desc, id desc with an opaque
+  base64url cursor, limit 40, max 100; q also matches party names found in the directory first), `GET threads/{id}`
+  (loads missing bodies from the provider first, answers with `bodyReady=false` when that fails), `POST
+  threads/{id}/read|star|state|assignee|party`, `DELETE threads/{id}/party`, `POST threads/{id}/reply` and `POST
+  messages` (multipart: `payload` JSON + `files`), `GET attachments/{id}`, `GET parties?q=`, `GET mailboxes`, `POST
+  mailboxes/google/start`, `PATCH|DELETE mailboxes/{id}`, `POST mailboxes/{id}/sync`, `POST mailboxes/demo`, `POST
+  mailboxes/{id}/demo-mail`. `GET /api/inbox/oauth/google/callback` is the only public endpoint
+  (`InboxOAuthCallbackResource`, `@PermitAll`, always a 303 to `<portal>/mail/instellingen?koppeling=ok|geweigerd|fout`).
+- **Access**: every thread/message/attachment/mailbox read checks visibility (TEAM or owner = caller; otherwise 404).
+  Changing a mailbox and removing it: the owner only (409 otherwise); anyone may remove the DEMO mailbox.
+- **Providers**: `MailProvider` (sync tick, load thread with bodies, attachment bytes, send, labels, disconnect);
+  `GmailProvider` (REST over `GmailClient`, `java.net.http`, no redirects, never logs tokens/addresses/bodies/upstream
+  answers; failures are `GmailException` with a stable code and a Dutch sentence), `DemoProvider` (rows only, no
+  network call of any kind). `ThreadStore` is shared: filters SPAM/TRASH/DRAFT/CHAT, adds/updates messages, sanitises
+  bodies (`MailHtml`, jsoup allow-list; cid pictures become `data-inbox-cid`, quoted mail is wrapped in
+  `data-inbox-quote`, plain text split at the reply header), recomputes aggregates, looks up the party and moves the
+  state.
+- **Sync** (`InboxSyncJob`, job `inbox-sync` every `enrosed.inbox.sync.every`, only when Google is configured; job
+  `inbox-demo` every 10 s, only where the demo is available; one tick per mailbox at a time): first tick reads the
+  profile and stores `history_id` first, then the backfill runs one list page (50 threads, `after:` today minus
+  `backfill-days`, `-in:chats`) per tick with metadata only; incremental ticks read `history` pages and refresh every
+  changed thread (new threads at once with bodies), advancing `history_id` per finished page and starting no new page
+  after 300 threads; history 404 restarts the backfill from the profile's current id. `invalid_grant` or 403 without a
+  rate-limit reason makes the mailbox NEEDS_RECONNECT (sync skips it); 429/5xx/network keep `last_sync_error` and try
+  next tick. HTTP never runs inside a transaction; each thread is stored in its own short transaction.
+- **State rules**: a thread first seen in the backfill is OPEN only when it is a CONVERSATION whose newest message is
+  IN, unread, in INBOX and younger than 14 days, else DONE. Otherwise, per new message in time order: IN (not automated,
+  or the thread has a party) in a CONVERSATION makes it OPEN and clears the follow-up; OUT on an OPEN thread makes it
+  WAITING; a new thread starts from DONE (so OUT-only threads stay DONE; NOTIFICATION and INTERNAL are born DONE).
+  Staff changes stay until the next new IN message. Effective state: WAITING with `follow_up_on` <= today
+  (Europe/Brussels) reads and counts as OPEN.
+- **Direction, kind, party**: own addresses = every mailbox address + Gmail send-as aliases + `own-domains`. OUT = label
+  SENT or From is own. `automated` = bulk category label, List-Unsubscribe/List-Id, Precedence bulk/junk/list,
+  Auto-Submitted other than no, or a noreply-like local part. Kind INTERNAL without external participant,
+  NOTIFICATION without party when every IN is automated and nothing went out, else CONVERSATION. Party (not when
+  `link_source = MANUAL`): exact address over counterpart then participants (`ADDRESS`), else a company domain owned by
+  exactly one party (`DOMAIN`, public mail providers excluded). `InboxDirectory` reads customers, website logins
+  (`customer_account`), suppliers, prospects and `inbox_contact` by plain SQL, caches 60 s, priority inbox_contact >
+  customer > supplier > prospect; names are resolved when answering (a gone party answers `party: null`).
+- **Sending**: Angus Mail builds multipart/alternative (text + HTML) inside multipart/mixed with files (max 25 MB in
+  all, 409); From `"<mailbox display name or staff name>" <mailbox>`; reply subject `Re: ` unless a reply prefix is
+  there, In-Reply-To/References from the newest message, text quote `Op wo 11 nov 2026 om 16:41 schreef …:` with `> `
+  lines, HTML quote in `div.gmail_quote` + blockquote. Gmail: `messages/send` with raw under 4 MB, else the multipart
+  upload endpoint; then the thread is loaded and stored. Afterwards `sent_by`, state (requested or WAITING), follow-up,
+  assignee = sender when empty, read; Logboek `MAIL_SENT` on `INBOX_THREAD` ("Mail verstuurd", label = subject, no
+  addresses). The CUSTOMER `GEMAILD` contact moment is NOT ticked: `CustomerService` has no narrow method for it (its
+  `update` needs the whole customer, re-validates VAT and rewrites touchpoints from the display-named copy).
+- **Security**: refresh tokens only as `v1.` + base64url(iv | AES-256-GCM ciphertext+tag), key SHA-256(INBOX_TOKEN_KEY),
+  random 12-byte IV (`InboxCrypto`); access tokens only in memory until 60 s before expiry. OAuth state =
+  base64url(username|expiry|nonce).base64url(HMAC-SHA256) with key SHA-256("state:" + key), 10 minutes,
+  `MessageDigest.isEqual`. Authorisation URL: gmail.modify scope, offline access, prompt=consent,
+  include_granted_scopes; no refresh token in the answer = failed connection. Attachment downloads: stored type,
+  `attachment` disposition with a safe name, nosniff, no-store. Google endpoints must be https (or http to
+  localhost/127.0.0.1 for a stand-in).
+- **Config** (`enrosed.inbox.*`, see application.properties): `INBOX_GOOGLE_CLIENT_ID`, `INBOX_GOOGLE_CLIENT_SECRET`,
+  `INBOX_TOKEN_KEY` (>= 32 characters; added to `.railway/railway.ts` VARIABLES), optional `INBOX_GOOGLE_REDIRECT_URI`
+  (default `https://$RAILWAY_PUBLIC_DOMAIN/api/inbox/oauth/google/callback`, else localhost), `INBOX_OWN_DOMAINS`
+  (enrosed.com,enrosed.be), `INBOX_SYNC_ENABLED`, `INBOX_SYNC_EVERY` (60s), `INBOX_BACKFILL_DAYS` (180), `INBOX_DEMO`
+  (auto = dev profile or `RAILWAY_ENVIRONMENT_NAME=test`; never production otherwise). Setup for the owner:
+  `docs/operations/gmail-inbox.md`. Changing INBOX_TOKEN_KEY makes every stored token unreadable: each Gmail mailbox
+  then asks to be connected again.
+- **Example mailbox** (`demo`): `voorbeeld@enrosed.test`, 14 conversations over ten days written as real directory
+  customers (by language), a supplier, a prospect, two invented senders at `.example` domains and one notification;
+  three WAITING, a 4-message thread with a quoted HTML reply, an HTML mail, a PDF and a PNG (made on request by
+  `DemoFiles`, never stored). A reply from the ERP is answered once, 20 to 40 s later, in the thread's language (state
+  back to OPEN); `demo-mail` adds one new unread conversation. Removing it deletes its rows and the remembered links of
+  `.example` addresses.
+- **Round 2 (same day)**: the mail is an app of its own (`/mail`, `/mail/instellingen`); the callback redirects to
+  `<portal>/mail/instellingen?koppeling=…`. `GET threads?starred=true`. Validation a user can cause when sending is a
+  409 with a Dutch message (malformed requests stay 400). Quoted mail: empty nodes right before the quote wrapper and
+  trailing blank lines are trimmed. `InboxRematcher` (from the sync jobs, never a request): when the directory's
+  fingerprint (who exists, address/domain to party) changed, non-manual threads without a party or with a gone party
+  are matched again, newest first, at most 500 per pass. Robustness: one thread that fails is skipped (ids + class in
+  the log, `last_sync_error`), only mailbox-wide failures stop a tick; every stored string passes `ThreadStore.safe`
+  (no U+0000, no lone surrogates); plain text capped at 200,000 characters before any pattern, whitespace trimming is
+  a linear loop, reply-header patterns skip lines over 1,000 characters. Message-ID/References/In-Reply-To are stored
+  as received (never MIME-decoded, line breaks removed); only the subject is decoded up front, address names after
+  parsing. History 404 or a reconnect restarts the backfill, which now re-reads every listed thread (headers only).
+  Send failures: "mogelijk toch vertrokken" for timeouts/IO after sending/5xx, "niet vertrokken" otherwise; a store
+  race after a send is retried once in a new transaction. Downloads keep their type only for png/jpeg/gif/webp/pdf.
+  Refresh tokens are bound to the environment (cipher key SHA-256("token:" + RAILWAY_ENVIRONMENT_NAME|local + ":" +
+  key)); a token that does not decrypt makes the mailbox NEEDS_RECONNECT and nothing goes to Google. 403 only needs a
+  reconnect when it is about the grant. OAuth state is single use. `quarkus.http.limits.max-form-attribute-size=1M`
+  (the reply text travels as a form field). `inbox_contact.source_mailbox_id`: links made in the example mailbox go
+  with it. Google endpoint overrides: Google's hosts or localhost only outside the dev profile. `InboxThreadEntity`
+  is `@DynamicUpdate`; `store()` takes a shared lock on its mailbox row, a removal an exclusive one.
+- **Proved against a local stand-in for Google** (`work/mail-crm/harness/fake-google.mjs`, written from Google's
+  documented shapes; manual harness, not a test): connect/deny/replayed or tampered state, backfill counts (SPAM,
+  TRASH, DRAFT skipped, 200-day-old thread not read), ADDRESS and DOMAIN links, cid picture and PDF byte-identical,
+  labels, incremental new mail with body, Gmail-side reply to WAITING, delete, history 404 resync without duplicates
+  and with a gap reply, token expiry refresh, 429/500 recovery, invalid_grant and insufficientPermissions to
+  NEEDS_RECONNECT and back, JSON raw and multipart upload sends (threading, headers, structure, bytes), compose,
+  disconnect with revoke, and every review fix above.
+- **Checked** (2026-12-07, packaged jar, prod profile, local PostgreSQL 17 copy of test, `DB_SCHEMA_STRATEGY=validate`;
+  the migration ran twice): demo mailbox, summary, lists with every filter, search incl. party name, keyset paging,
+  three threads, attachment download headers, read/star/state/follow-up/assign, link with remember=ADDRESS and unlink,
+  reply with a file (quote, sent_by, WAITING) and the demo answer (OPEN after ~40 s), compose with party, 25 MB limit,
+  google/start without configuration (409), callback with a forged state (303 koppeling=fout), removal and re-creation.
+  Dev profile on H2: schema created by Hibernate, demo mailbox and lists work. Not run against Google: the Gmail client
+  is written to the documented API only.

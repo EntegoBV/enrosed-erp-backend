@@ -133,6 +133,12 @@ public class AdminIdentityProvider implements IdentityProvider<UsernamePasswordA
         return username;
     }
 
+    /** Every configured staff account, in configured order (the Inbox offers them to assign a conversation to). */
+    public List<ActorRef> staffAccounts() {
+        return parseAccounts(configuredAccounts).stream()
+                .map(account -> new ActorRef(account.username(), account.displayName())).toList();
+    }
+
     /** Parses {@code username|Display name,username|Display name}. */
     static List<ConfiguredAccount> parseAccounts(String configured) {
         if (configured == null || configured.isBlank()) {

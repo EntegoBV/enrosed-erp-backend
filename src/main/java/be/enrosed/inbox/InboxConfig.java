@@ -1,0 +1,140 @@
+package be.enrosed.inbox;
+
+import io.quarkus.runtime.LaunchMode;
+import io.quarkus.runtime.configuration.ConfigUtils;
+import jakarta.enterprise.context.ApplicationScoped;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
+
+import java.net.URI;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+
+/** The inbox settings in one place, with the derived answers (Google configured, redirect URI, demo offered). */
+@ApplicationScoped
+public class InboxConfig {
+    public static final String CALLBACK_PATH = "/api/inbox/oauth/google/callback";
+    public static final int MIN_TOKEN_KEY_LENGTH = 32;
+    private static final java.util.Set<String> GOOGLE_HOSTS = java.util.Set.of("accounts.google.com",
+            "oauth2.googleapis.com", "gmail.googleapis.com", "www.googleapis.com");
+
+    @ConfigProperty(name = "enrosed.inbox.google.client-id") Optional<String> clientId;
+    @ConfigProperty(name = "enrosed.inbox.google.client-secret") Optional<String> clientSecret;
+    @ConfigProperty(name = "enrosed.inbox.token-key") Optional<String> tokenKey;
+    @ConfigProperty(name = "enrosed.inbox.google.redirect-uri") Optional<String> redirectUri;
+    @ConfigProperty(name = "enrosed.inbox.google.auth-uri") String authUri;
+    @ConfigProperty(name = "enrosed.inbox.google.token-uri") String tokenUri;
+    @ConfigProperty(name = "enrosed.inbox.google.revoke-uri") String revokeUri;
+    @ConfigProperty(name = "enrosed.inbox.google.api-base") String apiBase;
+    @ConfigProperty(name = "enrosed.inbox.own-domains") Optional<String> ownDomains;
+    @ConfigProperty(name = "enrosed.inbox.backfill-days", defaultValue = "180") int backfillDays;
+    @ConfigProperty(name = "enrosed.inbox.demo", defaultValue = "auto") String demo;
+    @ConfigProperty(name = "enrosed.inbox.sync.enabled", defaultValue = "true") boolean syncEnabled;
+    @ConfigProperty(name = "quarkus.http.port", defaultValue = "8080") int httpPort;
+    @ConfigProperty(name = "enrosed.portal.base-url") String portalBaseUrl;
+
+    public String clientId() {
+        return clientId.map(String::strip).orElse("");
+    }
+
+    public String clientSecret() {
+        return clientSecret.map(String::strip).orElse("");
+    }
+
+    /** The raw key string; only InboxCrypto derives keys from it. */
+    String tokenKey() {
+        return tokenKey.map(String::strip).orElse("");
+    }
+
+    public boolean tokenKeyPresent() {
+        return tokenKey().length() >= MIN_TOKEN_KEY_LENGTH;
+    }
+
+    /** Client id, secret and a long enough token key, and endpoints that pass the https rule. */
+    public boolean googleConfigured() {
+        return !clientId().isEmpty() && !clientSecret().isEmpty() && tokenKeyPresent()
+                && safeEndpoint(authUri) && safeEndpoint(tokenUri) && safeEndpoint(revokeUri) && safeEndpoint(apiBase);
+    }
+
+    public String authUri() { return checked(authUri); }
+    public String tokenUri() { return checked(tokenUri); }
+    public String revokeUri() { return checked(revokeUri); }
+
+    /** Without a trailing slash, so paths can be appended. */
+    public String apiBase() {
+        String base = checked(apiBase);
+        return base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
+    }
+
+    public String redirectUri() {
+        String configured = redirectUri.map(String::strip).orElse("");
+        if (!configured.isEmpty()) return configured;
+        String railway = System.getenv("RAILWAY_PUBLIC_DOMAIN");
+        if (railway != null && !railway.isBlank()) return "https://" + railway.strip() + CALLBACK_PATH;
+        return "http://localhost:" + httpPort + CALLBACK_PATH;
+    }
+
+    public List<String> ownDomains() {
+        return Arrays.stream(ownDomains.orElse("").split(","))
+                .map(value -> value.strip().toLowerCase(Locale.ROOT)).filter(value -> !value.isEmpty()).toList();
+    }
+
+    public int backfillDays() {
+        return Math.max(1, Math.min(backfillDays, 3650));
+    }
+
+    public boolean syncEnabled() {
+        return syncEnabled;
+    }
+
+    /** true / false as set; auto = the dev profile or Railway's test environment, never production otherwise. */
+    public boolean demoAvailable() {
+        String value = demo == null ? "auto" : demo.strip().toLowerCase(Locale.ROOT);
+        if ("true".equals(value)) return true;
+        if (!"auto".equals(value)) return false;
+        if (devProfile()) return true;
+        String environment = System.getenv("RAILWAY_ENVIRONMENT_NAME");
+        return environment != null && "test".equalsIgnoreCase(environment.strip());
+    }
+
+    /** Where the OAuth callback sends the browser back to: the mail app's settings (/mail/instellingen) with the outcome. */
+    public String settingsUrl(String outcome) {
+        String base = portalBaseUrl == null ? "" : portalBaseUrl.strip();
+        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
+        return base + "/mail/instellingen?koppeling=" + outcome;
+    }
+
+    static boolean devProfile() {
+        return LaunchMode.current() == LaunchMode.DEVELOPMENT || ConfigUtils.getProfiles().contains("dev");
+    }
+
+    private static String checked(String value) {
+        if (!safeEndpoint(value)) throw new GmailConfigurationException();
+        return value.strip();
+    }
+
+    /** https, or plain http to this machine only (a local stand-in for Google in a manual check). */
+    static boolean safeEndpoint(String value) {
+        if (value == null || value.isBlank()) return false;
+        try {
+            URI uri = URI.create(value.strip());
+            if (uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null) return false;
+            String host = uri.getHost().toLowerCase(java.util.Locale.ROOT);
+            boolean local = "localhost".equals(host) || "127.0.0.1".equals(host);
+            if (local) return "https".equals(uri.getScheme()) || "http".equals(uri.getScheme());
+            if (!"https".equals(uri.getScheme())) return false;
+            /* Outside the dev profile only Google's own hosts: an override can never send tokens elsewhere. */
+            return GOOGLE_HOSTS.contains(host) || devProfile();
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    /** A Google endpoint broke the https rule; reported as "not configured", never with the value. */
+    public static class GmailConfigurationException extends RuntimeException {
+        GmailConfigurationException() {
+            super("INVALID_CONFIGURATION", null, false, false);
+        }
+    }
+}

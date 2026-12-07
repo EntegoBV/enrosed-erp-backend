@@ -24,16 +24,18 @@ public record PricedOrder(List<Line> lines, Totals totals, Validation validation
     public record ExtraLine(String description, BigDecimal quantity, BigDecimal unitPrice, BigDecimal total) {}
 
     /**
-     * One pallet of the automatic layout, bottom to top. Each product lies in whole layers of its
-     * own; a short one (its last, or one the weight cut) is as high as a full one. The height
-     * includes the pallet base; the weight is 0 when none of its cartons has one.
+     * One pallet of the automatic layout, bottom to top. Under MIXED and STRICT each product lies in
+     * whole layers of its own; a short one (its last, or one the weight cut) is as high as a full one.
+     * Under PACKED (PalletPacker) the products stand side by side, in the order their first carton was
+     * laid, and the height is the top of the load. The height includes the pallet base; the weight is
+     * 0 when none of its cartons has one.
      */
     public record AutoPallet(List<Item> items, BigDecimal heightCm, BigDecimal weightKg) {
         public AutoPallet {
             items = items == null ? List.of() : List.copyOf(items);
         }
 
-        /** A product's cartons on this pallet and the layers they take. */
+        /** A product's cartons on this pallet and the layers they take; under PACKED, the heights its cartons start at. */
         public record Item(long productId, int cartons, int layers) {}
     }
 
@@ -262,11 +264,21 @@ public record PricedOrder(List<Line> lines, Totals totals, Validation validation
              */
             int palletsAutomatic,
             /** The automatic layout under that rule; empty when not palletised or nothing fits. */
-            List<AutoPallet> autoPallets
+            List<AutoPallet> autoPallets,
+            /**
+             * The spill this calculation counted with, in cm per edge: the EFFECTIVE spill, the floor
+             * every figure of this answer came from. The document's own, 0 for a document that stores
+             * none, and 0 where the document stores a spill that would have cost a pallet (a spill
+             * never costs a pallet: SalesPricingCalculator.floorFor). Never null, so its presence tells
+             * the ERP that this server counts with spill. The stored pick (null included) is
+             * order.palletSpillCm: the two may differ and neither is ever written from the other.
+             */
+            BigDecimal palletSpillCm
     ) {
         public Totals {
             palletRule = palletRule == null ? PalletCountRule.STRICT : palletRule;
             autoPallets = autoPallets == null ? List.of() : List.copyOf(autoPallets);
+            palletSpillCm = palletSpillCm == null ? BigDecimal.ZERO : palletSpillCm;
         }
 
         /** Compatibility for callers written before the pallet count rule: their count is the strict one. */
@@ -286,7 +298,7 @@ public record PricedOrder(List<Line> lines, Totals totals, Validation validation
                     extraDiscountAmount, goodsTotal, freight, freightIsMinimum, handling, shippingTotal, total,
                     vatRatePct, vatAmount, totalInclVat, vatTreatment, vatLegalMention, vatReason, costTotal,
                     marginEur, marginPct, marginAfterFreightEur, extraLinesTotal,
-                    PalletCountRule.STRICT, palletsStrict, List.of());
+                    PalletCountRule.STRICT, palletsStrict, List.of(), BigDecimal.ZERO);
         }
 
         /**

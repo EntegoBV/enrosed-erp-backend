@@ -135,6 +135,37 @@ public final class SourcingEntities {
         @Column(name = "arrival_notice_date") public LocalDate arrivalNoticeDate;
         /** When the bell named that date: the row's time and the start of its 14 days; null together with it. */
         @Column(name = "arrival_notice_at") public Instant arrivalNoticeAt;
+        /** The hour the container is expected at the port, set by hand; null = no hour. ArrivalPlanStore writes it. */
+        @Column(name = "expected_arrival_time") public java.time.LocalTime expectedArrivalTime;
+        /** expectedArrival was set by hand while the order had track & trace: tracking leaves it alone; null reads as no. */
+        @Column(name = "arrival_by_hand") public Boolean arrivalByHand;
+        /**
+         * shippedOn was set by hand in the Aankomst sheet (ArrivalPlanStore): tracking no longer moves it, as a source
+         * that names another day within the voyage window would put its own day back at every pass; null reads as no.
+         * It ends when the day is written through an order save (a status step back, a bill of lading taken over:
+         * PanacheSourcingRepositories.save). Not on the PurchaseOrder record, so a form save cannot set or undo it.
+         */
+        @Column(name = "departure_by_hand") public Boolean departureByHand;
+        /** When the container is expected at the place it is unloaded at (Zaltbommel), set by hand; null = not planned. */
+        @Column(name = "warehouse_arrival_on") public LocalDate warehouseArrivalOn;
+        /** The hour of that arrival; null = the day only. */
+        @Column(name = "warehouse_arrival_time") public java.time.LocalTime warehouseArrivalTime;
+        /**
+         * The day the linked ship arrived at the port of destination, read from its port calls ("schip aangekomen",
+         * never "container gelost"); null = not in, or no ship linked. Only TrackingDateSync writes it; it is cleared
+         * when the ship or the shipment changes, when the user changes the departure day so that it cannot be this
+         * voyage's (TrackingDateSync.forgetPortArrivalOutsideVoyage) and when the order is no longer under way. Like
+         * the columns above it is not on the PurchaseOrder record, so a form save cannot set or undo it.
+         */
+        @Column(name = "port_arrived_on") public LocalDate portArrivedOn;
+        /**
+         * The ship and voyage the final bill of lading named when it was taken over; null = no final bill was taken
+         * over (a draft's ship can still change, so it guards nothing and is not kept). While the linked ship's feed
+         * names another ship, that ship's arrival is not written. Cleared with port_arrived_on when the reference is
+         * emptied or names another shipment (VesselLinkStore.rebind); unlinking the ship keeps them.
+         */
+        @Column(name = "bill_vessel", length = 80) public String billVessel;
+        @Column(name = "bill_voyage", length = 40) public String billVoyage;
 
         /** Immutable server-side creator snapshot; null only on historical rows. */
         @Column(name = "created_by", length = 64)

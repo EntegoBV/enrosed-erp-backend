@@ -10,6 +10,7 @@ import be.enrosed.catalog.domain.StockLocation;
 import be.enrosed.partnerportal.adapter.out.persistence.PartnerContainerQueries;
 import be.enrosed.partnerportal.domain.PartnerPortalRules;
 import be.enrosed.shared.Money;
+import be.enrosed.shared.NotFoundException;
 import be.enrosed.sourcing.application.PurchaseOrderService;
 import be.enrosed.sourcing.domain.ContainerType;
 import be.enrosed.sourcing.domain.PurchaseOrder;
@@ -17,6 +18,7 @@ import be.enrosed.sourcing.domain.PurchaseOrderLine;
 import be.enrosed.sourcing.domain.PurchaseOrderName;
 import be.enrosed.sourcing.domain.PurchaseOrderStatus;
 import be.enrosed.sourcing.tracking.ArrivalMoveStore;
+import be.enrosed.sourcing.tracking.ArrivalPlanStore;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.transaction.Transactional;
 
@@ -68,16 +70,18 @@ public class PartnerContainerReader {
     private final CataloguePallet pallet;
     private final ArrivalMoveStore moves;
     private final PartnerContainerQueries queries;
+    private final ArrivalPlanStore plans;
 
     public PartnerContainerReader(PurchaseOrderService purchaseOrders, PartnerProductTiles tiles,
                                   StockService stock, CataloguePallet pallet,
-                                  ArrivalMoveStore moves, PartnerContainerQueries queries) {
+                                  ArrivalMoveStore moves, PartnerContainerQueries queries, ArrivalPlanStore plans) {
         this.purchaseOrders = purchaseOrders;
         this.tiles = tiles;
         this.stock = stock;
         this.pallet = pallet;
         this.moves = moves;
         this.queries = queries;
+        this.plans = plans;
     }
 
     /** Whether a partner may see this order (see {@link #VISIBLE}). */
@@ -97,13 +101,14 @@ public class PartnerContainerReader {
         PartnerProductTiles.Catalog catalog = tiles.load(customerId);
         Places places = places();
         Map<Long, ArrivalMoveStore.Move> moved = moves.all();
+        Map<Long, ArrivalPlanStore.Plan> planned = plans.all();
         Map<Long, Integer> perPallet = new HashMap<>();
         Set<Long> productIds = new LinkedHashSet<>();
         List<PartnerContainerViews.Container> containers = new ArrayList<>();
         for (PurchaseOrder order : purchaseOrders.list()) {
             if (!visible(order)) continue;
             PartnerContainerViews.Container container = container(order, customerId, today, catalog, places,
-                    moved.get(order.id()), perPallet);
+                    moved.get(order.id()), planned.getOrDefault(order.id(), ArrivalPlanStore.Plan.NONE), perPallet);
             container.lines().forEach(line -> productIds.add(line.productId()));
             containers.add(container);
         }
@@ -114,14 +119,47 @@ public class PartnerContainerReader {
         CataloguePallet.Basis basis = pallet.basis();
         return new PartnerContainerViews.ContainerPage(today,
                 new PartnerContainerViews.Pallet(basis.widthCm(), basis.depthCm(), basis.maxHeightCm()),
-                List.copyOf(containers), List.copyOf(products));
+                List.copyOf(containers), List.copyOf(products), places.nameFor(null, false));
+    }
+
+    /**
+     * One container for its pakbon (GET /api/partner-portal/containers/{id}/pakbon.pdf): the same view the list gives
+     * it, with the specifications of its own products only. A concept, a trashed or an unknown order all answer 404
+     * (never 403), so the answer does not tell whether such an order exists.
+     */
+    @Transactional
+    public PartnerContainerViews.ContainerPage one(long customerId, long orderId) {
+        PurchaseOrder order;
+        try {
+            order = purchaseOrders.get(orderId);
+        } catch (NotFoundException missing) {
+            throw new NotFoundException("Container", orderId);
+        }
+        if (!visible(order)) throw new NotFoundException("Container", orderId);
+        LocalDate today = PartnerPortalRules.today();
+        PartnerProductTiles.Catalog catalog = tiles.load(customerId);
+        Map<Long, Integer> perPallet = new HashMap<>();
+        Places places = places();
+        PartnerContainerViews.Container container = container(order, customerId, today, catalog, places,
+                moves.all().get(order.id()), plans.all().getOrDefault(order.id(), ArrivalPlanStore.Plan.NONE),
+                perPallet);
+        Set<Long> productIds = new LinkedHashSet<>();
+        container.lines().forEach(line -> productIds.add(line.productId()));
+        List<PartnerContainerViews.ProductSpec> products = new ArrayList<>();
+        productIds.stream().map(catalog::tile).sorted(catalog.order())
+                .forEach(tile -> products.add(spec(tile, catalog, perPallet)));
+        CataloguePallet.Basis basis = pallet.basis();
+        return new PartnerContainerViews.ContainerPage(today,
+                new PartnerContainerViews.Pallet(basis.widthCm(), basis.depthCm(), basis.maxHeightCm()),
+                List.of(container), List.copyOf(products), places.nameFor(null, false));
     }
 
     /* ------------------------------------------------------------------ one container */
 
     private PartnerContainerViews.Container container(PurchaseOrder order, long customerId, LocalDate today,
                                                       PartnerProductTiles.Catalog catalog, Places places,
-                                                      ArrivalMoveStore.Move move, Map<Long, Integer> perPallet) {
+                                                      ArrivalMoveStore.Move move, ArrivalPlanStore.Plan plan,
+                                                      Map<Long, Integer> perPallet) {
         boolean received = order.status() == PurchaseOrderStatus.ONTVANGEN;
         boolean own = Objects.equals(order.partnerCustomerId(), customerId);
         String state = state(order, today);
@@ -186,6 +224,7 @@ public class PartnerContainerReader {
                 palletsKnown == 0 ? null : palletSum, palletsUnknown, weightKnown ? weight : null, weightUnknown,
                 cbmUnknown);
 
+        String place = places.nameFor(order.receivingLocationId(), own);
         LocalDate movedFrom = !received && move != null && move.from() != null
                 && !move.from().equals(order.expectedArrival()) ? move.from() : null;
         boolean old = received
@@ -196,7 +235,14 @@ public class PartnerContainerReader {
                 type == null ? null : type.code(), type == null ? null : type.label(), order.orderDate(),
                 order.shippedOn(), order.expectedArrival(), due, order.receivedOn(), movedFrom,
                 order.isStockBooked(), old, order.departurePort(), order.destinationPort(),
-                places.nameFor(order.receivingLocationId(), own), totals, List.copyOf(lines));
+                place, totals, List.copyOf(lines),
+                /* What the ERP set by hand: the hour at the port with its day, the day and hour at the warehouse; the
+                   warehouse arrival only where the place may be named (his own container or the main warehouse). */
+                received || order.expectedArrival() == null ? null : ArrivalPlanStore.View.of(plan).containerAt(),
+                received || place == null ? null : plan.warehouseOn(),
+                received || place == null || plan.warehouseOn() == null ? null : ArrivalPlanStore.View.of(plan).warehouseAt(),
+                /* The ship is in at the port of arrival (the ERP read it from the linked ship's port calls). */
+                received ? null : plan.portArrivedOn());
     }
 
     /** Each product on pallets of its own (what the warehouse does after unloading); null without a fit. */
