@@ -50,8 +50,22 @@ public class InboxDirectory {
     /** A lookup hit and how it was found (ADDRESS or DOMAIN). */
     public record Match(PartyKey party, String source) {}
 
+    /**
+     * What the CRM screens show of a party beside its name: the customer's status code (or the prospect's), a
+     * telephone, since when we know them, their language, a website and the ERP's country code.
+     */
+    public record Extra(String status, String phone, java.time.LocalDate since, String language, String website,
+                        String countryCode) {}
+
+    /** A party found by resemblance, and why: ADDRESS, COMPANY, CONTACT, NAME, DOMAIN or SIGNATURE. */
+    public record Hit(Party party, String reason) {}
+
+    /** A party's name and contact person without case, accents, legal forms and punctuation, for comparing. */
+    private record Norm(PartyKey key, String name, String contact) {}
+
     private record Snapshot(long loadedAt, Map<PartyKey, Party> parties, List<Party> ordered,
-                            Map<String, PartyKey> byAddress, Map<String, PartyKey> byDomain, String fingerprint) {}
+                            Map<String, PartyKey> byAddress, Map<String, PartyKey> byDomain, String fingerprint,
+                            Map<PartyKey, Extra> extras, List<Norm> norms) {}
 
     private final EntityManager em;
     private volatile Snapshot snapshot;
@@ -62,6 +76,97 @@ public class InboxDirectory {
 
     public void invalidate() {
         snapshot = null;
+    }
+
+    /** Every customer, supplier and prospect, in the order they were read (customers first). */
+    public List<Party> all() {
+        return current().ordered();
+    }
+
+    public Extra extra(PartyKey key) {
+        return key == null ? null : current().extras().get(key);
+    }
+
+    private static final Set<String> LEGAL_FORMS = Set.of("bv", "bvba", "nv", "vof", "cv", "sa", "sas", "sarl", "sprl", "srl",
+            "eurl", "gmbh", "ag", "kg", "ug", "ohg", "ltd", "limited", "llc", "inc", "plc", "sl", "slu", "lda", "spzoo", "sp",
+            "zoo", "aps", "ab", "oy", "the", "and", "en", "et", "und", "co", "company", "comm");
+
+    /** A name without case, accents, legal forms, one-letter words and punctuation: "Bloemen Janssens bv" is "bloemenjanssens". */
+    public static String compact(String value) {
+        if (value == null || value.isBlank()) return "";
+        String bounded = value.length() > 2_000 ? value.substring(0, 2_000) : value;
+        String folded = java.text.Normalizer.normalize(bounded, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "")
+                .toLowerCase(Locale.ROOT);
+        StringBuilder out = new StringBuilder();
+        for (String token : folded.split("[^\\p{L}\\p{N}]+")) {
+            if (token.length() < 2 || LEGAL_FORMS.contains(token)) continue;
+            out.append(token);
+        }
+        return out.toString();
+    }
+
+    /** The part of a domain a company chose: "mail.bloemen-janssens.co.uk" gives "bloemen-janssens". */
+    public static String domainLabel(String domain) {
+        if (domain == null) return null;
+        String[] parts = domain.toLowerCase(Locale.ROOT).split("\\.");
+        if (parts.length < 2) return null;
+        int last = parts.length - 2;
+        if (last >= 1 && Set.of("co", "com", "org", "net", "ac", "gov").contains(parts[last])) last--;
+        return parts[last];
+    }
+
+    /**
+     * Parties an unknown sender resembles, best first: the very address (a conversation someone unlinked by hand),
+     * an address at the same company domain (several parties share it, so no link was made), the same contact person,
+     * the same name, a company domain that reads like the name, or the name standing in the sender's signature. A
+     * proposal for the screen, never a link.
+     */
+    public List<Hit> similar(String displayName, String email, String signature, int limit) {
+        String name = displayName == null || displayName.contains("@") ? "" : compact(displayName);
+        String domain = domainOf(email);
+        String label = domain == null || isPublicDomain(domain) ? "" : compact(domainLabel(domain));
+        String tail = signature == null ? "" : compact(signature.length() > 700 ? signature.substring(signature.length() - 700) : signature);
+        record Ranked(Party party, String reason, int rank) {}
+        List<Ranked> found = new ArrayList<>();
+        Snapshot current = current();
+        Set<PartyKey> taken = new HashSet<>();
+        String address = email == null ? "" : email.strip().toLowerCase(Locale.ROOT);
+        PartyKey exact = current.byAddress().get(address);
+        if (exact != null && current.parties().get(exact) != null && taken.add(exact)) {
+            found.add(new Ranked(current.parties().get(exact), "ADDRESS", -2));
+        }
+        if (domain != null && !isPublicDomain(domain)) {
+            for (Map.Entry<String, PartyKey> entry : current.byAddress().entrySet()) {
+                if (!domain.equals(domainOf(entry.getKey())) || current.parties().get(entry.getValue()) == null) continue;
+                if (taken.add(entry.getValue())) found.add(new Ranked(current.parties().get(entry.getValue()), "COMPANY", -1));
+            }
+        }
+        for (Norm norm : current.norms()) {
+            if (taken.contains(norm.key())) continue;
+            String reason = null;
+            int rank = 9;
+            if (name.length() >= 5 && name.equals(norm.contact())) {
+                reason = "CONTACT";
+                rank = 0;
+            } else if (name.length() >= 5 && !norm.name().isEmpty() && (name.equals(norm.name())
+                    || (norm.name().length() >= 6 && name.contains(norm.name())) || (name.length() >= 6 && norm.name().contains(name)))) {
+                reason = "NAME";
+                rank = 1;
+            } else if (label.length() >= 5 && norm.name().length() >= 5 && (norm.name().contains(label) || label.contains(norm.name()))) {
+                reason = "DOMAIN";
+                rank = 2;
+            } else if (norm.name().length() >= 7 && tail.contains(norm.name())) {
+                reason = "SIGNATURE";
+                rank = 3;
+            }
+            Party party = reason == null ? null : current.parties().get(norm.key());
+            if (party != null) found.add(new Ranked(party, reason, rank));
+        }
+        List<String> types = List.of(CUSTOMER, PROSPECT, SUPPLIER);
+        found.sort(java.util.Comparator.<Ranked>comparingInt(Ranked::rank)
+                .thenComparingInt(hit -> types.indexOf(hit.party().type()))
+                .thenComparing(hit -> hit.party().name(), String.CASE_INSENSITIVE_ORDER));
+        return found.stream().limit(Math.max(0, limit)).map(hit -> new Hit(hit.party(), hit.reason())).toList();
     }
 
     /** Changes when a party appears or goes, or an address or domain points elsewhere (within the cache minute). */
@@ -174,15 +279,19 @@ public class InboxDirectory {
         Map<String, PartyKey> customerAddresses = new HashMap<>();
         Map<String, PartyKey> supplierAddresses = new HashMap<>();
         Map<String, PartyKey> prospectAddresses = new HashMap<>();
+        Map<PartyKey, Extra> extras = new HashMap<>();
 
         for (Object[] row : (List<Object[]>) em.createNativeQuery(
-                "select id, company, contact, email, city, countryCode from customer order by id").getResultList()) {
+                "select id, company, contact, email, city, countryCode, crm_status, phone, createdAt, language from customer order by id")
+                .getResultList()) {
             long id = ((Number) row[0]).longValue();
             List<String> mails = addresses((String) row[3]);
             PartyKey key = new PartyKey(CUSTOMER, id);
             parties.put(key, new Party(CUSTOMER, id, nameOr((String) row[1], "Klant " + id),
                     mails.isEmpty() ? null : mails.get(0), meta((String) row[4], (String) row[5]), (String) row[2]));
             for (String mail : mails) customerAddresses.putIfAbsent(mail, key);
+            extras.put(key, new Extra(blankToNull((String) row[6]), blankToNull((String) row[7]), date(row[8]),
+                    blankToNull((String) row[9]), null, blankToNull((String) row[5])));
         }
         for (Object[] row : (List<Object[]>) em.createNativeQuery(
                 "select customer_id, email from customer_account").getResultList()) {
@@ -192,22 +301,26 @@ public class InboxDirectory {
             for (String mail : addresses((String) row[1])) customerAddresses.putIfAbsent(mail, key);
         }
         for (Object[] row : (List<Object[]>) em.createNativeQuery(
-                "select id, name, contact, email, city, country from supplier order by id").getResultList()) {
+                "select id, name, contact, email, city, country, phone from supplier order by id").getResultList()) {
             long id = ((Number) row[0]).longValue();
             List<String> mails = addresses((String) row[3]);
             PartyKey key = new PartyKey(SUPPLIER, id);
             parties.put(key, new Party(SUPPLIER, id, nameOr((String) row[1], "Leverancier " + id),
                     mails.isEmpty() ? null : mails.get(0), meta((String) row[4], (String) row[5]), (String) row[2]));
             for (String mail : mails) supplierAddresses.putIfAbsent(mail, key);
+            extras.put(key, new Extra(null, blankToNull((String) row[6]), null, null, null, null));
         }
         for (Object[] row : (List<Object[]>) em.createNativeQuery(
-                "select id, business_name, email, country_code from prospect order by id").getResultList()) {
+                "select id, business_name, email, country_code, status, created_at, language, website from prospect order by id")
+                .getResultList()) {
             long id = ((Number) row[0]).longValue();
             List<String> mails = addresses((String) row[2]);
             PartyKey key = new PartyKey(PROSPECT, id);
             parties.put(key, new Party(PROSPECT, id, nameOr((String) row[1], "Prospect " + id),
                     mails.isEmpty() ? null : mails.get(0), meta(null, (String) row[3]), null));
             for (String mail : mails) prospectAddresses.putIfAbsent(mail, key);
+            extras.put(key, new Extra(row[4] == null ? null : String.valueOf(row[4]), null, date(row[5]),
+                    blankToNull((String) row[6]), blankToNull((String) row[7]), blankToNull((String) row[3])));
         }
 
         Map<String, PartyKey> byAddress = new HashMap<>();
@@ -234,8 +347,11 @@ public class InboxDirectory {
         }
         byDomain.putAll(rememberedDomains);
         List<Party> ordered = new ArrayList<>(parties.values());
+        List<Norm> norms = new ArrayList<>(ordered.size());
+        for (Party party : ordered) norms.add(new Norm(party.key(), compact(party.name()), compact(party.contact())));
         return new Snapshot(System.currentTimeMillis(), Map.copyOf(parties), List.copyOf(ordered),
-                Map.copyOf(byAddress), Map.copyOf(byDomain), fingerprint(parties.keySet(), byAddress, byDomain));
+                Map.copyOf(byAddress), Map.copyOf(byDomain), fingerprint(parties.keySet(), byAddress, byDomain),
+                Map.copyOf(extras), List.copyOf(norms));
     }
 
     /** A hash of who exists and which address or domain points where; names do not count (they are read live). */
@@ -253,6 +369,22 @@ public class InboxDirectory {
         } catch (java.security.NoSuchAlgorithmException impossible) {
             return String.valueOf(System.nanoTime());
         }
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
+    }
+
+    /** A date column as either database gives it (a date, or a moment for the prospects). */
+    private static java.time.LocalDate date(Object value) {
+        if (value == null) return null;
+        if (value instanceof java.time.LocalDate date) return date;
+        if (value instanceof java.sql.Date date) return date.toLocalDate();
+        if (value instanceof java.time.Instant instant) return instant.atZone(InboxService.ZONE).toLocalDate();
+        if (value instanceof java.time.OffsetDateTime offset) return offset.atZoneSameInstant(InboxService.ZONE).toLocalDate();
+        if (value instanceof java.sql.Timestamp timestamp) return timestamp.toInstant().atZone(InboxService.ZONE).toLocalDate();
+        if (value instanceof java.time.LocalDateTime local) return local.toLocalDate();
+        return null;
     }
 
     private static String nameOr(String value, String fallback) {

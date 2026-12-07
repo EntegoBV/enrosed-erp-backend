@@ -90,6 +90,21 @@ public class WebPushNotifier {
 
     @Transactional
     public void subscribe(String endpoint, String p256dh, String auth, String userAgent, String username) {
+        subscribe(endpoint, p256dh, auth, userAgent, username, null, null);
+    }
+
+    /** The mail app's own registration (/mail-sw.js): app MAIL, with what it wants to hear, bound to this environment. */
+    public static final String APP_MAIL = "MAIL";
+
+    /** The environment a phone asks its notifications on: Railway's name for it, or "local". */
+    public static String environment() {
+        String name = System.getenv("RAILWAY_ENVIRONMENT_NAME");
+        return name == null || name.isBlank() ? "local" : name.strip();
+    }
+
+    @Transactional
+    public void subscribe(String endpoint, String p256dh, String auth, String userAgent, String username, String app,
+                          String prefs) {
         PushSubscriptionEntity existing = PushSubscriptionEntity
                 .<PushSubscriptionEntity>find("endpoint", endpoint).firstResult();
         if (existing == null) {
@@ -100,6 +115,11 @@ public class WebPushNotifier {
         existing.auth = auth;
         existing.userAgent = userAgent;
         existing.username = username == null || username.isBlank() ? existing.username : username;
+        if (APP_MAIL.equalsIgnoreCase(app == null ? "" : app.strip())) {
+            existing.app = APP_MAIL;
+            existing.prefs = prefs == null ? null : prefs.strip().length() > 200 ? prefs.strip().substring(0, 200) : prefs.strip();
+            existing.environment = environment();
+        }
         existing.persist();
     }
 
@@ -120,8 +140,10 @@ public class WebPushNotifier {
     /** Every device except the ones of the person who just did it: they saw it happen. */
     public void notifyAll(String kind, String title, String body, String url, String exceptUsername) {
         if (!enabled) return;
+        /* The mail app's phones get the mail app's news (InboxPush), not every sale, purchase and agenda of the ERP. */
         List<PushSubscriptionEntity> subscriptions =
                 PushSubscriptionEntity.<PushSubscriptionEntity>listAll().stream()
+                        .filter(subscription -> !APP_MAIL.equals(subscription.app))
                         .filter(subscription -> exceptUsername == null || subscription.username == null
                                 || !exceptUsername.equalsIgnoreCase(subscription.username))
                         .toList();
@@ -131,6 +153,21 @@ public class WebPushNotifier {
                 {"kind":"%s","title":"%s","body":"%s","url":"%s"}"""
                 .formatted(escape(kind), escape(title), escape(body), escape(url));
         CompletableFuture.runAsync(() -> deliver(subscriptions, payload));
+    }
+
+    /**
+     * The mail app's news, to exactly the given phones. Not held back by enrosed.push.enabled: that switch keeps a
+     * test environment from ringing production's phones, and the caller (InboxPush) only passes phones that asked
+     * for notifications on this very environment. tag: one banner per subject (a newer one replaces it).
+     */
+    public void notifyDevices(List<PushSubscriptionEntity> subscriptions, String kind, String title, String body,
+                              String url, String tag) {
+        if (subscriptions == null || subscriptions.isEmpty()) return;
+        vapidPublicKey();
+        String payload = """
+                {"kind":"%s","title":"%s","body":"%s","url":"%s","tag":"%s"}"""
+                .formatted(escape(kind), escape(title), escape(body), escape(url), escape(tag));
+        CompletableFuture.runAsync(() -> deliver(List.copyOf(subscriptions), payload));
     }
 
     private void deliver(List<PushSubscriptionEntity> subscriptions, String payload) {

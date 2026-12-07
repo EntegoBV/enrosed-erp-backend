@@ -15,7 +15,9 @@ public final class InboxDtos {
     public record ThreadRow(long id, long mailboxId, String mailbox, String subject, String snippet, Instant lastMessageAt,
                             String lastDirection, int messageCount, boolean unread, boolean starred, boolean hasAttachments,
                             String state, LocalDate followUpOn, String assignee, String assigneeName, String kind,
-                            Party party, String counterpartName, String counterpartEmail) {}
+                            Party party, String counterpartName, String counterpartEmail,
+                            /* What InboxInsights read in the newest mail: a topic code, haste, a language code. */
+                            String topic, boolean urgent, String language) {}
 
     public record ThreadPage(List<ThreadRow> items, String nextCursor) {}
 
@@ -34,16 +36,29 @@ public final class InboxDtos {
                                String assignee, String assigneeName, String kind, Party party, String counterpartName,
                                String counterpartEmail, List<Message> messages, List<Address> participants,
                                List<Address> replyTo, List<Address> replyCc, boolean canSend, String linkSource,
-                               List<Moment> moments) {
+                               List<Moment> moments, String topic, boolean urgent, String language, Insight insight,
+                               List<CrmDtos.Note> notes, List<CrmDtos.Task> tasks,
+                               /* The linked party's contact person as the ERP has it: whom an answer greets. */
+                               String partyContact) {
         static ThreadDetail of(ThreadRow row, List<Message> messages, List<Address> participants, List<Address> replyTo,
-                               List<Address> replyCc, boolean canSend, String linkSource, List<Moment> moments) {
+                               List<Address> replyCc, boolean canSend, String linkSource, List<Moment> moments,
+                               Insight insight, List<CrmDtos.Note> notes, List<CrmDtos.Task> tasks, String partyContact) {
             return new ThreadDetail(row.id(), row.mailboxId(), row.mailbox(), row.subject(), row.snippet(),
                     row.lastMessageAt(), row.lastDirection(), row.messageCount(), row.unread(), row.starred(),
                     row.hasAttachments(), row.state(), row.followUpOn(), row.assignee(), row.assigneeName(), row.kind(),
                     row.party(), row.counterpartName(), row.counterpartEmail(), messages, participants, replyTo, replyCc,
-                    canSend, linkSource, moments);
+                    canSend, linkSource, moments, row.topic(), row.urgent(), row.language(), insight, notes, tasks, partyContact);
         }
     }
+
+    /** What the sender's signature gives away (InboxInsights.Found), for calling back or a new customer's form. */
+    public record Found(List<String> phones, List<String> websites, String vatNumber, String person, String company) {}
+
+    /** A party an unknown sender resembles; reason: ADDRESS, COMPANY, CONTACT, NAME, DOMAIN or SIGNATURE. */
+    public record Suggestion(String type, long id, String name, String meta, String reason) {}
+
+    /** The smart reading of a conversation: what was found in the newest mail, and who the sender may be. */
+    public record Insight(Found found, List<Suggestion> suggestions) {}
 
     /**
      * Something the ERP did with a party, drawn among the mails (InboxMoments). kind: REQUEST (a website request),
@@ -62,8 +77,9 @@ public final class InboxDtos {
 
     public record Staff(String username, String displayName) {}
 
+    /** tasksDue: my follow-up tasks of today and earlier that are not done. */
     public record Summary(long open, long waiting, long openMine, long waitingMine, long mailboxes, long needsReconnect,
-                          boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff) {}
+                          boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff, long tasksDue) {}
 
     /** erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute). */
     public record Mailbox(long id, String email, String displayName, String provider, String status, String statusDetail,

@@ -2488,6 +2488,9 @@ source's rule, so an invoice of a MIXED quote stays MIXED).
   3D tuning never touches the counting steps. The count is not monotone either (a few cartons more can take a pallet
   less), so nothing promises "+N past" under PACKED. `PalletCalculator.fullLoad` (2026-11-27, the catalogue's full
   carrier) is NOT on that path: no document counts with it; it only asks the packer for one full pallet.
+  `LoadPlacer` (2026-12-07, the website's load plan, "Klantlading" below) replays PACKED outside the path: it packs
+  again and keeps the result only where it equals the counted carriers; when the path gets a new rule (PACKED_2),
+  LoadPlacer follows or answers UNIT.
 - The floor is an INPUT of that path, like the profile and the height, and since 2026-11-26 it may carry a spill
   ("Spill per document" below). `fit` (`PalletCalculator.standing`) and `PalletPacker.deck` read the spec's LOAD floor
   (`PalletSpec.loadLengthCm()` / `loadWidthCm()`: the nominal floor plus the document's own spill at both ends of an
@@ -4466,6 +4469,63 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   a restart, and answers an ERP-started conversation in the language of our own mail. Migration lines appended to
   `docs/migrations/2026-12-07/inbox-postgresql.sql`. Production is unchanged until someone connects a real mailbox
   there and switches it on; then the ERP's mail leaves from that address via Gmail instead of `SMTP_FROM` via Brevo.
+- **Round 5 (same day): the CRM.** Emre: "het moet echt een CRM systeem worden … als aparte web app op android en
+  ios, met meldingen voor mail … slimme functionaliteiten per email, automatisch aan klant koppelen". Contract with
+  the frontend: `core/api/crm-api.ts` (+ new fields in `inbox-api.ts`). Endpoints in `InboxCrmResource` (admin role):
+  `GET relations` (type, segment ALL|ACTIVE|OPEN|FOLLOWUP|QUIET|NEW, q, sort RECENT|NAME, offset cursor),
+  `GET relations/{type}/{id}` (card), `GET relations/{type}/{id}/timeline?before&limit`, `POST|PATCH|DELETE notes`,
+  `GET|POST|PATCH|DELETE tasks`, `GET followups`, `POST followups/dismiss`, `GET|POST|PATCH|DELETE templates`,
+  `POST push/test`.
+  - **Relations** (`InboxRelations`): nothing about a party is copied or changed; the list is the directory joined in
+    memory with four grouped reads (conversations in visible mailboxes, open tasks, newest note, documents per
+    customer). `InboxDirectory` now also keeps `Extra` (status, telephone, since, language, website, country) and
+    normalised names. The card's figures are priced by `SalesOrderService` as documents are: quotes waiting on the
+    customer (VERZONDEN, BEKEKEN, WIJZIGING_GEVRAAGD; total excl. VAT), invoiced in twelve months excl. VAT
+    (`PartnerFinancingService.issued`; credit notes taken off; an advance invoice counts on its own date, the final
+    invoice carries the negative lines), unpaid = total incl. VAT minus `sales_payment` rows that are not voided. A
+    customer's status is changed where it always was (the customer's sheet), never here.
+  - **Notes and tasks** (`inbox_note`, `inbox_task`; `InboxNotes`, `InboxTasks`): the CRM's own data. A note hangs
+    on a party and/or a conversation (kind NOTE|CALL|MEETING; only the writer changes or removes it); a task has a
+    day, maybe an hour ("HH:mm"), an assignee (a staff username), and may hang on a party, a conversation and a
+    sales document. The whole team sees them (a conversation the caller may not see gives neither subject nor
+    link; a note written in a private mailbox's conversation is still on the party's timeline). `PATCH tasks/{id}`
+    takes a map: only named fields change. Removing a mailbox or a thread keeps the notes and tasks of a party (the
+    thread reference is cleared) and deletes the party-less notes.
+  - **Proposals** (`InboxFollowUps`): read every time from `sales_order`/`quote_event`: QUOTE_QUIET (sent >= 4 days,
+    no reaction), QUOTE_SEEN (looked at >= 3 days ago), REQUEST_OPEN (a website request >= 1 day without a quote);
+    gone when the customer mailed after it, when a task hangs on the document, after 60 days, or when someone waved
+    it away (`inbox_dismissal`, key = kind:document:moment, so a resend proposes again).
+  - **The smart reading** (`InboxInsights`, plain rules, no outside service): language (word lists for the nine ERP
+    languages, Greek by script), topic (QUOTE, ORDER, INVOICE, DELIVERY, COMPLAINT, SAMPLE; a fresh subject counts
+    twice, an answer's once), haste; stored on the thread by `ThreadStore.applyInsights` (`language`, `topic`,
+    `urgent`, `insight_at`; older threads are read once by `InboxRematcher.readInsights`). On opening a conversation:
+    what the newest sender's signature gives away (`found`: telephones, websites, VAT number, person, company) and,
+    without a party, `suggestions` (`InboxDirectory.similar`: ADDRESS, COMPANY, CONTACT, NAME, DOMAIN, SIGNATURE).
+    New link source `DOCUMENT`: a conversation nobody knows by address whose subject names a sales document gets
+    that document's customer (which also makes an automatic mail about our document a conversation).
+  - **Templates** (`inbox_template`; `InboxTemplates`): a starting set (six answers in nl/fr/en/de, the formal voice
+    of the ERP's own mails; topic `REMINDER` is the follow-up's) is written once (`inbox_setting.templates_seeded`,
+    own transaction, one caller at a time); after that the list is the team's.
+  - **Notifications** (`InboxPush`): new mail from outside in a conversation (`ThreadStore` fires `NewMail` inside its
+    transaction for `Origin.INCREMENTAL` and mail younger than 15 minutes; heard `AFTER_SUCCESS`, sent off-thread)
+    and a task at its hour (job `inbox-task-reminders` every minute; 09:00 without an hour). Only to
+    `push_subscription` rows with `app = 'MAIL'` (the mail app's own service worker) **and `environment` equal to
+    this environment's name**, filtered by the phone's `prefs` (mail|known, tasks) and by who may see the mailbox
+    (team: everyone; private: the owner; an assigned conversation: the assignee). `WebPushNotifier.notifyDevices`
+    is **not** held back by `enrosed.push.enabled`: that switch keeps test (a copy of production's rows) from
+    ringing production's phones, and these rows asked for notifications on this very environment, so a phone that
+    subscribes on test can be rung from test. `enrosed.inbox.push.enabled=false` turns the mail app's own off.
+    `notifyAll` (the ERP's news) skips MAIL rows. `Origin.SEED`: the example mailbox's starting conversations ring
+    nobody.
+  - **Change token**: also tasks, notes and dismissals, so open CRM screens follow a colleague's work.
+  - **Migration**: appended to `docs/migrations/2026-12-07/inbox-postgresql.sql` (new tables `inbox_note`,
+    `inbox_task`, `inbox_template`, `inbox_dismissal`, `inbox_setting`; columns on `inbox_thread` and
+    `push_subscription`); ran twice locally.
+  - **Checked locally** (packaged jar, prod profile, copy of test): every endpoint above by hand
+    (`work/mail-crm/harness` and scratch calls), 409s with Dutch messages for wrong input, the insights on sample
+    mails in nine languages, and the three notifications end to end against a local stand-in that decrypts what the
+    backend sends (`harness/push-check.mjs`: test banner, a new example mail, a task at its hour). **Not run:** the
+    dev profile on H2 with the new native reads, a real phone's push service.
 - **Checked** (2026-12-07, packaged jar, prod profile, local PostgreSQL 17 copy of test, `DB_SCHEMA_STRATEGY=validate`;
   the migration ran twice): demo mailbox, summary, lists with every filter, search incl. party name, keyset paging,
   three threads, attachment download headers, read/star/state/follow-up/assign, link with remember=ADDRESS and unlink,
@@ -4473,3 +4533,156 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   google/start without configuration (409), callback with a forged state (303 koppeling=fout), removal and re-creation.
   Dev profile on H2: schema created by Hibernate, demo mailbox and lists work. Not run against Google: the Gmail client
   is written to the documented API only.
+
+## Klantlading: the load plan of the website's quote page (2026-12-07)
+
+Emre: "De pallet bekijken moet ook zo gevuld kunnen worden enzo en bekekijn enzo op offerte systeem website voor de
+klant ook deense kar en meteen 3d versie tonen aan hun ofso als ze klkken ofso etc...". On the website's quote / order
+page the customer sees how the basket loads on pallets, as full as the ERP counts it, can look at the same selection on
+Deense karren, and opens it in 3D. One truth: the server lays the load out with the very steps that count an
+estimate's pallets and the website only draws the answer (no packer and no capacity arithmetic in the website). The
+backend's part is one route.
+- **Route**: `POST /api/v1/public/quotes/load` (`PublicQuoteResource.load`; anonymous, `@PermitAll`, `@Blocking`,
+  `Cache-Control: no-store`). One route for everybody, logged in or not: it reads no customer and answers no price, no
+  stock, no cost and NO WEIGHT (omdoos weights are on no public route and a third of the website products has none;
+  omdoos sizes are public already, `GET /api/v1/public/catalog`). No form token, no Turnstile, no idempotency (it
+  creates nothing) and never through `PublicQuotePriceVisibility` (it holds no price). No twin under
+  `/api/v1/public/account/…`: a guarded route writes a `customer_login_event` per call. Nothing is stored, cached or
+  logged per call beyond the rate bucket.
+- **Body and rate**: the method carries its OWN `@PublicFormBodyLimited(maxBytes = 64 * 1024, body =
+  PublicQuoteDtos.LoadRequest.class)`; the class-level annotation picks the pre-parse class by method name and would
+  read this body as a SubmitRequest. A new rate action `PublicFormAction.QUOTE_LOAD(300, 60)` through `checkIp`, never
+  `QUOTE_PREVIEW`: the page asks on basket changes and must not eat the estimates' 60 a minute (it is in the "0" arm
+  of `emailLimit()`; no schema change). The bucket is per client identity, so one for the whole site unless
+  `TRUST_RAILWAY_X_REAL_IP` is true on Railway; a full bucket only ever starves the load plan, never an estimate.
+  The bucket is asked before the body is judged, as on `/quotes/preview`: a call refused as invalid (422) uses the
+  budget, one the body filter refuses (400, 413) never reaches the limiter and does not.
+- **Errors**, through the existing mappers: 422 `VALIDATION_ERROR` with the estimate's own item codes (`items:
+  REQUIRED | TOO_MANY | TOO_MANY_CARTONS`, `items[n].productId: REQUIRED | DUPLICATE | NOT_ORDERABLE`, `items[n]:
+  INVALID`, `items[n].cartons: OUT_OF_RANGE | TOO_LARGE`, `items[n].quantity: OUT_OF_RANGE | TOO_LARGE`) plus `carrier:
+  UNSUPPORTED`, all in one map; 429 `RATE_LIMITED` + `Retry-After`; 413 `PAYLOAD_TOO_LARGE`; 400 `INVALID_REQUEST`. A
+  `BusinessRuleException` never leaves as its Dutch sentence: the resource answers 409 `LOAD_UNAVAILABLE`. A valid
+  basket above the load plan's own ceiling answers 422 `items: TOO_MANY_CARTONS` on its own (Ceiling, below).
+- **Request** `LoadRequest(String carrier, List<ItemRequest> items, Boolean full)`: `carrier` "PALLET" (also null or
+  blank; read trimmed, in any case) or "DEENSE_KAR"; `items` exactly as an estimate takes them, with the estimate's
+  caps (100 lines, 10,000 per carton line, 20,000 cartons) and under them a ceiling of the load plan's own (below);
+  `full: true` asks the boxes of more carriers (the caps below).
+- **Answer** `LoadResponse(carrier, floor, count, cartons, products, units, unplaced, boxesCapped)`, allow-list
+  records nested in `PublicQuoteDtos`:
+  - `floor` = `LoadFloor(lengthCm, widthCm, baseHeightCm, maxHeightCm, spillLengthCm, spillWidthCm)`: the carrier as
+    documents print it (120 × 80 / 14,4 / 260; 127 × 54,5 / 16,5 / 230) and the EFFECTIVE allowance per edge this
+    count loaded with: 0 where the count used the nominal floor (the guard "a spill never costs a pallet"), and along
+    the length of a Deense kar always 0.
+  - `count`: the carriers; for PALLET what `shipping.pallets` of an estimate of the same items says. `cartons`: the
+    omdozen standing on them. `units.size() == count`.
+  - `products` = `LoadProduct(productId, lengthCm, widthCm, heightCm)`: only the products that stand on a carrier, in
+    line order, with the omdoos sizes as stored.
+  - `units` = `LoadUnit(cartons, heightCm, layout, items, boxes)`, one per carrier in loading order. `layout`:
+    "PACKED" (the boxes are the whole load as the count packed it), "UNIT" (this carrier's omdozen packed on their
+    own) or null (no picture). `heightCm` includes the base, one decimal: the count's own (`AutoPallet.heightCm`)
+    for PACKED and without a picture, base + the top of the drawn load for UNIT. `items` = `LoadItem(productId,
+    cartons)` in the order the layout laid them (the count's order without a picture). `boxes`: null without a layout
+    or past the drawing cap, else one `int[6]` per omdoos.
+  - A box is `{product, x, y, z, up, turned}`: `product` the index into `products`; `x, y, z` the lowest corner in
+    hundredths of a cm, x along the floor's length and z along its width from the corner of the NOMINAL floor (so as
+    low as minus the spill), y up from the floor's surface; `up` 0 upright, 1 on its long side (the width stands), 2
+    on its end (the length stands); `turned` 1 for a quarter turn on the floor. Outer size from the product's L, W, H
+    as `PalletPacker.shapesOf` has it: `a = up==2 ? H : L; b = up==1 ? H : W; c = up==1 ? W : up==2 ? L : H; dx =
+    turned ? b : a; dz = turned ? a : b; dy = c`.
+  - `unplaced` = `LoadLeft(productId, cartons, reason)`, each product once, in line order: "NO_SIZE" (omdoos sizes
+    missing), "NO_FIT" (sizes known but `fit` is 0 on this carrier: too large, too high or too heavy), both with the
+    cartons the pricing counted; "NO_CONTENT" (a carton item whose carton content is unknown, priced as nothing) with
+    the cartons that were asked. So `cartons` + the NO_SIZE and NO_FIT cartons = `shipping.cartons` of the estimate;
+    NO_CONTENT is in neither. Read from the product itself, not from `Validation` (its lists hold SKUs and do not
+    split the reasons). A basket whose products all stand on no carrier answers `count` 0 with empty `units`.
+  - `boxesCapped`: one or more units have a layout but no boxes, only because of the drawing cap.
+- **The count** (`PublicQuoteService.load`): the items go through `prepareItems`, the item loop of `prepare` taken out
+  as it was (every estimate reads its basket through it too). Then ONE call of `pricing.price`, the method every
+  estimate counts with, on a draft as `draft(...)` makes it: CONCEPT, `LoadMode.PALLETS`, no hand pallets, one line
+  per item, a pick-up (`FreightPricingStrategy.PICKUP`, so no destination is needed and no freight is priced); the
+  context holds only the carrier's spec (`settings.pallet()`, or `settings.standardKar()` with the draft's profile
+  `DEENSE_KAR` too) and `PalletCountRule.forNew()`: no country, customer, VAT result or carrier, empty tier lists.
+  The pallet figures follow from the lines, the products, the spec, the rule, the load mode and hand pallets alone
+  (`floorFor`, the line loop, the count). Only `totals.palletsAutomatic / autoPallets / palletSpillCm /
+  palletBaseHeightCm / palletMaxHeightCm` and the lines' product and cartons are read; no money field is.
+  The floor the count chose: the spec itself when `totals.palletSpillCm` is above 0, else `spec.withSpill(null, false)`.
+- **The places** (`LoadPlacer`, pure and static, in `be.enrosed.sales.application` for `Load.placeable()`): the count
+  keeps no places (they are a local of `packedPallets`), so the packer is asked again and its answer is kept only
+  where it is the counted load.
+  - PACKED: the loads built as `SalesPricingCalculator.loadOn` builds them (`fit` first, ALWAYS before any
+    `PalletPacker.units`: an absurd size overflows there), the kinds as `packedPallets` builds them (placeable loads
+    per product in line order, one kind per size `length|width|height` in hundredths as stored, numbered from 1 in
+    order of first appearance, the heaviest product's weight, every side), `PalletPacker.pack(kinds, deck(floor),
+    autoPallets.size())`, each box handed to the first product of its size that still has omdozen. ACCEPTED only when
+    nothing is left, the pallets are as many as `autoPallets` and EVERY pallet holds exactly that `AutoPallet`'s
+    products and cartons, in its order. The packer has no randomness, so that run is then the counted run. Places
+    are the packer's minus the nominal floor's corner (`units(lengthSpillCm)`, `units(widthSpillCm)`).
+  - UNIT: otherwise the count stood on the layout in whole layers (`packedPallets` gave way to `mixedPallets` or
+    `separatePallets`), which has no places. Each listed carrier's omdozen are packed on one deck on their own (the
+    same kind-building, the weight the heaviest of the products on THAT carrier, `pack(kinds, deck, 1)`); all on: that
+    run is its picture and its top its height. Not all on (the packer is a search and only loads a rectangle that is
+    carried in full, while the count's whole layers need not rest that way): `layout` null, its products and the
+    count's height still answered. No layer geometry of our own: a carrier is drawn only as the packer itself placed
+    it.
+  - It REPEATS about 40 lines of `loadOn` and `packedPallets` on purpose (the counting path stays frozen: not a line
+    of `PalletPacker`, `PalletCalculator` or `SalesPricingCalculator` changed). The comparison guards the copy: a
+    drift shows as UNIT or as no picture, never as a wrong picture.
+- **Drawing caps** (`LOAD_UNITS`, `LOAD_BOXES`): without `full` boxes for `units[0..5]` and at most 600 boxes, with
+  `full: true` for `units[0..39]` and at most 2,500. The first carrier that does not fit the box budget ends the
+  drawing: it and every later one keep their `layout` word, get `boxes` null, and `boxesCapped` is true. The units
+  themselves are never cut (`units.size() == count`), so these caps bound the boxes only.
+- **Ceiling** (`LOAD_MAX_CARTONS` = 2,500, as many omdozen as the full plan can draw): a basket of more omdozen,
+  counted as the pricing counts a line (`Carton.cartonsFor` of the line's quantity), answers 422 `items:
+  TOO_MANY_CARTONS` before anything is counted: the estimate's own code and body, which the website reads as "no load
+  plan for this basket". The estimate of the same basket still answers (its caps are untouched), and at or under the
+  ceiling no answer changed. An invalid basket keeps its own codes: the ceiling is asked of a valid one only. WHY: the
+  cost follows the CARRIERS, and time and memory grow with their SQUARE. Nearly all of it is `pricing.price`, the
+  frozen count (`mixedPallets` looks along every carrier for each layer, and the spill guard counts twice);
+  `LoadPlacer.place` is at most 24 ms. Measured 2026-12-07 on this Mac WITHOUT the ceiling, at the estimate's caps:
+  2 × 10,000 omdozen of 81 × 81 × 39 cm, which go two on a kar, count 10,000 karren and took 1.55 to 1.6 s for an
+  answer of 1.02 MB; in memory, one omdoos size on karren, 1,250 karren 32 ms and 130 MB allocated, 2,500 karren
+  138 ms and 0.5 GB, 5,000 karren 478 ms and 1.95 GB, 10,000 karren 1.57 s and 7.7 GB, all short-lived. And this route
+  is asked on basket changes, with 300 calls a minute a client identity where the estimates have 60 (0.8 to 0.9 s each
+  at their worst). WITH the ceiling the costliest call found is 2,500 omdozen of that size on karren (1,250 karren):
+  41 to 54 ms and 129 kB over HTTP, 130 MB allocated. The bound, as many carriers as omdozen (a hand-made omdoos that
+  goes one on a kar; no product does), is 67 ms, 257 MB allocated and 258 kB in memory. A refused call takes 10 to
+  14 ms, the read of the products. The same count closes a hole of the estimate's cap for this route: a product sold
+  per piece whose carton content is 0 (the ERP refuses to save one) counts as ONE carton toward the estimate's 20,000
+  while the pricing counts one a piece; the estimate itself keeps that old behaviour. WHERE IT BITES: 2,500 omdozen
+  are 17 europallets of the smallest omdoos (24 × 24 × 24 cm, 150 on a pallet), 26 to 31 of the three next smallest
+  (34 × 20 × 35, 56 × 47 × 10,5, 53 × 16,8 × 31,5) and 53 to 500 of the other 17 sizes; so a full truck (33
+  europallets) of one of those four small omdozen, 11 of the 65 products, gets no plan. The largest real order of the
+  copy has 519 omdozen. Dense loads are cheap (20,000 omdozen on 174 europallets took 44 to 57 ms), so a ceiling on
+  the carriers instead of the omdozen would let them through: not built.
+- **View only**: the Deense kar here is for looking. Website requests and orders stay EURO, their estimate, freight
+  and stored documents do not change, and customers never choose a kar. The kar count is what a Deense kar DOCUMENT
+  would count (the pricing path on the standard kar, guard and MIXED cap included), which can be lower than the ERP's
+  own "Alleen bekijken" look (a straight packer run). No load plan for an order being changed: that counts by the
+  stored order's own rule, height and spill, which this route does not know (the website shows none there).
+- Release order: backend first, website after. The website reads a 404 on the route as "this backend has no load
+  plan" and shows nothing, so either order is safe. No entity, table, migration, property or Railway variable.
+- Checked 2026-12-07 by build and throwaway drivers outside the repository, GitHub main (9930ddd) and this round as
+  two jars on one private copy of the production data (65 website products, 21 omdoos sizes); the figures are those of
+  the run after the ceiling. Estimates unchanged: 3,400 random `/quotes/preview` requests (2,163 valid; 1,237 breaking
+  a rule or the JSON, every item code among them but `items[n].quantity: TOO_LARGE`, which was compared by hand) and
+  the 3,500 estimates of the load run answer the same status and bytes on both, as does `/quotes/configuration` in the
+  nine languages. 3,500 random baskets (1 to 12 products, up to 3,306 omdozen): the 55 above the ceiling (2,516
+  omdozen and more) are refused on all four load calls; in the other 3,445 (up to 2,500 omdozen, up to 202 europallets
+  or 483 karren) `load(PALLET).count` = `shipping.pallets` and the carton rule hold in every one, also per product,
+  and every row equals the run before the ceiling. Geometry of their 13,780 answers (both carriers, with and without
+  `full`; 1,603,577 boxes): every box in whole hundredths inside the load floor and the height, none overlapping, none
+  floating, the items the boxes, base + top = `heightCm` to the decimal; no fault. Shares: europallet baskets all
+  PACKED 3,433 of 3,445 (2,247 of the 2,250 with at most 6 pallets; of the 12 others 3 are drawn UNIT throughout, 9
+  have a pallet without a picture); kar baskets all PACKED 3,190 of 3,437 (2,009 of the 2,042 with at most 6 karren;
+  above 6 karren 1,181 of 1,395, 99 UNIT throughout, 115 with a kar without a picture). A count of ONE carrier that
+  fell back never has a picture (its own run is the refused run). Time on this Mac, median / p95 / max in ms: the
+  estimate 13.0 / 16.3 / 28, a load at most 10.5 / 14.7 / 42 over both carriers, with or without `full`: about 0.8 of
+  an estimate (an earlier run, before the ceiling: 15.9 / 25.7 / 107 against 12.8 / 22.4 / 104). Nearly all of a small
+  call is the read of all products (`websiteOrderableProducts`, a family lookup per product): a refused call that only
+  read them takes 10 ms, one the body filter stops under 1 ms. Bytes of a load: median 1.7 to 1.9 kB, p95 18 to 20 kB
+  (30 to 32 kB with `full`), max 59 kB (62 kB with `full`); baskets of at most 6 europallets median 1.3 kB, max 12 kB.
+  The ceiling by hand: 2,500 omdozen answer 200 and 2,501 answer 422 in 10 to 14 ms, on both carriers, as cartons, as
+  a quantity and over 25 lines. In memory, on hand-made products the copy does not have: NO_SIZE, NO_CONTENT, an
+  omdoos of 800 kg and a size of 8712345678901 cm (NO_FIT, no overflow); and 4,500 baskets against a full Belgian
+  delivery document on the same carrier (country tariff, on a kar Vast bedrag, tiers, VAT, the document's stored
+  height and spill): the same count, carriers, items, heights and floor in all, on both carriers.

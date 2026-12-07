@@ -27,6 +27,8 @@ public class InboxThreadEntity extends PanacheEntityBase {
     public static final String LINK_ADDRESS = "ADDRESS";
     public static final String LINK_DOMAIN = "DOMAIN";
     public static final String LINK_MANUAL = "MANUAL";
+    /** Linked through a sales document its subject names (ENR-2026-0002): the document's customer. */
+    public static final String LINK_DOCUMENT = "DOCUMENT";
 
     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) public Long id;
     @Column(name = "mailbox_id", nullable = false) public Long mailboxId;
@@ -54,6 +56,11 @@ public class InboxThreadEntity extends PanacheEntityBase {
     @Column(name = "counterpart_email", nullable = false, length = 254) public String counterpartEmail;
     /** Lower-case external addresses, each wrapped in spaces (" a@b.c d@e.f "), so LIKE '% a@b.c %' finds one. */
     @Column(name = "participants", nullable = false, columnDefinition = "text") public String participants;
+    /** What InboxInsights read in the newest mail: a language code, a topic code, haste; insightAt = read once. */
+    @Column(name = "language", length = 8) public String language;
+    @Column(name = "topic", length = 24) public String topic;
+    @Column(name = "urgent", nullable = false) public boolean urgent;
+    @Column(name = "insight_at") public Instant insightAt;
     @Column(name = "created_at", nullable = false) public Instant createdAt;
     @Column(name = "updated_at", nullable = false) public Instant updatedAt;
 }
