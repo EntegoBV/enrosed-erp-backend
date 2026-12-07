@@ -1,0 +1,27 @@
+package be.enrosed.inbox;
+
+import io.quarkus.hibernate.orm.panache.PanacheEntityBase;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+
+import java.time.Instant;
+
+/**
+ * What a chat carries of its own. A chat is every conversation with one correspondent: the party the conversations are
+ * linked to, else the address of someone nobody linked yet. It is a view over inbox_thread, so most chats have no row
+ * here; a row appears when someone marks the chat Afgehandeld or asks to always translate it.
+ *
+ * chatKey: the party type in lower case with its id ("customer-12", "supplier-3", "prospect-9", "contact-4"), or
+ * "e-" + the lower-case address ("e-rick@esta.nl"). archivedAt: the chat is Afgehandeld until a mail comes in after it.
+ */
+@Entity
+@Table(name = "inbox_chat")
+public class InboxChatEntity extends PanacheEntityBase {
+    @Id @Column(name = "chat_key", length = 300) public String chatKey;
+    @Column(name = "archived_at") public Instant archivedAt;
+    @Column(name = "archived_by", length = 100) public String archivedBy;
+    @Column(name = "auto_translate", nullable = false) public boolean autoTranslate;
+    @Column(name = "updated_at", nullable = false) public Instant updatedAt;
+}

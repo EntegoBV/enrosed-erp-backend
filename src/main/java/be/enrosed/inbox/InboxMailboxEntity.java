@@ -28,6 +28,12 @@ public class InboxMailboxEntity extends PanacheEntityBase {
     /** JSON array of the mailbox's own send-as addresses, lower case. */
     @Column(name = "aliases", columnDefinition = "text") public String aliases;
     @Column(name = "signature_text", columnDefinition = "text") public String signatureText;
+    /** Gmail's "send mail as" identities: JSON array of {email, name, primary, isDefault}; read through InboxSenders. */
+    @Column(name = "send_as", columnDefinition = "text") public String sendAs;
+    @Column(name = "send_as_at") public Instant sendAsAt;
+    /** Sync ticks that failed in a row (null = none) and the moment before which no new tick is tried. */
+    @Column(name = "sync_failures") public Integer syncFailures;
+    @Column(name = "sync_retry_at") public Instant syncRetryAt;
     /** The one mailbox the ERP's customer mail leaves through (MailboxRoute); a team mailbox, chosen by its owner. */
     @Column(name = "erp_sender", nullable = false) public boolean erpSender;
     @Column(name = "history_id", length = 40) public String historyId;

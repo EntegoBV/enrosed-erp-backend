@@ -24,6 +24,8 @@ public class InboxDirectory {
     public static final String CUSTOMER = "CUSTOMER";
     public static final String SUPPLIER = "SUPPLIER";
     public static final String PROSPECT = "PROSPECT";
+    /** Someone who is no customer, supplier or prospect (the accountant, a carrier): table business_contact. */
+    public static final String CONTACT = "CONTACT";
     private static final long TTL_MILLIS = 60_000;
     private static final Pattern SEPARATORS = Pattern.compile("[;,\\s]+");
     private static final Pattern ADDRESS = Pattern.compile("^[^@\\s<>\"]+@[^@\\s<>\"]+\\.[^@\\s<>\"]+$");

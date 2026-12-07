@@ -72,7 +72,7 @@ public class InboxRematcher {
             @SuppressWarnings("unchecked")
             List<Object[]> rows = InboxThreadEntity.getEntityManager().createQuery(
                     "select t.id, t.lastMessageAt, t.partyType, t.partyId from InboxThreadEntity t"
-                            + " where (t.linkSource is null or t.linkSource <> 'MANUAL')").getResultList();
+                            + " where (t.linkSource is null or t.linkSource not in ('MANUAL', 'AI'))").getResultList();
             for (Object[] row : rows) {
                 String type = (String) row[2];
                 Long partyId = (Long) row[3];

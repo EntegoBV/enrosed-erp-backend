@@ -25,4 +25,6 @@ public class InboxTemplateEntity extends PanacheEntityBase {
     @Column(name = "position", nullable = false) public int position;
     @Column(name = "created_by", length = 100) public String createdBy;
     @Column(name = "updated_at", nullable = false) public Instant updatedAt;
+    /** JSON object language -> text: this template in other languages, made on first use and kept. */
+    @Column(name = "translations", columnDefinition = "text") public String translations;
 }

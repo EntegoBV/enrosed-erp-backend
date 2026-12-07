@@ -43,4 +43,10 @@ public class InboxMessageEntity extends PanacheEntityBase {
     /** The sales document this mail carried when the ERP sent it through the chosen mailbox (MailboxRoute). */
     @Column(name = "erp_document_id") public Long erpDocumentId;
     @Column(name = "created_at", nullable = false) public Instant createdAt;
+    /** The mail in Dutch, kept once it was made (on a click, or by the automatic reading of a short foreign mail). */
+    @Column(name = "translation_nl", columnDefinition = "text") public String translationNl;
+    @Column(name = "translation_at") public Instant translationAt;
+    /** One Dutch line about what this mail says (the automatic reading); aiAt is set even when it found nothing. */
+    @Column(name = "ai_summary", length = 300) public String aiSummary;
+    @Column(name = "ai_at") public Instant aiAt;
 }

@@ -286,7 +286,7 @@ public class InboxService {
 
     static String partyType(String value) {
         String type = code(value, "");
-        if (!Set.of(InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER, InboxDirectory.PROSPECT).contains(type)) {
+        if (!Set.of(InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER, InboxDirectory.PROSPECT, InboxDirectory.CONTACT).contains(type)) {
             throw new BadRequestException("Onbekend soort relatie.");
         }
         return type;
@@ -630,8 +630,8 @@ public class InboxService {
     private void relink(String key) {
         String escaped = key.startsWith("@") ? "%" + likeEscape(key) + " %" : "% " + likeEscape(key) + " %";
         List<InboxThreadEntity> threads = InboxThreadEntity.list(
-                "participants like ?1 escape '!' and (linkSource is null or linkSource <> ?2)", escaped,
-                InboxThreadEntity.LINK_MANUAL);
+                "participants like ?1 escape '!' and (linkSource is null or linkSource not in (?2, ?3))", escaped,
+                InboxThreadEntity.LINK_MANUAL, InboxThreadEntity.LINK_AI);
         Instant now = Instant.now();
         for (InboxThreadEntity other : threads) {
             String before = other.partyType + ":" + other.partyId + ":" + other.linkSource;
