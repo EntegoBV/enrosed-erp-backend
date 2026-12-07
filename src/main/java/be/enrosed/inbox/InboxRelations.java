@@ -47,13 +47,16 @@ import static be.enrosed.inbox.CrmDtos.TimelineItem;
 import static be.enrosed.inbox.CrmDtos.Touch;
 
 /**
- * The relations of the CRM: every customer, supplier and prospect the ERP knows, with what the mail app knows about
- * them (conversations, notes, tasks) and what the ERP did with them (documents). Emre, 2026-12-07: "het moet echt
- * een CRM systeem worden".
+ * The relations of the CRM: every customer, supplier, prospect and contact the ERP knows, with what the mail app
+ * knows about them (conversations, notes, tasks) and what the ERP did with them (documents). Emre, 2026-12-07: "het
+ * moet echt een CRM systeem worden".
  *
  * Nothing about a party is copied or changed here: names, status and addresses are read from the ERP's own tables
  * (InboxDirectory), a customer's money is priced by the sales service as its documents are, and the status is
  * changed where it always was (the customer's sheet). The CRM's own data are the notes and the tasks.
+ *
+ * A contact (the accountant, a carrier: be.enrosed.contact) is a relation like the others, with less to tell: its
+ * role stands where the others have their place, and it has no status, no documents and no money.
  */
 @ApplicationScoped
 public class InboxRelations {
@@ -71,7 +74,8 @@ public class InboxRelations {
     private static final int MAX_TAGS = 12;
     private static final Set<QuoteStatus> WAITING_ON_CUSTOMER = Set.of(QuoteStatus.VERZONDEN, QuoteStatus.BEKEKEN,
             QuoteStatus.WIJZIGING_GEVRAAGD);
-    private static final List<String> TYPES = List.of(InboxDirectory.CUSTOMER, InboxDirectory.PROSPECT, InboxDirectory.SUPPLIER);
+    private static final List<String> TYPES = List.of(InboxDirectory.CUSTOMER, InboxDirectory.PROSPECT, InboxDirectory.SUPPLIER,
+            InboxDirectory.CONTACT);
 
     @Inject InboxService inbox;
     @Inject InboxDirectory directory;
@@ -91,9 +95,9 @@ public class InboxRelations {
     /* ---------------------------------------------------------------- list */
 
     /**
-     * type: CUSTOMER, PROSPECT, SUPPLIER or ALL. segment: ALL, ACTIVE (anything happened), OPEN (a conversation waits
-     * on us), FOLLOWUP (an open task), QUIET (gone quiet) or NEW. sort: RECENT (last contact first) or NAME. The
-     * counts are per type for the typed search, whatever the segment.
+     * type: CUSTOMER, PROSPECT, SUPPLIER, CONTACT or ALL. segment: ALL, ACTIVE (anything happened), OPEN (a
+     * conversation waits on us), FOLLOWUP (an open task), QUIET (gone quiet) or NEW. sort: RECENT (last contact
+     * first) or NAME. The counts are per type for the shown search and selection, whatever the type asked.
      */
     @Transactional
     public RelationPage list(String type, String segment, String q, String sort, Integer limit, String cursor) {
@@ -141,9 +145,10 @@ public class InboxRelations {
                listing it again as a prospect would show one company twice. */
             if (InboxDirectory.PROSPECT.equals(party.type()) && extra != null && "CUSTOMER".equals(extra.status())) continue;
             if (tagged != null && !tagged.contains(party.key())) continue;
+            /* The name, the person, the place (a contact's role), the telephone, or any address the party is known by. */
             if (!needle.isEmpty() && !contains(party.name(), needle) && !contains(party.contact(), needle)
-                    && !contains(party.email(), needle) && !contains(party.meta(), needle)
-                    && !contains(extra == null ? null : extra.phone(), needle)) continue;
+                    && !contains(party.meta(), needle) && !contains(extra == null ? null : extra.phone(), needle)
+                    && directory.addressesOf(party.key()).stream().noneMatch(address -> address.contains(needle))) continue;
             Mail post = mail.get(party.key());
             Work todo = work.get(party.key());
             Documents papers = InboxDirectory.CUSTOMER.equals(party.type()) ? documents.get(party.id()) : null;
@@ -273,11 +278,20 @@ public class InboxRelations {
                 address = address((String) row[1], (String) row[2], (String) row[3]);
                 remarks = blankToNull((String) row[4]);
             }
+        } else if (InboxDirectory.CONTACT.equals(type)) {
+            /* A contact has no status, no documents and no money: who it is, how to reach it and the note kept on it. */
+            for (Object[] row : (List<Object[]>) em.createNativeQuery(
+                    "select email, phone, person, notes from business_contact where id = :id").setParameter("id", id).getResultList()) {
+                emails.addAll(InboxDirectory.addresses((String) row[0]));
+                phone = blankToNull((String) row[1]);
+                contact = (String) row[2];
+                remarks = blankToNull(text(row[3]));
+            }
         } else {
             for (Object[] row : (List<Object[]>) em.createNativeQuery(
                     "select email, notes from prospect where id = :id").setParameter("id", id).getResultList()) {
                 emails.addAll(InboxDirectory.addresses((String) row[0]));
-                remarks = blankToNull((String) row[1]);
+                remarks = blankToNull(text(row[1]));
             }
         }
         for (InboxContactEntity remembered : InboxContactEntity.<InboxContactEntity>list("partyType = ?1 and partyId = ?2", type, id)) {
@@ -421,21 +435,33 @@ public class InboxRelations {
 
     /**
      * The shown selection as a file for a spreadsheet: semicolons and a byte order mark, as Excel in Belgium reads it.
-     * A cell that starts like a formula gets an apostrophe in front, so opening the file runs nothing.
+     * A cell that starts like a formula gets an apostrophe in front, so opening the file runs nothing. A contact's
+     * role has the last column to itself: it is no place.
      */
     @Transactional
     public String csv(String type, String segment, String q, String tag) {
         RelationPage page = select(type, segment, q, "NAME", MAX_EXPORT, null, tag);
         StringBuilder out = new StringBuilder("\uFEFF");
-        out.append("Soort;Naam;E-mail;Telefoon;Plaats;Status;Laatste contact;Open gesprekken;Open taken;Documenten;Open offertes\r\n");
+        out.append("Soort;Naam;E-mail;Telefoon;Plaats;Status;Laatste contact;Open gesprekken;Open taken;Documenten;Open offertes;Rol\r\n");
         for (Relation row : page.items()) {
-            String kind = InboxDirectory.CUSTOMER.equals(row.type()) ? "Klant" : InboxDirectory.SUPPLIER.equals(row.type()) ? "Leverancier" : "Prospect";
-            out.append(cell(kind)).append(';').append(cell(row.name())).append(';').append(cell(row.email())).append(';').append(cell(row.phone())).append(';')
-                    .append(cell(row.meta())).append(';').append(cell(row.status())).append(';')
+            boolean contact = InboxDirectory.CONTACT.equals(row.type());
+            out.append(cell(kindWord(row.type()))).append(';').append(cell(row.name())).append(';').append(cell(row.email())).append(';').append(cell(row.phone())).append(';')
+                    .append(cell(contact ? null : row.meta())).append(';').append(cell(row.status())).append(';')
                     .append(row.lastContactAt() == null ? "" : row.lastContactAt().atZone(InboxService.ZONE).toLocalDate().toString()).append(';')
-                    .append(row.openThreads()).append(';').append(row.openTasks()).append(';').append(row.documents()).append(';').append(row.openQuotes()).append("\r\n");
+                    .append(row.openThreads()).append(';').append(row.openTasks()).append(';').append(row.documents()).append(';').append(row.openQuotes()).append(';')
+                    .append(cell(contact ? row.meta() : null)).append("\r\n");
         }
         return out.toString();
+    }
+
+    /** A relation's kind in a word, as the screens say it. */
+    private static String kindWord(String type) {
+        return switch (type) {
+            case InboxDirectory.CUSTOMER -> "Klant";
+            case InboxDirectory.SUPPLIER -> "Leverancier";
+            case InboxDirectory.CONTACT -> "Contact";
+            default -> "Prospect";
+        };
     }
 
     private static String cell(String value) {
@@ -700,6 +726,19 @@ public class InboxRelations {
 
     private static String blankToNull(String value) {
         return value == null || value.isBlank() ? null : value.strip();
+    }
+
+    /** A column of type text as either database hands it over: PostgreSQL gives the words, H2 a Clob around them. */
+    private static String text(Object value) {
+        if (value == null || value instanceof String) return (String) value;
+        if (value instanceof java.sql.Clob clob) {
+            try {
+                return clob.getSubString(1, (int) Math.min(Integer.MAX_VALUE, clob.length()));
+            } catch (java.sql.SQLException unreadable) {
+                return null;
+            }
+        }
+        return String.valueOf(value);
     }
 
     private static String address(String street, String postalCode, String city) {
