@@ -42,6 +42,7 @@ import org.jboss.logging.Logger;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -980,9 +981,12 @@ public class InboxAi {
         return json.createObjectNode().put("t", "error").put("message", message);
     }
 
-    /** One line, sent at once: the screen shows every piece as it arrives. */
-    private void line(OutputStream out, ObjectNode line) throws IOException {
-        out.write(json.writeValueAsBytes(line));
+    /**
+     * One line, sent at once: the screen shows every piece as it arrives. The node writes itself, always on one
+     * line, whatever the application's JSON settings are.
+     */
+    private static void line(OutputStream out, ObjectNode line) throws IOException {
+        out.write(line.toString().getBytes(StandardCharsets.UTF_8));
         out.write('\n');
         out.flush();
     }
