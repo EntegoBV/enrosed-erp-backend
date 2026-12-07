@@ -26,7 +26,21 @@ import java.util.stream.Collectors;
  */
 @ApplicationScoped
 public class DemoProvider implements MailProvider {
+    /** How many sent files the example mailbox keeps in memory. */
+    private static final int KEPT_FILES = 50;
+
     private final ThreadStore store;
+    /**
+     * The files sent through the example mailbox (an ERP quote's PDF), kept in memory while the server runs, so the
+     * conversation hands out the real file; after a restart, or for its own example mail, it makes one up as before.
+     */
+    private final Map<String, byte[]> sentFiles = java.util.Collections.synchronizedMap(
+            new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, byte[]> eldest) {
+                    return size() > KEPT_FILES;
+                }
+            });
 
     public DemoProvider(ThreadStore store) {
         this.store = store;
@@ -59,10 +73,11 @@ public class DemoProvider implements MailProvider {
     }
 
     private RemoteMail.Thread answer(InboxThreadEntity thread, InboxMessageEntity ours, Instant now) {
+        /* The customer's own words tell the language; a conversation the ERP started (a quote) has only ours. */
         String language = DemoContent.languageOf(InboxMessageEntity.<InboxMessageEntity>find(
                 "threadId = ?1 and direction = ?2 order by sentAt", thread.id, InboxMessageEntity.IN).firstResultOptional()
                 .map(row -> (row.bodyText == null ? "" : row.bodyText) + " " + (row.subject == null ? "" : row.subject))
-                .orElse(thread.subject));
+                .orElse((ours.bodyText == null ? "" : ours.bodyText) + " " + thread.subject));
         String name = thread.counterpartName == null || thread.counterpartName.equals(thread.counterpartEmail)
                 ? null : thread.counterpartName;
         String text = DemoContent.cannedAnswer(language, name);
@@ -85,7 +100,8 @@ public class DemoProvider implements MailProvider {
 
     @Override
     public byte[] attachment(InboxMailboxEntity mailbox, String messageRemoteId, InboxAttachmentEntity attachment) {
-        return DemoFiles.bytesFor(attachment.fileName, attachment.mimeType);
+        byte[] sent = sentFiles.get(messageRemoteId + "/" + attachment.partId);
+        return sent != null ? sent : DemoFiles.bytesFor(attachment.fileName, attachment.mimeType);
     }
 
     @Override
@@ -102,7 +118,9 @@ public class DemoProvider implements MailProvider {
         List<RemoteMail.Part> parts = new ArrayList<>();
         int index = 1;
         for (RemoteMail.File file : mail.files()) {
-            parts.add(new RemoteMail.Part("demo-" + index++, file.fileName(), file.mimeType(), file.bytes().length, null, false));
+            String partId = "demo-" + index++;
+            parts.add(new RemoteMail.Part(partId, file.fileName(), file.mimeType(), file.bytes().length, null, false));
+            sentFiles.put(messageId + "/" + partId, file.bytes());
         }
         String snippet = mail.text() == null ? "" : mail.text().strip().lines().findFirst().orElse("");
         RemoteMail.Message message = new RemoteMail.Message(messageId, List.of("SENT"), MailHtml.escape(snippet),

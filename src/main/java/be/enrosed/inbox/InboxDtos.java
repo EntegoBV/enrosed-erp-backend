@@ -21,9 +21,11 @@ public final class InboxDtos {
 
     public record Attachment(long id, String fileName, String mimeType, long sizeBytes, boolean inline) {}
 
+    /** erpDocumentId/erpDocumentNumber: the sales document the ERP sent with this mail (MailboxRoute), else null. */
     public record Message(long id, String direction, Address from, List<Address> to, List<Address> cc, Instant sentAt,
                           String snippet, boolean unread, String bodyHtml, String bodyText, String quotedText,
-                          boolean hasQuote, boolean bodyReady, List<Attachment> attachments, String sentBy) {}
+                          boolean hasQuote, boolean bodyReady, List<Attachment> attachments, String sentBy,
+                          Long erpDocumentId, String erpDocumentNumber) {}
 
     /** ThreadRow's fields plus the conversation itself (a record cannot extend another). */
     public record ThreadDetail(long id, long mailboxId, String mailbox, String subject, String snippet,
@@ -63,9 +65,10 @@ public final class InboxDtos {
     public record Summary(long open, long waiting, long openMine, long waitingMine, long mailboxes, long needsReconnect,
                           boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff) {}
 
+    /** erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute). */
     public record Mailbox(long id, String email, String displayName, String provider, String status, String statusDetail,
                           String owner, String ownerName, String visibility, boolean mine, Instant lastSyncAt,
-                          boolean backfillDone, long threadCount, String signature) {}
+                          boolean backfillDone, long threadCount, String signature, boolean erpSender) {}
 
     public record Mailboxes(boolean googleConfigured, String redirectUri, boolean demoAvailable, List<Mailbox> items) {}
 

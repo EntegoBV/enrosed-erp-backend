@@ -4447,6 +4447,25 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   token includes `max(quote_event.id)` and `max(contact_inquiry.id)`. Gaps found on the way (not changed): ERP mail
   has no Reply-To and no stored Message-ID or body (`SmtpQuoteMailer`), a mailed invoice and one marked sent by hand
   leave the same history, and website requests make a new customer per request (no e-mail match).
+- **Round 4 (same day): the ERP's customer mail through the chosen mailbox.** Emre: "Ja, uitwerken op test" to sending
+  ERP mail through the connected Gmail so answers land in the same conversation. Port `shared/mail/MailboxRoute`
+  (implemented by `inbox/InboxErpRoute` → `InboxService.sendForErp`). `SmtpQuoteMailer` offers it every customer
+  document mail first — `sendCustomerQuote` (awaitAnswer → WAITING), `sendInvoice` (invoice, credit note, advance,
+  settlement), `sendCancellation`, the two website order mails (before their test-mode refusal) — with the same
+  To/Cc, office Bcc (`copyFor`), subject, HTML and PDF; never the login invitation (one-time link) nor the internal
+  copies. False (nothing chosen; chosen mailbox not CONNECTED; mailer mock and not the example mailbox) → the old
+  route as before. Tried and failed → `BusinessRuleException` in the ERP's words (the document stays unsent, nothing
+  goes twice; "mogelijk toch vertrokken" on a timeout). The provider call runs with the ERP's transaction suspended;
+  storing (`afterSend`, party = the document's customer, MANUAL link, `sent_by` = the ERP user or null for the system,
+  `inbox_message.erp_document_id`) never fails the ERP. A later mail of the same document continues its conversation
+  when the subject is the same (thread id, In-Reply-To, References). Choice: `inbox_mailbox.erp_sender` (one at a
+  time, partial unique index), set by the owner through `PATCH /mailboxes/{id} {erpSender}`, only on a TEAM and
+  CONNECTED mailbox; making it private turns it off. `RemoteMail.Outgoing.bcc` + `MimeComposer` Bcc. Messages carry
+  `erpDocumentId/erpDocumentNumber`; `InboxMoments` leaves out the SENT moment of a document whose mail is in the
+  conversation. The example mailbox keeps sent files in memory (50) so its conversations hand out the real PDF until
+  a restart, and answers an ERP-started conversation in the language of our own mail. Migration lines appended to
+  `docs/migrations/2026-12-07/inbox-postgresql.sql`. Production is unchanged until someone connects a real mailbox
+  there and switches it on; then the ERP's mail leaves from that address via Gmail instead of `SMTP_FROM` via Brevo.
 - **Checked** (2026-12-07, packaged jar, prod profile, local PostgreSQL 17 copy of test, `DB_SCHEMA_STRATEGY=validate`;
   the migration ran twice): demo mailbox, summary, lists with every filter, search incl. party name, keyset paging,
   three threads, attachment download headers, read/star/state/follow-up/assign, link with remember=ADDRESS and unlink,

@@ -30,6 +30,8 @@ public final class MimeComposer {
             message.setFrom(new InternetAddress(mail.fromEmail(), mail.fromName(), "UTF-8"));
             message.setRecipients(Message.RecipientType.TO, addresses(mail.to()));
             if (!mail.cc().isEmpty()) message.setRecipients(Message.RecipientType.CC, addresses(mail.cc()));
+            /* Gmail sends to the Bcc header's addresses and leaves it out of what the others receive. */
+            if (!mail.bcc().isEmpty()) message.setRecipients(Message.RecipientType.BCC, addresses(mail.bcc()));
             message.setSubject(oneLine(mail.subject()), "UTF-8");
             message.setSentDate(new Date());
             if (mail.inReplyTo() != null && !mail.inReplyTo().isBlank()) {

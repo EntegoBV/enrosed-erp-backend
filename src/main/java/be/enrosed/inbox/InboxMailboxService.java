@@ -77,7 +77,7 @@ public class InboxMailboxService {
     private Mailbox dto(InboxMailboxEntity box, String me, long threadCount) {
         return new Mailbox(box.id, box.email, box.displayName, box.provider, box.status, box.statusDetail,
                 box.ownerUsername, names.displayNameFor(box.ownerUsername), box.visibility, box.ownerUsername.equals(me),
-                box.lastSyncAt, box.backfillDone, threadCount, box.signatureText);
+                box.lastSyncAt, box.backfillDone, threadCount, box.signatureText, box.erpSender);
     }
 
     private Mailbox dto(long id, String me) {
@@ -210,6 +210,27 @@ public class InboxMailboxService {
                 throw new BadRequestException("Onbekende zichtbaarheid.");
             }
             mailbox.visibility = visibility;
+            /* A private mailbox does not carry the company's customer mail. */
+            if (InboxMailboxEntity.OWNER.equals(visibility)) mailbox.erpSender = false;
+        }
+        if (change.has("erpSender")) {
+            boolean on = change.get("erpSender").asBoolean(false);
+            if (on) {
+                if (!InboxMailboxEntity.TEAM.equals(mailbox.visibility)) {
+                    throw new BusinessRuleException("Alleen een mailbox die iedereen ziet kan offertes en facturen versturen.");
+                }
+                if (!InboxMailboxEntity.CONNECTED.equals(mailbox.status)) {
+                    throw new BusinessRuleException("Koppel de mailbox eerst opnieuw.");
+                }
+                /* One mailbox at a time: the choice moves here. */
+                InboxMailboxEntity.update("erpSender = false where erpSender = true and id <> ?1", mailbox.id);
+                InboxMailboxEntity.flush();
+            }
+            mailbox.erpSender = on;
+            if (activity != null && activity.isResolvable()) {
+                activity.get().record(ActivityLogService.ACTION_UPDATED, ENTITY, String.valueOf(mailbox.id), "Mailbox " + mailbox.id,
+                        on ? "Verstuurt voortaan de klantmail van het ERP" : "Verstuurt de klantmail van het ERP niet meer");
+            }
         }
         if (change.has("signature")) {
             String signature = change.get("signature").isNull() ? null : change.get("signature").asText().replace("\r\n", "\n").strip();

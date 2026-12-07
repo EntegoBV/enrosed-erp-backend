@@ -40,5 +40,7 @@ public class InboxMessageEntity extends PanacheEntityBase {
     @Column(name = "has_quote", nullable = false) public boolean hasQuote;
     @Column(name = "body_fetched_at") public Instant bodyFetchedAt;
     @Column(name = "sent_by", length = 100) public String sentBy;
+    /** The sales document this mail carried when the ERP sent it through the chosen mailbox (MailboxRoute). */
+    @Column(name = "erp_document_id") public Long erpDocumentId;
     @Column(name = "created_at", nullable = false) public Instant createdAt;
 }

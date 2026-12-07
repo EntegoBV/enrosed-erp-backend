@@ -31,10 +31,24 @@ public final class RemoteMail {
     /** The address and the thread a send produced. */
     public record Sent(Thread thread, String messageRemoteId) {}
 
-    /** A mail to send, provider-neutral. The Gmail provider turns it into MIME; the example mailbox stores it. */
-    public record Outgoing(String fromName, String fromEmail, List<Address> to, List<Address> cc, String subject,
-                           String text, String html, List<File> files, String inReplyTo, String references,
-                           String threadRemoteId) {}
+    /**
+     * A mail to send, provider-neutral. The Gmail provider turns it into MIME; the example mailbox stores it. bcc: the
+     * office copy of an ERP customer mail (MailboxRoute); empty for mail written in the mail app.
+     */
+    public record Outgoing(String fromName, String fromEmail, List<Address> to, List<Address> cc, List<Address> bcc,
+                           String subject, String text, String html, List<File> files, String inReplyTo,
+                           String references, String threadRemoteId) {
+        public Outgoing {
+            bcc = bcc == null ? List.of() : List.copyOf(bcc);
+        }
+
+        /** Mail written in the mail app: no blind copy. */
+        public Outgoing(String fromName, String fromEmail, List<Address> to, List<Address> cc, String subject,
+                        String text, String html, List<File> files, String inReplyTo, String references,
+                        String threadRemoteId) {
+            this(fromName, fromEmail, to, cc, List.of(), subject, text, html, files, inReplyTo, references, threadRemoteId);
+        }
+    }
 
     public record Address(String name, String email) {}
 

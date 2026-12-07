@@ -130,4 +130,11 @@ create table if not exists inbox_contact (
 -- Added in the same round (2026-12-07) after a first local run: the mailbox a remembered link was made in.
 alter table inbox_contact add column if not exists source_mailbox_id bigint;
 
+-- Added the same day (round 4): the one mailbox the ERP's customer mail leaves through (Mailboxen › Offertes en
+-- facturen), and the sales document an ERP mail in a conversation belongs to.
+alter table inbox_mailbox add column if not exists erp_sender boolean not null default false;
+create unique index if not exists ux_inbox_mailbox_erp_sender on inbox_mailbox (erp_sender) where erp_sender;
+alter table inbox_message add column if not exists erp_document_id bigint;
+create index if not exists idx_inbox_message_erp_document on inbox_message (erp_document_id) where erp_document_id is not null;
+
 commit;
