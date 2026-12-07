@@ -350,13 +350,15 @@ public class InboxService {
                         attachment.fileName, attachment.mimeType, attachment.sizeBytes, attachment.inlinePart));
             }
         }
+        Map<Long, String> documentNumbers = documentNumbers(rows);
         List<Message> messages = new ArrayList<>();
         for (InboxMessageEntity row : rows) {
             messages.add(new Message(row.id, row.direction, new Address(row.fromName, row.fromEmail),
                     addresses(MailAddresses.fromJson(json, row.toJson)), addresses(MailAddresses.fromJson(json, row.ccJson)),
                     row.sentAt, row.snippet, row.unread, row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote,
                     row.bodyFetchedAt != null, files.getOrDefault(row.id, List.of()),
-                    row.sentBy == null ? null : names.displayNameFor(row.sentBy)));
+                    row.sentBy == null ? null : names.displayNameFor(row.sentBy), row.erpDocumentId,
+                    row.erpDocumentId == null ? null : documentNumbers.get(row.erpDocumentId)));
         }
         ThreadStore.Own own = store.own();
         List<Address> participants = addresses(store.participantsOf(rows, own));
@@ -403,6 +405,20 @@ public class InboxService {
 
     private static List<Address> addresses(List<RemoteMail.Address> list) {
         return list.stream().map(address -> new Address(address.name(), address.email())).toList();
+    }
+
+    /** The numbers of the sales documents the ERP sent with these mails (a deleted document has none). */
+    @SuppressWarnings("unchecked")
+    private Map<Long, String> documentNumbers(List<InboxMessageEntity> rows) {
+        List<Long> ids = rows.stream().map(row -> row.erpDocumentId).filter(java.util.Objects::nonNull).distinct().toList();
+        Map<Long, String> numbers = new HashMap<>();
+        if (ids.isEmpty()) return numbers;
+        for (Object[] row : (List<Object[]>) em.createNativeQuery(
+                "select id, number from sales_order where id in (:ids) and deleted_at is null")
+                .setParameter("ids", ids).getResultList()) {
+            numbers.put(((Number) row[0]).longValue(), (String) row[1]);
+        }
+        return numbers;
     }
 
     /* ---------------------------------------------------- flags and state */
@@ -664,6 +680,156 @@ public class InboxService {
                 afterSend(mailbox, sent, null, InboxThreadEntity.WAITING, null, linked, me,
                         subject.isEmpty() ? ThreadStore.NO_SUBJECT : subject)));
         return QuarkusTransaction.requiringNew().call(() -> buildDetail(threadId, me));
+    }
+
+    /* ---------------------------------------------- the ERP's customer mail */
+
+    /**
+     * An ERP customer mail (a quote, an invoice, a cancellation, a website order mail; MailboxRoute) sent through the
+     * mailbox chosen for it and kept as a conversation with the document's customer, so the customer's answer lands in
+     * it. False when no mailbox is chosen, or it cannot take the mail now (not connected; test mode and not the example
+     * mailbox): the ERP then sends it the way it always did. A send that was tried and failed throws, in the ERP's
+     * words: the document is then not marked as sent, and nothing is sent twice. Once the mail left, keeping it never
+     * fails the ERP: the next sync brings it.
+     */
+    public boolean sendForErp(be.enrosed.shared.mail.MailboxRoute.Outgoing erp, boolean testMode) {
+        if (erp == null) return false;
+        String subject = erp.subject() == null || erp.subject().isBlank() ? ThreadStore.NO_SUBJECT
+                : erp.subject().replaceAll("[\\r\\n]+", " ").strip();
+        /* The conversation an earlier mail of the same document started, continued when the subject is the same. */
+        record Earlier(long threadId, String threadRemoteId, String inReplyTo, String references) {}
+        record Chosen(InboxMailboxEntity mailbox, Long documentId, Long customerId, Earlier earlier) {}
+        Chosen chosen = QuarkusTransaction.requiringNew().call(() -> {
+            InboxMailboxEntity mailbox = InboxMailboxEntity.find("erpSender = true").firstResult();
+            if (mailbox == null) return null;
+            Long documentId = erp.documentId();
+            Long customerId = erp.customerId();
+            if (documentId == null) {
+                /* A website order mail knows only its number (and the document is stored by then). */
+                Object[] document = documentByNumber(erp.documentNumber());
+                if (document != null) {
+                    documentId = ((Number) document[0]).longValue();
+                    if (document[1] != null) customerId = ((Number) document[1]).longValue();
+                }
+            }
+            Earlier earlier = null;
+            if (documentId != null) {
+                InboxMessageEntity before = InboxMessageEntity.<InboxMessageEntity>find(
+                        "mailboxId = ?1 and erpDocumentId = ?2 order by sentAt desc, id desc", mailbox.id, documentId).firstResult();
+                InboxThreadEntity thread = before == null ? null : InboxThreadEntity.findById(before.threadId);
+                if (thread != null && ThreadStore.replySubject(thread.subject).equalsIgnoreCase(ThreadStore.replySubject(subject))) {
+                    InboxMessageEntity newest = InboxMessageEntity.<InboxMessageEntity>find(
+                            "threadId = ?1 order by sentAt desc, id desc", thread.id).firstResult();
+                    String references = newest == null ? null
+                            : (nullToEmpty(newest.referencesHeader) + " " + nullToEmpty(newest.rfcMessageId)).strip();
+                    earlier = new Earlier(thread.id, thread.remoteId, newest == null ? null : newest.rfcMessageId,
+                            references == null || references.isBlank() ? null : references);
+                }
+            }
+            return new Chosen(mailbox, documentId, customerId, earlier);
+        });
+        if (chosen == null) return false;
+        InboxMailboxEntity mailbox = chosen.mailbox();
+        if (!InboxMailboxEntity.CONNECTED.equals(mailbox.status)) {
+            LOG.warnf("Inbox: klantmail voor %s niet via mailbox %d (niet gekoppeld); het ERP verstuurt ze zelf",
+                    erp.documentNumber(), mailbox.id);
+            return false;
+        }
+        if (testMode && !mailbox.isDemo()) {
+            LOG.warnf("Inbox: testmodus - klantmail voor %s niet via mailbox %d; hier neemt alleen de voorbeeldmailbox ze",
+                    erp.documentNumber(), mailbox.id);
+            return false;
+        }
+        List<RemoteMail.Address> to = erpAddresses(erp.to(), Set.of());
+        if (to.isEmpty()) return false;
+        Set<String> taken = new HashSet<>();
+        to.forEach(address -> taken.add(address.email()));
+        List<RemoteMail.Address> cc = erpAddresses(erp.cc(), taken);
+        cc.forEach(address -> taken.add(address.email()));
+        List<RemoteMail.Address> bcc = erpAddresses(erp.bcc(), taken);
+        List<RemoteMail.File> files = erp.attachments() == null ? List.of() : erp.attachments().stream()
+                .map(file -> new RemoteMail.File(file.fileName(), file.contentType(), file.content())).toList();
+        String fromName = mailbox.displayName != null && !mailbox.displayName.isBlank() ? mailbox.displayName.strip() : "Enrosed";
+        String html = erp.html() == null ? "" : erp.html();
+        Earlier earlier = chosen.earlier();
+        RemoteMail.Outgoing mail = new RemoteMail.Outgoing(fromName, mailbox.email, to, cc, bcc, subject,
+                MailHtml.plainTextOf(html), html, files, earlier == null ? null : earlier.inReplyTo(),
+                earlier == null ? null : earlier.references(), earlier == null ? null : earlier.threadRemoteId());
+        RemoteMail.Sent sent;
+        try {
+            /* No database transaction of the ERP stays open while Google answers. */
+            sent = QuarkusTransaction.suspendingExisting().call(() -> providers.of(mailbox).send(mailbox, mail));
+        } catch (GmailException failure) {
+            providers.failed(mailbox.id, failure);
+            if (failure.maybeDelivered()) {
+                throw new BusinessRuleException("De mail via " + mailbox.email + " is mogelijk toch vertrokken. Kijk in Mail bij "
+                        + "deze klant voor je opnieuw verstuurt; het document is niet als verzonden gemarkeerd.");
+            }
+            if (failure.needsReconnect()) {
+                throw new BusinessRuleException("De koppeling van " + mailbox.email + " met Google is verlopen; de mail is niet "
+                        + "vertrokken. Koppel de mailbox opnieuw in Mail › Mailboxen, of zet daar het versturen van offertes en "
+                        + "facturen uit.");
+            }
+            throw new BusinessRuleException("Versturen via " + mailbox.email + " is mislukt; de mail is niet vertrokken. "
+                    + "Probeer het zo opnieuw.");
+        }
+        String me = erpActor();
+        try {
+            InboxDirectory.Party party = null;
+            if (chosen.customerId() != null) {
+                party = directory.party(InboxDirectory.CUSTOMER, chosen.customerId());
+                if (party == null) {
+                    directory.invalidate();
+                    party = directory.party(InboxDirectory.CUSTOMER, chosen.customerId());
+                }
+            }
+            InboxDirectory.Party customer = party;
+            Long knownThread = earlier == null ? null : earlier.threadId();
+            retryOnUniqueViolation(() -> afterSend(mailbox, sent, knownThread,
+                    erp.awaitAnswer() ? InboxThreadEntity.WAITING : InboxThreadEntity.DONE, null, customer, me, subject));
+            if (chosen.documentId() != null) {
+                QuarkusTransaction.requiringNew().run(() -> InboxMessageEntity.update(
+                        "erpDocumentId = ?1 where mailboxId = ?2 and remoteId = ?3", chosen.documentId(), mailbox.id,
+                        sent.messageRemoteId()));
+            }
+        } catch (RuntimeException storeFailed) {
+            LOG.warnf("Inbox: klantmail voor %s vertrok via mailbox %d maar staat nog niet in de mail-app (%s)",
+                    erp.documentNumber(), mailbox.id, storeFailed.getClass().getSimpleName());
+        }
+        return true;
+    }
+
+    /** The document's id and customer by its number, or null. */
+    @SuppressWarnings("unchecked")
+    private Object[] documentByNumber(String number) {
+        if (number == null || number.isBlank()) return null;
+        List<Object[]> rows = em.createNativeQuery(
+                "select id, customerid from sales_order where number = :number and deleted_at is null")
+                .setParameter("number", number.strip()).setMaxResults(1).getResultList();
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /** The addresses in an ERP address field ("a@x.be; b@y.nl"), valid ones only, none of those already taken. */
+    private static List<RemoteMail.Address> erpAddresses(String field, Set<String> taken) {
+        List<RemoteMail.Address> result = new ArrayList<>();
+        if (field == null || field.isBlank()) return result;
+        Set<String> seen = new HashSet<>(taken);
+        for (String piece : field.split("[;,\\s]+")) {
+            String email = MailAddresses.validRecipient(piece);
+            if (email != null && seen.add(email)) result.add(new RemoteMail.Address(null, email));
+        }
+        return result;
+    }
+
+    /** Who sent it from the ERP; null for the system (a website order mail sent after the customer ordered). */
+    private String erpActor() {
+        try {
+            ActorRef current = actor.current();
+            if (current == null || current.username() == null || ActorRef.SYSTEM.username().equals(current.username())) return null;
+            return current.username();
+        } catch (RuntimeException outsideARequest) {
+            return null;
+        }
     }
 
     /** Sending is refused in Dutch (409) when the mailbox is unknown, not visible or not connected. */

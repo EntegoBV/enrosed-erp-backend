@@ -128,6 +128,10 @@ public class InboxMoments {
                 }
             }
             List<Moment> ordered = new ArrayList<>(found.values());
+            /* A document the ERP sent through this mailbox stands here as the mail itself: no card beside it. */
+            Set<Long> mailed = new java.util.HashSet<>();
+            for (InboxMessageEntity mail : mails) if (mail.erpDocumentId != null) mailed.add(mail.erpDocumentId);
+            ordered.removeIf(moment -> "SENT".equals(moment.kind()) && moment.documentId() != null && mailed.contains(moment.documentId()));
             ordered.sort(Comparator.comparing(Moment::at).thenComparing(Moment::key));
             if (ordered.size() > THREAD_LIMIT) ordered = new ArrayList<>(ordered.subList(ordered.size() - THREAD_LIMIT, ordered.size()));
             return priced(ordered);

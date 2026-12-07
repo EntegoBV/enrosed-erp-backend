@@ -98,6 +98,13 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     @jakarta.inject.Inject
     jakarta.enterprise.inject.Instance<be.enrosed.sales.application.WebOrderRecipients> webOrderRecipients;
 
+    /**
+     * The mailbox chosen in the mail app for the ERP's customer mail (MailboxRoute); optional so direct construction in
+     * tests keeps working and a backend without the inbox sends as before.
+     */
+    @jakarta.inject.Inject
+    jakarta.enterprise.inject.Instance<be.enrosed.shared.mail.MailboxRoute> mailboxRoute;
+
     @ConfigProperty(name = "enrosed.mail.internal-recipient", defaultValue = "verkoop@enrosed.be")
     String internalRecipient;
 
@@ -169,7 +176,26 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .render();
 
         String subject = text.get(order.isCreditNote() ? "mailSubjectCreditNote" : invoiceSubjectKey(order)).formatted(order.number());
+        if (throughMailbox(customer.email(), null, subject, body, document, order, customer, order.number(), false)) return;
         deliver(customer, subject, body, document, order.number());
+    }
+
+    /**
+     * Offers a customer mail to the mailbox chosen in the mail app first (MailboxRoute): true when it left that way,
+     * with the same addresses, office copy, subject, body and file the routes below would use. order and customer may
+     * be null (a website order mail knows only its number).
+     */
+    private boolean throughMailbox(String to, String cc, String subject, String body, QuoteDocumentRenderer.Document document,
+                                   SalesOrder order, Customer customer, String number, boolean awaitAnswer) {
+        if (mailboxRoute == null || !mailboxRoute.isResolvable()) return false;
+        List<be.enrosed.shared.mail.MailboxRoute.Attachment> files = document == null ? List.of()
+                : List.of(new be.enrosed.shared.mail.MailboxRoute.Attachment(document.filename(), document.content(),
+                        document.contentType()));
+        Long customerId = order != null && order.customerId() != null ? order.customerId() : customer == null ? null : customer.id();
+        boolean sent = mailboxRoute.get().send(new be.enrosed.shared.mail.MailboxRoute.Outgoing(to, cc, copyFor(to),
+                subject, body, files, order == null ? null : order.id(), customerId, number, awaitAnswer), mock);
+        if (sent) LOG.infof("Klantmail voor %s via de gekozen mailbox van de mail-app verstuurd", number);
+        return sent;
     }
 
     /** An advance invoice or slotfactuur of a regular quote says so in the subject. */
@@ -270,6 +296,9 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 : notice.deliveryTermsAdded()
                 ? text.get("mailSubjectTermsAdded") : text.get("mailSubject"))
                 .formatted(order.number());
+
+        /* A quote waits for the customer's answer: its conversation in the mail app stands on Wacht. */
+        if (throughMailbox(addressee.to(), addressee.cc(), subject, body, document, order, customer, order.number(), true)) return;
 
         if (mock) {
             mailer.send(customerMail(addressee.to(), addressee.cc(), subject, body)
@@ -454,6 +483,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .data("portalUrl", webOrder || portalUrl == null || portalUrl.isBlank() ? null : portalUrl)
                 .data("t", text)
                 .render();
+        if (throughMailbox(addressee.to(), addressee.cc(), subject, body, null, order, customer, order.number(), false)) return;
         deliverWithoutAttachment(addressee.to(), addressee.cc(), subject, body, order.number());
     }
 
@@ -490,12 +520,15 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
      * mailer refuses, so staff see on the order that nothing reached the customer.
      */
     private void sendOrderMail(CustomerOrderMailer.OrderMail mail, boolean received) {
+        String subject = DocumentText.of(mail.language())
+                .get(received ? "mailOrderReceivedSubject" : "mailOrderProcessingSubject").formatted(mail.number());
+        String html = orderMailHtml(mail, received);
+        /* Before the test-mode refusal: in test mode only the example mailbox takes it, and that never sends out. */
+        if (throughMailbox(mail.to(), null, subject, html, null, null, null, mail.number(), false)) return;
         if (mock && io.quarkus.runtime.LaunchMode.current() == io.quarkus.runtime.LaunchMode.NORMAL) {
             throw new BusinessRuleException("De mailer staat in testmodus; de e-mail aan de klant is niet verstuurd");
         }
-        String subject = DocumentText.of(mail.language())
-                .get(received ? "mailOrderReceivedSubject" : "mailOrderProcessingSubject").formatted(mail.number());
-        deliverWithoutAttachment(mail.to(), null, subject, orderMailHtml(mail, received), mail.number());
+        deliverWithoutAttachment(mail.to(), null, subject, html, mail.number());
     }
 
     /** Received: what was ordered, where it goes and that it can still be changed. In processing: what happens next. */

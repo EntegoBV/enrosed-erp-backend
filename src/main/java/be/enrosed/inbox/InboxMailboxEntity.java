@@ -28,6 +28,8 @@ public class InboxMailboxEntity extends PanacheEntityBase {
     /** JSON array of the mailbox's own send-as addresses, lower case. */
     @Column(name = "aliases", columnDefinition = "text") public String aliases;
     @Column(name = "signature_text", columnDefinition = "text") public String signatureText;
+    /** The one mailbox the ERP's customer mail leaves through (MailboxRoute); a team mailbox, chosen by its owner. */
+    @Column(name = "erp_sender", nullable = false) public boolean erpSender;
     @Column(name = "history_id", length = 40) public String historyId;
     @Column(name = "backfill_page_token", length = 400) public String backfillPageToken;
     @Column(name = "backfill_done", nullable = false) public boolean backfillDone;
