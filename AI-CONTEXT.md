@@ -4335,7 +4335,9 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   Deleting a mailbox deletes attachments, messages, threads, mailbox in code, in that order (`InboxMailboxService.deleteRows`).
 - **Endpoints** (`InboxResource`, `InboxMailboxResource`: `@RolesAllowed(admin)`; lists `Cache-Control: no-store`):
   `GET summary` (counts over visible mailboxes, kind CONVERSATION; "mine" = assignee me, or unassigned in a mailbox I
-  connected; `changeToken` = hash of thread count + max updated_at + mailbox ids/updated_at + today), `GET threads`
+  connected; `changeToken` = hash of thread count + max thread updated_at + per mailbox what a screen shows of it (status,
+  visibility, backfill done, address/name/signature/last error) + today; never the mailbox's updated_at, which
+  every sync round moves), `GET threads`
   (state/owner/filter/partyType+partyId/mailboxId/q, keyset paging on last_message_at desc, id desc with an opaque
   base64url cursor, limit 40, max 100; q also matches party names found in the directory first), `GET threads/{id}`
   (loads missing bodies from the provider first, answers with `bodyReady=false` when that fails), `POST

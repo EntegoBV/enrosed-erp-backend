@@ -115,7 +115,10 @@ public class InboxService {
         Object[] threads = (Object[]) em.createQuery(
                         "select count(t), max(t.updatedAt) from InboxThreadEntity t where t.mailboxId in :ids")
                 .setParameter("ids", ids).getSingleResult();
-        String boxesPart = boxes.stream().map(box -> box.id + ":" + box.updatedAt).collect(Collectors.joining(","));
+        /* What the screens show of a mailbox, not its updatedAt: every sync round moves that one, and the open mail
+           app would read its lists again after each round in which nothing happened. */
+        String boxesPart = boxes.stream().map(box -> box.id + ":" + box.status + ":" + box.visibility + ":" + box.backfillDone + ":"
+                + java.util.Objects.hash(box.email, box.displayName, box.signatureText, box.lastSyncError)).collect(Collectors.joining(","));
         String changeToken = token(threads[0] + "|" + threads[1] + "|" + boxesPart + "|" + today);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
                 staff);
