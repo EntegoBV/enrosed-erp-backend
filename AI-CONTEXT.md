@@ -4418,19 +4418,22 @@ backend's part is one route.
 - **Ceiling** (`LOAD_MAX_CARTONS` = 2,500, as many omdozen as the full plan can draw): a basket of more omdozen,
   counted as the pricing counts a line (`Carton.cartonsFor` of the line's quantity), answers 422 `items:
   TOO_MANY_CARTONS` before anything is counted: the estimate's own code and body, which the website reads as "no load
-  plan for this basket". The estimate of the same basket still answers; under the ceiling nothing changes. WHY: the
+  plan for this basket". The estimate of the same basket still answers (its caps are untouched), and at or under the
+  ceiling no answer changed. An invalid basket keeps its own codes: the ceiling is asked of a valid one only. WHY: the
   cost follows the CARRIERS, and time and memory grow with their SQUARE. Nearly all of it is `pricing.price`, the
   frozen count (`mixedPallets` looks along every carrier for each layer, and the spill guard counts twice);
   `LoadPlacer.place` is at most 24 ms. Measured 2026-12-07 on this Mac WITHOUT the ceiling, at the estimate's caps:
   2 × 10,000 omdozen of 81 × 81 × 39 cm, which go two on a kar, count 10,000 karren and took 1.55 to 1.6 s for an
   answer of 1.02 MB; in memory, one omdoos size on karren, 1,250 karren 32 ms and 130 MB allocated, 2,500 karren
-  138 ms and 0.5 GB, 5,000 karren 478 ms and 1.95 GB, 10,000 karren 1.57 s and 7.7 GB, all short-lived. This route is
-  asked on basket changes with 300 calls a minute a client identity, where the estimates have 60 (0.8 to 0.9 s each
+  138 ms and 0.5 GB, 5,000 karren 478 ms and 1.95 GB, 10,000 karren 1.57 s and 7.7 GB, all short-lived. And this route
+  is asked on basket changes, with 300 calls a minute a client identity where the estimates have 60 (0.8 to 0.9 s each
   at their worst). WITH the ceiling the costliest call found is 2,500 omdozen of that size on karren (1,250 karren):
-  46 to 54 ms and 129 kB; the bound is 2,500 carriers (one omdoos a carrier, which no product does): 138 ms and
-  257 kB. The same count closes a hole of the estimate's cap for this route: a product sold per piece whose carton
-  content is 0 (the ERP refuses to save one) counts as ONE carton toward the estimate's 20,000 while the pricing
-  counts one a piece. The largest real order of the copy has 519 omdozen.
+  41 to 54 ms and 129 kB over HTTP, 130 MB allocated. The bound, as many carriers as omdozen (a hand-made omdoos that
+  goes one on a kar; no product does), is 67 ms, 257 MB allocated and 258 kB in memory. A refused call takes 10 to
+  14 ms, the read of the products. The same count closes a hole of the estimate's cap for this route: a product sold
+  per piece whose carton content is 0 (the ERP refuses to save one) counts as ONE carton toward the estimate's 20,000
+  while the pricing counts one a piece; the estimate itself keeps that old behaviour. The largest real order of the
+  copy has 519 omdozen.
 - **View only**: the Deense kar here is for looking. Website requests and orders stay EURO, their estimate, freight
   and stored documents do not change, and customers never choose a kar. The kar count is what a Deense kar DOCUMENT
   would count (the pricing path on the standard kar, guard and MIXED cap included), which can be lower than the ERP's
@@ -4439,26 +4442,27 @@ backend's part is one route.
 - Release order: backend first, website after. The website reads a 404 on the route as "this backend has no load
   plan" and shows nothing, so either order is safe. No entity, table, migration, property or Railway variable.
 - Checked 2026-12-07 by build and throwaway drivers outside the repository, GitHub main (9930ddd) and this round as
-  two jars on one private copy of the production data (65 website products, 21 omdoos sizes). Estimates unchanged:
-  3,400 random `/quotes/preview` requests (2,163 valid; 1,237 breaking a rule or the JSON, every item code among
-  them but `items[n].quantity: TOO_LARGE`, which was compared by hand) and the 3,500 estimates of the load run
-  answer the same status and bytes on both, as does `/quotes/configuration` in the nine languages. 3,500 random
-  baskets (1 to 12 products, up to 3,306 omdozen, up to 224 europallets or 487 karren): `load(PALLET).count` =
-  `shipping.pallets` and the carton rule in every one, also per product. Geometry of the 14,000 answers (both
-  carriers, with and without `full`; 1,717,400 boxes): every box in whole hundredths inside the load floor and the
-  height, none overlapping, none floating, the items the boxes, base + top = `heightCm` to the decimal; no fault.
-  Shares: europallet baskets all PACKED 3,488 of 3,500 (2,247 of the 2,250 with at most 6 pallets; of the 12 others 3
-  are drawn UNIT throughout, 9 have a pallet without a picture); kar baskets all PACKED 3,231 of 3,492 (2,009 of the
-  2,042 with at most 6 karren; above 6 karren 1,222 of 1,450, 103 UNIT throughout, 125 with a kar without a picture).
-  A count of ONE carrier that fell back never has a picture (its own run is the refused run). Time on this Mac,
-  median / p95 / max in ms: the estimate 15.9 / 25.7 / 107, a load at most 12.8 / 22.4 / 104 over both carriers,
-  with or without `full` (a second run, while other work kept the machine busy: 19.7 / 51 / 916 against 16.4 / 47 /
-  603; a load takes about 0.8 of an estimate in both, which is true of ordinary baskets like these random ones, not
-  at the input caps). Nearly all of a small call is the read of all products
-  (`websiteOrderableProducts`, a family lookup per product): a load of one product 11.0 ms, a refused one that only
-  read the products 10.9 ms, the rate bucket alone 0.7 ms. Bytes of a load: median 1.8 to 1.9 kB, p95 20 to 23 kB
-  (35 kB with `full`), max 61 kB (70 kB with `full`); baskets of at most 6 europallets median 1.3 kB, max 12 kB. In
-  memory, on hand-made products the copy does not have: NO_SIZE, NO_CONTENT, an omdoos of 800 kg and a size of
-  8712345678901 cm (NO_FIT, no overflow); and 4,500 baskets against a full Belgian delivery document on the same
-  carrier (country tariff, on a kar Vast bedrag, tiers, VAT, the document's stored height and spill): the same count,
-  carriers, items, heights and floor in all, on both carriers.
+  two jars on one private copy of the production data (65 website products, 21 omdoos sizes); the figures are those of
+  the run after the ceiling. Estimates unchanged: 3,400 random `/quotes/preview` requests (2,163 valid; 1,237 breaking
+  a rule or the JSON, every item code among them but `items[n].quantity: TOO_LARGE`, which was compared by hand) and
+  the 3,500 estimates of the load run answer the same status and bytes on both, as does `/quotes/configuration` in the
+  nine languages. 3,500 random baskets (1 to 12 products, up to 3,306 omdozen): the 55 above the ceiling (2,516
+  omdozen and more) are refused on all four load calls; in the other 3,445 (up to 2,500 omdozen, up to 202 europallets
+  or 483 karren) `load(PALLET).count` = `shipping.pallets` and the carton rule hold in every one, also per product,
+  and every row equals the run before the ceiling. Geometry of their 13,780 answers (both carriers, with and without
+  `full`; 1,603,577 boxes): every box in whole hundredths inside the load floor and the height, none overlapping, none
+  floating, the items the boxes, base + top = `heightCm` to the decimal; no fault. Shares: europallet baskets all
+  PACKED 3,433 of 3,445 (2,247 of the 2,250 with at most 6 pallets; of the 12 others 3 are drawn UNIT throughout, 9
+  have a pallet without a picture); kar baskets all PACKED 3,190 of 3,437 (2,009 of the 2,042 with at most 6 karren;
+  above 6 karren 1,181 of 1,395, 99 UNIT throughout, 115 with a kar without a picture). A count of ONE carrier that
+  fell back never has a picture (its own run is the refused run). Time on this Mac, median / p95 / max in ms: the
+  estimate 13.0 / 16.3 / 28, a load at most 10.5 / 14.7 / 42 over both carriers, with or without `full`: about 0.8 of
+  an estimate (an earlier run, before the ceiling: 15.9 / 25.7 / 107 against 12.8 / 22.4 / 104). Nearly all of a small
+  call is the read of all products (`websiteOrderableProducts`, a family lookup per product): a refused call that only
+  read them takes 10 ms, one the body filter stops under 1 ms. Bytes of a load: median 1.7 to 1.9 kB, p95 18 to 20 kB
+  (30 to 32 kB with `full`), max 59 kB (62 kB with `full`); baskets of at most 6 europallets median 1.3 kB, max 12 kB.
+  The ceiling by hand: 2,500 omdozen answer 200 and 2,501 answer 422 in 10 to 14 ms, on both carriers, as cartons, as
+  a quantity and over 25 lines. In memory, on hand-made products the copy does not have: NO_SIZE, NO_CONTENT, an
+  omdoos of 800 kg and a size of 8712345678901 cm (NO_FIT, no overflow); and 4,500 baskets against a full Belgian
+  delivery document on the same carrier (country tariff, on a kar Vast bedrag, tiers, VAT, the document's stored
+  height and spill): the same count, carriers, items, heights and floor in all, on both carriers.
