@@ -4314,3 +4314,125 @@ portrait in the family of the purchase order PDF v2 (`partner-pakbon.html`, `Cat
   confirmedNetEur) from `PartnerSalesStaffService.partnerSummary(customerId)`, the staff summary's open-part rule for
   one partner, over all his meldingen (the `reports` list holds only the 10 newest). The pakbon's m³, sizes and kg round
   half up (`DecimalFormat` defaults to half-even: 0,125 m³ printed 0,12 where the portal shows 0,13).
+
+## Inbox: Gmail in het ERP (2026-12-07)
+
+The company's Gmail mailboxes read inside the ERP: conversations grouped per customer, supplier or prospect, a work
+state of our own per conversation, replies and new mail sent from the ERP. Package `be.enrosed.inbox` (sub-packages
+`gmail`, `demo`); REST under `/api/inbox`; contract with the frontend in `src/app/core/api/inbox-api.ts` (field names
+binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are unrelated and untouched.
+
+- **Data model** (migration `docs/migrations/2026-12-07/inbox-postgresql.sql`, five new tables, no foreign keys, codes as
+  plain varchar without CHECK constraints): `inbox_mailbox` (provider GMAIL|DEMO, lower-case unique email, owner
+  username, visibility TEAM|OWNER, status CONNECTED|NEEDS_RECONNECT + Dutch `status_detail`, `refresh_token_enc`,
+  aliases JSON, plain-text signature, Gmail `history_id`, backfill page token/done/after, last sync and error);
+  `inbox_thread` (one conversation in one mailbox; aggregates recomputed from the messages on every store; ours:
+  `state` OPEN|WAITING|DONE, `follow_up_on`, `assignee`, `party_type`/`party_id`/`link_source` ADDRESS|DOMAIN|MANUAL,
+  `kind` CONVERSATION|NOTIFICATION|INTERNAL; `participants` = lower-case external addresses each wrapped in spaces for
+  LIKE); `inbox_message` (headers, direction IN|OUT, labels, `automated`, sanitised `body_html`, `body_text` without
+  the quote, `quoted_text`, `body_fetched_at`, `sent_by`); `inbox_attachment` (part id, name, type, size, content id,
+  inline; the bytes stay in the mailbox); `inbox_contact` (links staff asked to remember: an address or `@domain`).
+  Deleting a mailbox deletes attachments, messages, threads, mailbox in code, in that order (`InboxMailboxService.deleteRows`).
+- **Endpoints** (`InboxResource`, `InboxMailboxResource`: `@RolesAllowed(admin)`; lists `Cache-Control: no-store`):
+  `GET summary` (counts over visible mailboxes, kind CONVERSATION; "mine" = assignee me, or unassigned in a mailbox I
+  connected; `changeToken` = hash of thread count + max updated_at + mailbox ids/updated_at + today), `GET threads`
+  (state/owner/filter/partyType+partyId/mailboxId/q, keyset paging on last_message_at desc, id desc with an opaque
+  base64url cursor, limit 40, max 100; q also matches party names found in the directory first), `GET threads/{id}`
+  (loads missing bodies from the provider first, answers with `bodyReady=false` when that fails), `POST
+  threads/{id}/read|star|state|assignee|party`, `DELETE threads/{id}/party`, `POST threads/{id}/reply` and `POST
+  messages` (multipart: `payload` JSON + `files`), `GET attachments/{id}`, `GET parties?q=`, `GET mailboxes`, `POST
+  mailboxes/google/start`, `PATCH|DELETE mailboxes/{id}`, `POST mailboxes/{id}/sync`, `POST mailboxes/demo`, `POST
+  mailboxes/{id}/demo-mail`. `GET /api/inbox/oauth/google/callback` is the only public endpoint
+  (`InboxOAuthCallbackResource`, `@PermitAll`, always a 303 to `<portal>/mail/instellingen?koppeling=ok|geweigerd|fout`).
+- **Access**: every thread/message/attachment/mailbox read checks visibility (TEAM or owner = caller; otherwise 404).
+  Changing a mailbox and removing it: the owner only (409 otherwise); anyone may remove the DEMO mailbox.
+- **Providers**: `MailProvider` (sync tick, load thread with bodies, attachment bytes, send, labels, disconnect);
+  `GmailProvider` (REST over `GmailClient`, `java.net.http`, no redirects, never logs tokens/addresses/bodies/upstream
+  answers; failures are `GmailException` with a stable code and a Dutch sentence), `DemoProvider` (rows only, no
+  network call of any kind). `ThreadStore` is shared: filters SPAM/TRASH/DRAFT/CHAT, adds/updates messages, sanitises
+  bodies (`MailHtml`, jsoup allow-list; cid pictures become `data-inbox-cid`, quoted mail is wrapped in
+  `data-inbox-quote`, plain text split at the reply header), recomputes aggregates, looks up the party and moves the
+  state.
+- **Sync** (`InboxSyncJob`, job `inbox-sync` every `enrosed.inbox.sync.every`, only when Google is configured; job
+  `inbox-demo` every 10 s, only where the demo is available; one tick per mailbox at a time): first tick reads the
+  profile and stores `history_id` first, then the backfill runs one list page (50 threads, `after:` today minus
+  `backfill-days`, `-in:chats`) per tick with metadata only; incremental ticks read `history` pages and refresh every
+  changed thread (new threads at once with bodies), advancing `history_id` per finished page and starting no new page
+  after 300 threads; history 404 restarts the backfill from the profile's current id. `invalid_grant` or 403 without a
+  rate-limit reason makes the mailbox NEEDS_RECONNECT (sync skips it); 429/5xx/network keep `last_sync_error` and try
+  next tick. HTTP never runs inside a transaction; each thread is stored in its own short transaction.
+- **State rules**: a thread first seen in the backfill is OPEN only when it is a CONVERSATION whose newest message is
+  IN, unread, in INBOX and younger than 14 days, else DONE. Otherwise, per new message in time order: IN (not automated,
+  or the thread has a party) in a CONVERSATION makes it OPEN and clears the follow-up; OUT on an OPEN thread makes it
+  WAITING; a new thread starts from DONE (so OUT-only threads stay DONE; NOTIFICATION and INTERNAL are born DONE).
+  Staff changes stay until the next new IN message. Effective state: WAITING with `follow_up_on` <= today
+  (Europe/Brussels) reads and counts as OPEN.
+- **Direction, kind, party**: own addresses = every mailbox address + Gmail send-as aliases + `own-domains`. OUT = label
+  SENT or From is own. `automated` = bulk category label, List-Unsubscribe/List-Id, Precedence bulk/junk/list,
+  Auto-Submitted other than no, or a noreply-like local part. Kind INTERNAL without external participant,
+  NOTIFICATION without party when every IN is automated and nothing went out, else CONVERSATION. Party (not when
+  `link_source = MANUAL`): exact address over counterpart then participants (`ADDRESS`), else a company domain owned by
+  exactly one party (`DOMAIN`, public mail providers excluded). `InboxDirectory` reads customers, website logins
+  (`customer_account`), suppliers, prospects and `inbox_contact` by plain SQL, caches 60 s, priority inbox_contact >
+  customer > supplier > prospect; names are resolved when answering (a gone party answers `party: null`).
+- **Sending**: Angus Mail builds multipart/alternative (text + HTML) inside multipart/mixed with files (max 25 MB in
+  all, 409); From `"<mailbox display name or staff name>" <mailbox>`; reply subject `Re: ` unless a reply prefix is
+  there, In-Reply-To/References from the newest message, text quote `Op wo 11 nov 2026 om 16:41 schreef …:` with `> `
+  lines, HTML quote in `div.gmail_quote` + blockquote. Gmail: `messages/send` with raw under 4 MB, else the multipart
+  upload endpoint; then the thread is loaded and stored. Afterwards `sent_by`, state (requested or WAITING), follow-up,
+  assignee = sender when empty, read; Logboek `MAIL_SENT` on `INBOX_THREAD` ("Mail verstuurd", label = subject, no
+  addresses). The CUSTOMER `GEMAILD` contact moment is NOT ticked: `CustomerService` has no narrow method for it (its
+  `update` needs the whole customer, re-validates VAT and rewrites touchpoints from the display-named copy).
+- **Security**: refresh tokens only as `v1.` + base64url(iv | AES-256-GCM ciphertext+tag), key SHA-256(INBOX_TOKEN_KEY),
+  random 12-byte IV (`InboxCrypto`); access tokens only in memory until 60 s before expiry. OAuth state =
+  base64url(username|expiry|nonce).base64url(HMAC-SHA256) with key SHA-256("state:" + key), 10 minutes,
+  `MessageDigest.isEqual`. Authorisation URL: gmail.modify scope, offline access, prompt=consent,
+  include_granted_scopes; no refresh token in the answer = failed connection. Attachment downloads: stored type,
+  `attachment` disposition with a safe name, nosniff, no-store. Google endpoints must be https (or http to
+  localhost/127.0.0.1 for a stand-in).
+- **Config** (`enrosed.inbox.*`, see application.properties): `INBOX_GOOGLE_CLIENT_ID`, `INBOX_GOOGLE_CLIENT_SECRET`,
+  `INBOX_TOKEN_KEY` (>= 32 characters; added to `.railway/railway.ts` VARIABLES), optional `INBOX_GOOGLE_REDIRECT_URI`
+  (default `https://$RAILWAY_PUBLIC_DOMAIN/api/inbox/oauth/google/callback`, else localhost), `INBOX_OWN_DOMAINS`
+  (enrosed.com,enrosed.be), `INBOX_SYNC_ENABLED`, `INBOX_SYNC_EVERY` (60s), `INBOX_BACKFILL_DAYS` (180), `INBOX_DEMO`
+  (auto = dev profile or `RAILWAY_ENVIRONMENT_NAME=test`; never production otherwise). Setup for the owner:
+  `docs/operations/gmail-inbox.md`. Changing INBOX_TOKEN_KEY makes every stored token unreadable: each Gmail mailbox
+  then asks to be connected again.
+- **Example mailbox** (`demo`): `voorbeeld@enrosed.test`, 14 conversations over ten days written as real directory
+  customers (by language), a supplier, a prospect, two invented senders at `.example` domains and one notification;
+  three WAITING, a 4-message thread with a quoted HTML reply, an HTML mail, a PDF and a PNG (made on request by
+  `DemoFiles`, never stored). A reply from the ERP is answered once, 20 to 40 s later, in the thread's language (state
+  back to OPEN); `demo-mail` adds one new unread conversation. Removing it deletes its rows and the remembered links of
+  `.example` addresses.
+- **Round 2 (same day)**: the mail is an app of its own (`/mail`, `/mail/instellingen`); the callback redirects to
+  `<portal>/mail/instellingen?koppeling=…`. `GET threads?starred=true`. Validation a user can cause when sending is a
+  409 with a Dutch message (malformed requests stay 400). Quoted mail: empty nodes right before the quote wrapper and
+  trailing blank lines are trimmed. `InboxRematcher` (from the sync jobs, never a request): when the directory's
+  fingerprint (who exists, address/domain to party) changed, non-manual threads without a party or with a gone party
+  are matched again, newest first, at most 500 per pass. Robustness: one thread that fails is skipped (ids + class in
+  the log, `last_sync_error`), only mailbox-wide failures stop a tick; every stored string passes `ThreadStore.safe`
+  (no U+0000, no lone surrogates); plain text capped at 200,000 characters before any pattern, whitespace trimming is
+  a linear loop, reply-header patterns skip lines over 1,000 characters. Message-ID/References/In-Reply-To are stored
+  as received (never MIME-decoded, line breaks removed); only the subject is decoded up front, address names after
+  parsing. History 404 or a reconnect restarts the backfill, which now re-reads every listed thread (headers only).
+  Send failures: "mogelijk toch vertrokken" for timeouts/IO after sending/5xx, "niet vertrokken" otherwise; a store
+  race after a send is retried once in a new transaction. Downloads keep their type only for png/jpeg/gif/webp/pdf.
+  Refresh tokens are bound to the environment (cipher key SHA-256("token:" + RAILWAY_ENVIRONMENT_NAME|local + ":" +
+  key)); a token that does not decrypt makes the mailbox NEEDS_RECONNECT and nothing goes to Google. 403 only needs a
+  reconnect when it is about the grant. OAuth state is single use. `quarkus.http.limits.max-form-attribute-size=1M`
+  (the reply text travels as a form field). `inbox_contact.source_mailbox_id`: links made in the example mailbox go
+  with it. Google endpoint overrides: Google's hosts or localhost only outside the dev profile. `InboxThreadEntity`
+  is `@DynamicUpdate`; `store()` takes a shared lock on its mailbox row, a removal an exclusive one.
+- **Proved against a local stand-in for Google** (`work/mail-crm/harness/fake-google.mjs`, written from Google's
+  documented shapes; manual harness, not a test): connect/deny/replayed or tampered state, backfill counts (SPAM,
+  TRASH, DRAFT skipped, 200-day-old thread not read), ADDRESS and DOMAIN links, cid picture and PDF byte-identical,
+  labels, incremental new mail with body, Gmail-side reply to WAITING, delete, history 404 resync without duplicates
+  and with a gap reply, token expiry refresh, 429/500 recovery, invalid_grant and insufficientPermissions to
+  NEEDS_RECONNECT and back, JSON raw and multipart upload sends (threading, headers, structure, bytes), compose,
+  disconnect with revoke, and every review fix above.
+- **Checked** (2026-12-07, packaged jar, prod profile, local PostgreSQL 17 copy of test, `DB_SCHEMA_STRATEGY=validate`;
+  the migration ran twice): demo mailbox, summary, lists with every filter, search incl. party name, keyset paging,
+  three threads, attachment download headers, read/star/state/follow-up/assign, link with remember=ADDRESS and unlink,
+  reply with a file (quote, sent_by, WAITING) and the demo answer (OPEN after ~40 s), compose with party, 25 MB limit,
+  google/start without configuration (409), callback with a forged state (303 koppeling=fout), removal and re-creation.
+  Dev profile on H2: schema created by Hibernate, demo mailbox and lists work. Not run against Google: the Gmail client
+  is written to the documented API only.
