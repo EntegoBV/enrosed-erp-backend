@@ -1,0 +1,81 @@
+package be.enrosed.inbox;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+/** The shapes of /api/inbox; field names follow the frontend contract (core/api/inbox-api.ts) exactly. */
+public final class InboxDtos {
+    private InboxDtos() {}
+
+    public record Party(String type, long id, String name) {}
+
+    public record Address(String name, String email) {}
+
+    public record ThreadRow(long id, long mailboxId, String mailbox, String subject, String snippet, Instant lastMessageAt,
+                            String lastDirection, int messageCount, boolean unread, boolean starred, boolean hasAttachments,
+                            String state, LocalDate followUpOn, String assignee, String assigneeName, String kind,
+                            Party party, String counterpartName, String counterpartEmail) {}
+
+    public record ThreadPage(List<ThreadRow> items, String nextCursor) {}
+
+    public record Attachment(long id, String fileName, String mimeType, long sizeBytes, boolean inline) {}
+
+    public record Message(long id, String direction, Address from, List<Address> to, List<Address> cc, Instant sentAt,
+                          String snippet, boolean unread, String bodyHtml, String bodyText, String quotedText,
+                          boolean hasQuote, boolean bodyReady, List<Attachment> attachments, String sentBy) {}
+
+    /** ThreadRow's fields plus the conversation itself (a record cannot extend another). */
+    public record ThreadDetail(long id, long mailboxId, String mailbox, String subject, String snippet,
+                               Instant lastMessageAt, String lastDirection, int messageCount, boolean unread,
+                               boolean starred, boolean hasAttachments, String state, LocalDate followUpOn,
+                               String assignee, String assigneeName, String kind, Party party, String counterpartName,
+                               String counterpartEmail, List<Message> messages, List<Address> participants,
+                               List<Address> replyTo, List<Address> replyCc, boolean canSend, String linkSource) {
+        static ThreadDetail of(ThreadRow row, List<Message> messages, List<Address> participants, List<Address> replyTo,
+                               List<Address> replyCc, boolean canSend, String linkSource) {
+            return new ThreadDetail(row.id(), row.mailboxId(), row.mailbox(), row.subject(), row.snippet(),
+                    row.lastMessageAt(), row.lastDirection(), row.messageCount(), row.unread(), row.starred(),
+                    row.hasAttachments(), row.state(), row.followUpOn(), row.assignee(), row.assigneeName(), row.kind(),
+                    row.party(), row.counterpartName(), row.counterpartEmail(), messages, participants, replyTo, replyCc,
+                    canSend, linkSource);
+        }
+    }
+
+    public record Staff(String username, String displayName) {}
+
+    public record Summary(long open, long waiting, long openMine, long waitingMine, long mailboxes, long needsReconnect,
+                          boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff) {}
+
+    public record Mailbox(long id, String email, String displayName, String provider, String status, String statusDetail,
+                          String owner, String ownerName, String visibility, boolean mine, Instant lastSyncAt,
+                          boolean backfillDone, long threadCount, String signature) {}
+
+    public record Mailboxes(boolean googleConfigured, String redirectUri, boolean demoAvailable, List<Mailbox> items) {}
+
+    public record PartyMatch(String type, long id, String name, String email, String meta) {}
+
+    public record StartAnswer(String url) {}
+
+    /* ---- inputs ---- */
+
+    public record ReadInput(Boolean read) {}
+
+    public record StarInput(Boolean starred) {}
+
+    public record StateInput(String state, LocalDate followUpOn) {}
+
+    public record AssigneeInput(String username) {}
+
+    public record PartyInput(String type, Long id, String remember) {}
+
+    public record PartyRef(String type, Long id) {}
+
+    public record ReplyInput(List<String> to, List<String> cc, String body, String state, LocalDate followUpOn) {}
+
+    public record ComposeInput(Long mailboxId, List<String> to, List<String> cc, String subject, String body,
+                               PartyRef party) {}
+
+    /** One uploaded file of a reply or a new mail. */
+    public record Upload(String fileName, String mimeType, byte[] bytes) {}
+}
