@@ -4432,8 +4432,12 @@ backend's part is one route.
   goes one on a kar; no product does), is 67 ms, 257 MB allocated and 258 kB in memory. A refused call takes 10 to
   14 ms, the read of the products. The same count closes a hole of the estimate's cap for this route: a product sold
   per piece whose carton content is 0 (the ERP refuses to save one) counts as ONE carton toward the estimate's 20,000
-  while the pricing counts one a piece; the estimate itself keeps that old behaviour. The largest real order of the
-  copy has 519 omdozen.
+  while the pricing counts one a piece; the estimate itself keeps that old behaviour. WHERE IT BITES: 2,500 omdozen
+  are 17 europallets of the smallest omdoos (24 × 24 × 24 cm, 150 on a pallet), 26 to 31 of the three next smallest
+  (34 × 20 × 35, 56 × 47 × 10,5, 53 × 16,8 × 31,5) and 53 to 500 of the other 17 sizes; so a full truck (33
+  europallets) of one of those four small omdozen, 11 of the 65 products, gets no plan. The largest real order of the
+  copy has 519 omdozen. Dense loads are cheap (20,000 omdozen on 174 europallets took 44 to 57 ms), so a ceiling on
+  the carriers instead of the omdozen would let them through: not built.
 - **View only**: the Deense kar here is for looking. Website requests and orders stay EURO, their estimate, freight
   and stored documents do not change, and customers never choose a kar. The kar count is what a Deense kar DOCUMENT
   would count (the pricing path on the standard kar, guard and MIXED cap included), which can be lower than the ERP's
