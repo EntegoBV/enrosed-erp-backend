@@ -7,15 +7,16 @@ import be.enrosed.inbox.InboxThreadEntity;
 import be.enrosed.inbox.MailAddresses;
 import be.enrosed.inbox.MailProvider;
 import be.enrosed.inbox.RemoteMail;
+import be.enrosed.inbox.SyncBackoff;
 import be.enrosed.inbox.ThreadStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
+import java.math.BigInteger;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -23,18 +24,27 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * Gmail over its REST API. A sync tick reads the history since the last one (or, for a new mailbox, one page of the
- * backfill at a time) and stores each changed thread in its own short transaction; HTTP never runs inside one.
+ * backfill at a time) and stores each changed thread in its own short transaction; HTTP never runs inside one, and
+ * neither does any waiting: the gate, a new try and the pause between two reads all happen between transactions.
+ *
+ * Google's limits (round 7; the sync logged RATE_LIMITED twice in ten minutes of real use and threw a half-read page
+ * away each time): calls pass GmailClient's gate and are tried again there; a tick breathes between two conversation
+ * reads; what a stopped tick had read is remembered, so the tick that repeats it starts where it stopped; a failed
+ * tick makes the mailbox wait (SyncBackoff); and a message's file list is remembered for a minute, so its pictures
+ * cost one read of the message together instead of one each.
  */
 @ApplicationScoped
 public class GmailProvider implements MailProvider {
@@ -42,6 +52,8 @@ public class GmailProvider implements MailProvider {
     private static final ZoneId ZONE = ZoneId.of("Europe/Brussels");
     private static final int MAX_THREADS_PER_TICK = 300;
     private static final int RAW_LIMIT = 4 * 1024 * 1024;
+    private static final List<String> HISTORY_CHANGES = List.of("messagesAdded", "messagesDeleted", "labelsAdded",
+            "labelsRemoved");
     private static final String METADATA = "format=metadata"
             + "&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Reply-To"
             + "&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=References"
@@ -52,6 +64,9 @@ public class GmailProvider implements MailProvider {
     private final GmailClient client;
     private final ThreadStore store;
     private final InboxConfig config;
+    /** What the ticks of a mailbox read of work that is not finished yet. In memory: after a restart it is read once more. */
+    private final Map<Long, Progress> progress = new ConcurrentHashMap<>();
+    private final GmailMessageCache messages = new GmailMessageCache();
 
     public GmailProvider(GmailClient client, ThreadStore store, InboxConfig config) {
         this.client = client;
@@ -74,14 +89,84 @@ public class GmailProvider implements MailProvider {
     static final String THREAD_FAILURE = "Een of meer gesprekken konden niet gelezen worden; ze komen terug zodra er iets "
             + "in verandert.";
 
+    /**
+     * What the ticks of one mailbox have read of work that is not finished (round 7). A history page and a backfill
+     * page only count once every conversation in them is stored. A tick that Google stopped at conversation 40 used
+     * to begin at conversation 1 again a minute later, and met the same limit at the same place.
+     */
+    private static final class Progress {
+        /** A conversation's stored copy is complete up to this history id; full = that read had the bodies. */
+        private record Read(String upTo, boolean full) {}
+
+        private final Map<String, Read> read = new HashMap<>();
+        /** The backfill page being read (its page token, "" for the first) and the conversations of it that are in. */
+        private String page;
+        private final Set<String> pageRead = new HashSet<>();
+
+        /** Nothing about this conversation is newer than what the last read of it stored. */
+        synchronized boolean covers(String threadId, String newestRecord, boolean needsBodies) {
+            Read before = read.get(threadId);
+            return before != null && (before.full() || !needsBodies) && notAfter(newestRecord, before.upTo());
+        }
+
+        synchronized void stored(String threadId, String upTo, boolean full) {
+            if (upTo == null) return;
+            /* Never reached in practice; a guard against growing without end while Google keeps refusing. */
+            if (read.size() >= 20_000) read.clear();
+            read.put(threadId, new Read(upTo, full));
+        }
+
+        /** The history position moved here: reads that reach no further say nothing about what comes. */
+        synchronized void forgetUpTo(String historyId) {
+            read.values().removeIf(entry -> notAfter(entry.upTo(), historyId));
+        }
+
+        synchronized void startPage(String token) {
+            if (token.equals(page)) return;
+            page = token;
+            pageRead.clear();
+        }
+
+        synchronized boolean inPage(String threadId) {
+            return pageRead.contains(threadId);
+        }
+
+        synchronized void storedInPage(String threadId) {
+            pageRead.add(threadId);
+        }
+
+        synchronized void pageDone() {
+            page = null;
+            pageRead.clear();
+        }
+    }
+
+    /** History ids are whole numbers that only grow. True when both are numbers and id is not past limit. */
+    static boolean notAfter(String id, String limit) {
+        return number(id) && number(limit) && new BigInteger(id).compareTo(new BigInteger(limit)) <= 0;
+    }
+
+    /** The larger of two history ids; one that is no number never wins. */
+    static String later(String one, String other) {
+        if (!number(one)) return number(other) ? other : null;
+        if (!number(other)) return one;
+        return new BigInteger(one).compareTo(new BigInteger(other)) >= 0 ? one : other;
+    }
+
+    private static boolean number(String value) {
+        return value != null && value.matches("\\d{1,30}");
+    }
+
     @Override
-    public void syncTick(long mailboxId) {
+    public boolean syncTick(long mailboxId, Instant round) {
         InboxMailboxEntity mailbox = QuarkusTransaction.requiringNew().call(() -> InboxMailboxEntity.findById(mailboxId));
-        if (mailbox == null || !InboxMailboxEntity.CONNECTED.equals(mailbox.status)) return;
+        if (mailbox == null || !InboxMailboxEntity.CONNECTED.equals(mailbox.status)) return false;
         Tick tick = new Tick();
         try {
             if (mailbox.historyId == null) {
-                JsonNode profile = mailboxCall(() -> client.get(mailbox, "/gmail/v1/users/me/profile"));
+                /* A new or reconnected mailbox starts over: what an earlier tick read of a page says nothing now. */
+                progress.remove(mailboxId);
+                JsonNode profile = mailboxCall(() -> client.get(mailbox, "/gmail/v1/users/me/profile", GmailClient.Caller.TICK));
                 String historyId = profile.path("historyId").asText(null);
                 QuarkusTransaction.requiringNew().run(() -> restartBackfill(mailboxId, historyId));
             } else {
@@ -94,37 +179,52 @@ public class GmailProvider implements MailProvider {
                 if (row == null) return;
                 row.lastSyncAt = Instant.now();
                 row.lastSyncError = tick.failedThreads > 0 ? THREAD_FAILURE : null;
+                SyncBackoff.succeeded(row);
                 row.updatedAt = Instant.now();
             });
+            return true;
         } catch (GmailException failure) {
-            recordFailure(mailboxId, failure);
+            recordFailure(mailboxId, failure, round);
+            return false;
         }
     }
 
     /** A call about the whole mailbox (profile, history, list): a refusal there is a refusal of the grant. */
-    private static JsonNode mailboxCall(java.util.function.Supplier<JsonNode> call) {
+    private static JsonNode mailboxCall(Supplier<JsonNode> call) {
         try {
             return call.get();
         } catch (GmailException failure) {
-            if (failure.code() == GmailException.Code.DENIED) throw new GmailException(GmailException.Code.FORBIDDEN);
-            throw failure;
+            if (failure.code() != GmailException.Code.DENIED) throw failure;
+            throw new GmailException(GmailException.Code.FORBIDDEN, false, failure.status(), failure.reason(), null);
         }
     }
 
-    /** Keeps the failure on the mailbox in Dutch; a lost grant asks for a new connection and stops the sync. */
-    public void recordFailure(long mailboxId, GmailException failure) {
-        LOG.warnf("Inbox: synchroniseren van mailbox %d mislukt (%s)", mailboxId, failure.code());
+    /**
+     * Counts the failed tick on the mailbox, which then waits before its next one (SyncBackoff); the Dutch sentence
+     * is kept from the third failure in a row. A lost grant asks for a new connection and stops the sync. The log
+     * line says which limit it was: the code, the status, Google's reason word and the wait it asked for.
+     */
+    private void recordFailure(long mailboxId, GmailException failure, Instant round) {
         if (failure.needsReconnect()) client.forget(mailboxId);
-        QuarkusTransaction.requiringNew().run(() -> {
-            InboxMailboxEntity row = InboxMailboxEntity.findById(mailboxId);
-            if (row == null) return;
-            if (failure.needsReconnect()) {
-                row.status = InboxMailboxEntity.NEEDS_RECONNECT;
-                row.statusDetail = failure.dutch();
+        SyncBackoff.Outcome outcome = null;
+        try {
+            outcome = QuarkusTransaction.requiringNew().call(() -> {
+                InboxMailboxEntity row = InboxMailboxEntity.findById(mailboxId);
+                if (row == null) return null;
+                if (failure.needsReconnect()) {
+                    row.status = InboxMailboxEntity.NEEDS_RECONNECT;
+                    row.statusDetail = failure.dutch();
+                }
+                return SyncBackoff.failed(row, failure.dutch(), failure.retryAfter(), round, Instant.now());
+            });
+        } finally {
+            if (outcome == null) {
+                LOG.warnf("Inbox: synchroniseren van mailbox %d mislukt (%s)", mailboxId, failure.describe());
+            } else {
+                LOG.warnf("Inbox: synchroniseren van mailbox %d mislukt (%s); %d keer op rij, de volgende poging na %s",
+                        mailboxId, failure.describe(), outcome.failures(), outcome.retryAt());
             }
-            row.lastSyncError = failure.dutch();
-            row.updatedAt = Instant.now();
-        });
+        }
     }
 
     /** history_id first, then the backfill over the configured number of days from today. */
@@ -142,44 +242,57 @@ public class GmailProvider implements MailProvider {
         String start = mailbox.historyId;
         String pageToken = null;
         int done = 0;
-        Set<String> seen = new LinkedHashSet<>();
+        Progress kept = progress.computeIfAbsent(mailbox.id, id -> new Progress());
         while (true) {
             JsonNode page;
             try {
                 String token = pageToken;
                 page = mailboxCall(() -> client.get(mailbox, "/gmail/v1/users/me/history?startHistoryId="
                         + GmailClient.enc(start) + "&maxResults=500"
-                        + (token == null ? "" : "&pageToken=" + GmailClient.enc(token))));
+                        + (token == null ? "" : "&pageToken=" + GmailClient.enc(token)), GmailClient.Caller.TICK));
             } catch (GmailException failure) {
                 if (failure.code() != GmailException.Code.NOT_FOUND) throw failure;
                 /* The history is too old (a week or more without a sync): start over from today's position. The
                    restarted backfill also refreshes conversations we already have, so replies that came in during
                    the gap arrive. */
-                JsonNode profile = mailboxCall(() -> client.get(mailbox, "/gmail/v1/users/me/profile"));
+                JsonNode profile = mailboxCall(() -> client.get(mailbox, "/gmail/v1/users/me/profile", GmailClient.Caller.TICK));
                 String historyId = profile.path("historyId").asText(null);
                 long id = mailbox.id;
                 QuarkusTransaction.requiringNew().run(() -> restartBackfill(id, historyId));
+                progress.remove(id);
                 return;
             }
-            List<String> threadIds = new ArrayList<>();
-            Set<String> withNewMail = new java.util.HashSet<>();
+            /* Per conversation the newest history record of this page that names it, in the order of first appearance. */
+            Map<String, String> newest = new LinkedHashMap<>();
+            Set<String> withNewMail = new HashSet<>();
             String lastRecord = null;
             for (JsonNode record : page.path("history")) {
-                lastRecord = record.path("id").asText(lastRecord);
-                for (String field : List.of("messagesAdded", "messagesDeleted", "labelsAdded", "labelsRemoved")) {
+                String recordId = record.path("id").asText("");
+                if (!recordId.isEmpty()) lastRecord = recordId;
+                for (String field : HISTORY_CHANGES) {
                     for (JsonNode change : record.path(field)) {
                         String threadId = change.path("message").path("threadId").asText(null);
                         if (threadId == null) continue;
                         if ("messagesAdded".equals(field)) withNewMail.add(threadId);
-                        if (seen.add(threadId)) threadIds.add(threadId);
+                        /* A record without a number makes the conversation count as changed, whatever else names it. */
+                        newest.merge(threadId, recordId,
+                                (earlier, other) -> number(earlier) && number(other) ? later(earlier, other) : "");
                     }
                 }
             }
-            for (String threadId : threadIds) {
+            /* Where the mailbox stood when this page was listed: a read made after it is complete at least up to there. */
+            String listedAt = page.path("historyId").asText(null);
+            for (Map.Entry<String, String> change : newest.entrySet()) {
+                String threadId = change.getKey();
+                /* Read earlier in this tick, or in the tick this one repeats, and nothing in it is newer: not again. */
+                if (kept.covers(threadId, change.getValue(), withNewMail.contains(threadId))) continue;
                 /* New mail comes with its body at once, so opening it is instant; label changes need headers only. */
                 boolean full = withNewMail.contains(threadId) || !known(mailbox.id, threadId);
-                refreshSafely(mailbox, threadId, ThreadStore.Origin.INCREMENTAL, full, tick);
+                if (refreshSafely(mailbox, threadId, ThreadStore.Origin.INCREMENTAL, full, tick)) {
+                    kept.stored(threadId, later(listedAt, change.getValue()), full);
+                }
                 done++;
+                pause();
             }
             String next = page.path("nextPageToken").asText(null);
             String advanceTo = next == null ? page.path("historyId").asText(lastRecord) : lastRecord;
@@ -189,6 +302,7 @@ public class GmailProvider implements MailProvider {
                     InboxMailboxEntity row = InboxMailboxEntity.findById(id);
                     if (row != null) row.historyId = advanceTo;
                 });
+                kept.forgetUpTo(advanceTo);
             }
             /* A page is always finished (history ids only move per page); new pages stop at the cap. */
             if (next == null || done >= MAX_THREADS_PER_TICK) return;
@@ -206,11 +320,18 @@ public class GmailProvider implements MailProvider {
         String query = "after:" + after.format(DateTimeFormatter.ofPattern("yyyy/MM/dd")) + " -in:chats";
         JsonNode page = mailboxCall(() -> client.get(mailbox, "/gmail/v1/users/me/threads?q=" + GmailClient.enc(query)
                 + "&maxResults=50"
-                + (mailbox.backfillPageToken == null ? "" : "&pageToken=" + GmailClient.enc(mailbox.backfillPageToken))));
+                + (mailbox.backfillPageToken == null ? "" : "&pageToken=" + GmailClient.enc(mailbox.backfillPageToken)),
+                GmailClient.Caller.TICK));
+        Progress kept = progress.computeIfAbsent(mailbox.id, id -> new Progress());
+        kept.startPage(mailbox.backfillPageToken == null ? "" : mailbox.backfillPageToken);
         for (JsonNode thread : page.path("threads")) {
             String threadId = thread.path("id").asText(null);
             if (threadId == null) continue;
-            refreshSafely(mailbox, threadId, ThreadStore.Origin.BACKFILL, false, tick);
+            /* Stored by the tick this one repeats. What changed in it since comes through the history, which was
+               placed before the backfill began and is read first in every tick. */
+            if (kept.inPage(threadId)) continue;
+            if (refreshSafely(mailbox, threadId, ThreadStore.Origin.BACKFILL, false, tick)) kept.storedInPage(threadId);
+            pause();
         }
         String next = page.path("nextPageToken").asText(null);
         long id = mailbox.id;
@@ -221,25 +342,40 @@ public class GmailProvider implements MailProvider {
             if (next == null) row.backfillDone = true;
             row.updatedAt = Instant.now();
         });
+        kept.pageDone();
+    }
+
+    /** The breath between two conversation reads of a tick: no burst towards Google, and a screen's call gets in between. */
+    private void pause() {
+        long millis = config.gmailTickPauseMs();
+        if (millis <= 0) return;
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException interrupted) {
+            /* The server is stopping: the next call sees the flag and ends the tick. */
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
      * One thread that cannot be read or stored (a damaged mail, a refused part) never stops the mailbox: it is logged
      * by ids and class only, the tick goes on, and it comes back when it changes again. Problems of the whole mailbox
-     * (connection, quota, Google down) still stop the tick.
+     * (connection, quota, Google down) still stop the tick. True when the thread is stored as Gmail has it now.
      */
-    private void refreshSafely(InboxMailboxEntity mailbox, String threadId, ThreadStore.Origin origin, boolean full, Tick tick) {
+    private boolean refreshSafely(InboxMailboxEntity mailbox, String threadId, ThreadStore.Origin origin, boolean full, Tick tick) {
         try {
             refreshThread(mailbox, threadId, origin, full);
+            return true;
         } catch (GmailException failure) {
             if (failure.stopsTick()) throw failure;
             tick.failedThreads++;
-            LOG.warnf("Inbox: gesprek %s van mailbox %d overgeslagen (%s)", threadId, mailbox.id, failure.code());
+            LOG.warnf("Inbox: gesprek %s van mailbox %d overgeslagen (%s)", threadId, mailbox.id, failure.describe());
         } catch (RuntimeException failure) {
             tick.failedThreads++;
             LOG.warnf("Inbox: gesprek %s van mailbox %d overgeslagen (%s)", threadId, mailbox.id,
                     failure.getClass().getSimpleName());
         }
+        return false;
     }
 
     private static boolean known(long mailboxId, String threadId) {
@@ -247,11 +383,11 @@ public class GmailProvider implements MailProvider {
                 InboxThreadEntity.count("mailboxId = ?1 and remoteId = ?2", mailboxId, threadId) > 0);
     }
 
-    /** Reads one thread and stores it; a thread Gmail no longer has is removed here too. */
-    public void refreshThread(InboxMailboxEntity mailbox, String threadId, ThreadStore.Origin origin, boolean full) {
+    /** Reads one thread for a sync tick and stores it; a thread Gmail no longer has is removed here too. */
+    private void refreshThread(InboxMailboxEntity mailbox, String threadId, ThreadStore.Origin origin, boolean full) {
         RemoteMail.Thread remote;
         try {
-            remote = fetchThread(mailbox, threadId, full);
+            remote = fetchThread(mailbox, threadId, full, GmailClient.Caller.TICK);
         } catch (GmailException failure) {
             if (failure.code() != GmailException.Code.NOT_FOUND) throw failure;
             QuarkusTransaction.requiringNew().run(() -> {
@@ -264,17 +400,26 @@ public class GmailProvider implements MailProvider {
         store.storeInNewTransaction(mailbox, remote, origin);
     }
 
-    private RemoteMail.Thread fetchThread(InboxMailboxEntity mailbox, String threadId, boolean full) {
+    private RemoteMail.Thread fetchThread(InboxMailboxEntity mailbox, String threadId, boolean full, GmailClient.Caller caller) {
         JsonNode answer = client.get(mailbox, "/gmail/v1/users/me/threads/" + GmailClient.enc(threadId) + "?"
-                + (full ? "format=full" : METADATA));
-        List<RemoteMail.Message> messages = new ArrayList<>();
-        for (JsonNode message : answer.path("messages")) messages.add(message(message, full));
-        return new RemoteMail.Thread(threadId, messages, true);
+                + (full ? "format=full" : METADATA), caller);
+        List<RemoteMail.Message> found = new ArrayList<>();
+        for (JsonNode message : answer.path("messages")) {
+            found.add(message(message, full));
+            if (!full) continue;
+            /* The answer lists where each file of the message is: whoever asks for its pictures in the next minute
+               needs no read of the message any more. */
+            GmailMessageCache.Parts parts = partsOf(message);
+            String messageId = message.path("id").asText("");
+            if (!parts.isEmpty() && !messageId.isEmpty()) messages.keep(mailbox.id, messageId, parts);
+        }
+        return new RemoteMail.Thread(threadId, found, true);
     }
 
+    /** Someone opened a conversation whose bodies were never read: one read, with a person's short patience. */
     @Override
     public RemoteMail.Thread loadThread(InboxMailboxEntity mailbox, String threadRemoteId) {
-        return fetchThread(mailbox, threadRemoteId, true);
+        return fetchThread(mailbox, threadRemoteId, true, GmailClient.Caller.PERSON);
     }
 
     /* --------------------------------------------------------------- parsing */
@@ -376,24 +521,92 @@ public class GmailProvider implements MailProvider {
 
     /* ------------------------------------------------------- other operations */
 
+    /**
+     * The bytes of one file of a message. Gmail's attachment ids are not stored (it hands out new ones with every
+     * read), so the message's part list is read first: once a minute per message, shared by everyone who asks for one
+     * of its files meanwhile (GmailMessageCache). All the pictures of a mail so cost one read of the message together.
+     */
     @Override
     public byte[] attachment(InboxMailboxEntity mailbox, String messageRemoteId, InboxAttachmentEntity attachment) {
-        JsonNode message = client.get(mailbox, "/gmail/v1/users/me/messages/" + GmailClient.enc(messageRemoteId) + "?format=full");
-        JsonNode part = findPart(message.path("payload"), attachment.partId);
+        /* The message as this very call read it, when it did: null while the minute's memory answered. */
+        JsonNode[] readNow = new JsonNode[1];
+        Supplier<GmailMessageCache.Parts> read = () -> {
+            readNow[0] = fullMessage(mailbox, messageRemoteId);
+            return partsOf(readNow[0]);
+        };
+        GmailMessageCache.Parts parts = messages.get(mailbox.id, messageRemoteId, read);
+        GmailMessageCache.Part part = parts.part(attachment.partId);
+        if (part == null) return unkept(mailbox, messageRemoteId, attachment.partId, readNow[0]);
+        if (part.data() != null) return decoded(part.data());
+        try {
+            return decoded(attachmentData(mailbox, messageRemoteId, part.attachmentId()));
+        } catch (GmailException failure) {
+            /* An id from a read of up to a minute ago that Gmail no longer honours: read the message again, once.
+               A limit, Google being down or a lost grant are not about the id, and neither is an id just handed out. */
+            if (readNow[0] != null || failure.stopsTick()) throw failure;
+            GmailMessageCache.Part again = messages.again(mailbox.id, messageRemoteId, parts, read).part(attachment.partId);
+            if (again == null) return unkept(mailbox, messageRemoteId, attachment.partId, readNow[0]);
+            return decoded(again.data() != null ? again.data() : attachmentData(mailbox, messageRemoteId, again.attachmentId()));
+        }
+    }
+
+    private JsonNode fullMessage(InboxMailboxEntity mailbox, String messageRemoteId) {
+        return client.get(mailbox, "/gmail/v1/users/me/messages/" + GmailClient.enc(messageRemoteId) + "?format=full",
+                GmailClient.Caller.PERSON);
+    }
+
+    private String attachmentData(InboxMailboxEntity mailbox, String messageRemoteId, String attachmentId) {
+        return client.get(mailbox, "/gmail/v1/users/me/messages/" + GmailClient.enc(messageRemoteId)
+                + "/attachments/" + GmailClient.enc(attachmentId), GmailClient.Caller.PERSON).path("data").asText(null);
+    }
+
+    /**
+     * A part the minute's memory does not hold (larger than it keeps, or no file as Gmail's answer shows it): the
+     * message itself answers for this one part, as before. message: what this call read already, else null.
+     */
+    private byte[] unkept(InboxMailboxEntity mailbox, String messageRemoteId, String partId, JsonNode message) {
+        JsonNode part = findPart((message == null ? fullMessage(mailbox, messageRemoteId) : message).path("payload"), partId);
         if (part == null) throw new GmailException(GmailException.Code.NOT_FOUND);
         String data = part.path("body").path("data").asText(null);
         if (data == null) {
             String attachmentId = part.path("body").path("attachmentId").asText(null);
             if (attachmentId == null) throw new GmailException(GmailException.Code.NOT_FOUND);
-            JsonNode answer = client.get(mailbox, "/gmail/v1/users/me/messages/" + GmailClient.enc(messageRemoteId)
-                    + "/attachments/" + GmailClient.enc(attachmentId));
-            data = answer.path("data").asText(null);
+            data = attachmentData(mailbox, messageRemoteId, attachmentId);
         }
+        return decoded(data);
+    }
+
+    private static byte[] decoded(String data) {
         if (data == null) throw new GmailException(GmailException.Code.NOT_FOUND);
         try {
             return Base64.getUrlDecoder().decode(data.strip());
         } catch (IllegalArgumentException damaged) {
             throw new GmailException(GmailException.Code.FAILED);
+        }
+    }
+
+    /** Where each file of a message is: its bytes when the answer carries them and they are small, else its attachment id. */
+    private static GmailMessageCache.Parts partsOf(JsonNode message) {
+        Map<String, GmailMessageCache.Part> parts = new HashMap<>();
+        collectParts(message.path("payload"), parts);
+        return new GmailMessageCache.Parts(parts);
+    }
+
+    private static void collectParts(JsonNode part, Map<String, GmailMessageCache.Part> into) {
+        for (JsonNode child : part.path("parts")) collectParts(child, into);
+        String partId = part.path("partId").asText(null);
+        if (partId == null) return;
+        String data = part.path("body").path("data").asText(null);
+        String attachmentId = part.path("body").path("attachmentId").asText(null);
+        if (data != null) {
+            /* The text of the mail itself is not a file and is never kept here. */
+            boolean file = !part.path("filename").asText("").isBlank()
+                    || !part.path("mimeType").asText("").toLowerCase(Locale.ROOT).startsWith("text/");
+            if (file && data.length() <= GmailMessageCache.LARGEST_KEPT_DATA) {
+                into.put(partId, new GmailMessageCache.Part(data, null));
+            }
+        } else if (attachmentId != null) {
+            into.put(partId, new GmailMessageCache.Part(null, attachmentId));
         }
     }
 
@@ -406,6 +619,7 @@ public class GmailProvider implements MailProvider {
         return null;
     }
 
+    /** One try, ever: a send that Google refused, or that got no answer, is never sent again by itself (postOnce). */
     @Override
     public RemoteMail.Sent send(InboxMailboxEntity mailbox, RemoteMail.Outgoing mail) {
         byte[] raw = MimeComposer.build(mail);
@@ -414,7 +628,7 @@ public class GmailProvider implements MailProvider {
             Map<String, Object> body = new HashMap<>();
             body.put("raw", Base64.getUrlEncoder().withoutPadding().encodeToString(raw));
             if (mail.threadRemoteId() != null) body.put("threadId", mail.threadRemoteId());
-            answer = client.postJson(mailbox, "/gmail/v1/users/me/messages/send", body, Duration.ofSeconds(120));
+            answer = client.postOnce(mailbox, "/gmail/v1/users/me/messages/send", body);
         } else {
             String boundary = "inbox-" + java.util.UUID.randomUUID();
             String metadata = mail.threadRemoteId() == null ? "{}"
@@ -426,15 +640,16 @@ public class GmailProvider implements MailProvider {
             out.writeBytes(head);
             out.writeBytes(raw);
             out.writeBytes(tail);
-            answer = client.postBytes(mailbox, "/upload/gmail/v1/users/me/messages/send?uploadType=multipart",
+            answer = client.postOnce(mailbox, "/upload/gmail/v1/users/me/messages/send?uploadType=multipart",
                     "multipart/related; boundary=" + boundary, out.toByteArray());
         }
         String messageId = answer.path("id").asText(null);
         String threadId = answer.path("threadId").asText(null);
-        if (messageId == null || threadId == null) throw new GmailException(GmailException.Code.FAILED);
+        /* Google said yes without saying which mail: it may well have left. */
+        if (messageId == null || threadId == null) throw new GmailException(GmailException.Code.FAILED, true);
         RemoteMail.Thread thread;
         try {
-            thread = fetchThread(mailbox, threadId, true);
+            thread = fetchThread(mailbox, threadId, true, GmailClient.Caller.PERSON);
         } catch (GmailException afterSend) {
             /* The mail left; the thread arrives with the next sync. */
             thread = null;
@@ -442,17 +657,30 @@ public class GmailProvider implements MailProvider {
         return new RemoteMail.Sent(thread, messageId);
     }
 
+    /** The same labels twice change nothing, so this call may be tried again when Google asks to wait. */
     @Override
     public void modifyLabels(InboxMailboxEntity mailbox, String threadRemoteId, List<String> add, List<String> remove) {
         Map<String, Object> body = new HashMap<>();
         body.put("addLabelIds", add);
         body.put("removeLabelIds", remove);
-        client.postJson(mailbox, "/gmail/v1/users/me/threads/" + GmailClient.enc(threadRemoteId) + "/modify", body, null);
+        client.postRepeatable(mailbox, "/gmail/v1/users/me/threads/" + GmailClient.enc(threadRemoteId) + "/modify", body,
+                GmailClient.Caller.PERSON);
+    }
+
+    /**
+     * Gmail's "send mail as" list of this mailbox, as it is now. A failure here is only ever the caller's to log: this
+     * read never passes mailboxCall or recordFailure, so a refusal of it cannot ask for a new connection.
+     */
+    @Override
+    public RemoteMail.SendAs sendAs(InboxMailboxEntity mailbox) {
+        return GmailSendAs.of(client.get(mailbox, "/gmail/v1/users/me/settings/sendAs", GmailClient.Caller.PERSON)).list();
     }
 
     @Override
     public void disconnect(InboxMailboxEntity mailbox) {
         client.revoke(mailbox.refreshTokenEnc);
         client.forget(mailbox.id);
+        progress.remove(mailbox.id);
+        messages.forget(mailbox.id);
     }
 }

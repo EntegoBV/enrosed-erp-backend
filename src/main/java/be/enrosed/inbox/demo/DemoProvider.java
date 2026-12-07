@@ -3,10 +3,12 @@ package be.enrosed.inbox.demo;
 import be.enrosed.inbox.InboxAttachmentEntity;
 import be.enrosed.inbox.InboxMailboxEntity;
 import be.enrosed.inbox.InboxMessageEntity;
+import be.enrosed.inbox.InboxSenders;
 import be.enrosed.inbox.InboxThreadEntity;
 import be.enrosed.inbox.MailHtml;
 import be.enrosed.inbox.MailProvider;
 import be.enrosed.inbox.RemoteMail;
+import be.enrosed.inbox.SyncBackoff;
 import be.enrosed.inbox.ThreadStore;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -52,11 +54,11 @@ public class DemoProvider implements MailProvider {
     }
 
     @Override
-    public void syncTick(long mailboxId) {
+    public boolean syncTick(long mailboxId, Instant round) {
         Instant now = Instant.now();
-        QuarkusTransaction.requiringNew().run(() -> {
+        return QuarkusTransaction.requiringNew().call(() -> {
             InboxMailboxEntity mailbox = InboxMailboxEntity.findById(mailboxId);
-            if (mailbox == null || !mailbox.isDemo()) return;
+            if (mailbox == null || !mailbox.isDemo()) return false;
             List<InboxThreadEntity> waiting = InboxThreadEntity.list(
                     "mailboxId = ?1 and lastDirection = ?2 and lastMessageAt > ?3", mailboxId, InboxMessageEntity.OUT,
                     now.minusSeconds(3600));
@@ -69,6 +71,10 @@ public class DemoProvider implements MailProvider {
                 store.store(mailbox, answer(thread, newest, now), ThreadStore.Origin.INCREMENTAL);
             }
             mailbox.lastSyncAt = now;
+            /* A tick that failed on the database earlier was counted on the row; this one worked. */
+            mailbox.lastSyncError = null;
+            SyncBackoff.succeeded(mailbox);
+            return true;
         });
     }
 
@@ -138,6 +144,12 @@ public class DemoProvider implements MailProvider {
     @Override
     public void modifyLabels(InboxMailboxEntity mailbox, String threadRemoteId, List<String> add, List<String> remove) {
         /* The rows were already changed; there is no mailbox behind them. */
+    }
+
+    /** The example mailbox writes from its own address only. No name of its own: the mailbox name or the staff member's stands. */
+    @Override
+    public RemoteMail.SendAs sendAs(InboxMailboxEntity mailbox) {
+        return new RemoteMail.SendAs(List.of(new InboxSenders.Sender(mailbox.email, null, true, true)), List.of());
     }
 
     @Override

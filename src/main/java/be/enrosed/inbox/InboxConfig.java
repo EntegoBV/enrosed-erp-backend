@@ -6,6 +6,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
 import java.net.URI;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -31,6 +32,9 @@ public class InboxConfig {
     @ConfigProperty(name = "enrosed.inbox.backfill-days", defaultValue = "180") int backfillDays;
     @ConfigProperty(name = "enrosed.inbox.demo", defaultValue = "auto") String demo;
     @ConfigProperty(name = "enrosed.inbox.sync.enabled", defaultValue = "true") boolean syncEnabled;
+    @ConfigProperty(name = "enrosed.inbox.gmail.max-concurrent", defaultValue = "3") int gmailMaxConcurrent;
+    @ConfigProperty(name = "enrosed.inbox.gmail.tick-pause-ms", defaultValue = "40") int gmailTickPauseMs;
+    @ConfigProperty(name = "enrosed.inbox.gmail.send-as-refresh-hours", defaultValue = "12") int sendAsRefreshHours;
     @ConfigProperty(name = "quarkus.http.port", defaultValue = "8080") int httpPort;
     @ConfigProperty(name = "enrosed.portal.base-url") String portalBaseUrl;
 
@@ -86,6 +90,24 @@ public class InboxConfig {
 
     public boolean syncEnabled() {
         return syncEnabled;
+    }
+
+    /**
+     * How many calls to Google may run at the same time for one mailbox, the sync and the screens together. Google
+     * answers 429 "too many concurrent requests for user" well below its quota, so this stays small.
+     */
+    public int gmailMaxConcurrent() {
+        return Math.max(1, Math.min(gmailMaxConcurrent, 10));
+    }
+
+    /** The breath between two conversation reads of one sync tick, so a tick is no burst and a screen gets in between. */
+    public long gmailTickPauseMs() {
+        return Math.max(0, Math.min(gmailTickPauseMs, 2000));
+    }
+
+    /** How old the stored "send mail as" list of a mailbox may get before a sync tick reads it again. */
+    public Duration sendAsRefresh() {
+        return Duration.ofHours(Math.max(1, Math.min(sendAsRefreshHours, 720)));
     }
 
     /**
