@@ -21,6 +21,7 @@ export const partial = "enrosed-erp-backend";
 // Names only. preserve() keeps the value stored in Railway; no value is ever
 // written in this file.
 const VARIABLES = [
+  "ANTHROPIC_API_KEY",
   "BREVO_API_KEY",
   "CORS_ORIGINS",
   "ENROSED_MAIL_INTERNAL_RECIPIENT",

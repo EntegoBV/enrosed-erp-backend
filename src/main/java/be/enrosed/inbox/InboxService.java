@@ -65,6 +65,8 @@ public class InboxService {
     @Inject InboxMoments moments;
     @Inject InboxNotes notes;
     @Inject InboxTasks tasks;
+    @Inject jakarta.enterprise.event.Event<InboxPush.ThreadAssigned> assigned;
+    @org.eclipse.microprofile.config.inject.ConfigProperty(name = "enrosed.inbox.ai.api-key") java.util.Optional<String> aiKey;
 
     /* ------------------------------------------------------------- access */
 
@@ -106,7 +108,8 @@ public class InboxService {
         LocalDate today = LocalDate.now(ZONE);
         long tasksDue = tasks.dueCount(me);
         String crm = tasks.changeMark() + "|" + InboxDismissalEntity.count();
-        if (boxes.isEmpty()) return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today + "|" + crm), staff, tasksDue);
+        boolean ai = aiKey.map(String::strip).filter(key -> !key.isEmpty()).isPresent();
+        if (boxes.isEmpty()) return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today + "|" + crm), staff, tasksDue, ai);
         List<Long> ids = boxes.stream().map(box -> box.id).toList();
         List<Long> mine = boxes.stream().filter(box -> box.ownerUsername.equals(me)).map(box -> box.id).toList();
         long open = count(ids, null, me, mine, openCondition(), today);
@@ -129,7 +132,7 @@ public class InboxService {
         String changeToken = token(threads[0] + "|" + threads[1] + "|" + boxesPart + "|" + today + "|" + moments.changeMark()
                 + "|" + crm);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
-                staff, tasksDue);
+                staff, tasksDue, ai);
     }
 
     private long count(List<Long> ids, String extra, String me, List<Long> mine, String stateCondition, LocalDate today) {
@@ -551,10 +554,13 @@ public class InboxService {
         if (username != null && names.staffAccounts().stream().noneMatch(account -> account.username().equals(username))) {
             throw new BadRequestException("Onbekende medewerker.");
         }
-        InboxThreadEntity thread = visibleThread(id, me());
+        String me = me();
+        InboxThreadEntity thread = visibleThread(id, me);
         if (!java.util.Objects.equals(thread.assignee, username)) {
             thread.assignee = username;
             thread.updatedAt = Instant.now();
+            /* Given to a colleague: their phone hears it once this is stored. */
+            if (username != null && !username.equals(me)) assigned.fire(new InboxPush.ThreadAssigned(thread.id, username, me));
         }
         return row(thread);
     }

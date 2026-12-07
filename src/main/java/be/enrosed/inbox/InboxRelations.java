@@ -32,7 +32,13 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
+import static be.enrosed.inbox.CrmDtos.Bought;
+import static be.enrosed.inbox.CrmDtos.Buying;
 import static be.enrosed.inbox.CrmDtos.Figures;
+import static be.enrosed.inbox.CrmDtos.Person;
+import static be.enrosed.inbox.CrmDtos.RelationFile;
+import static be.enrosed.inbox.CrmDtos.TagCount;
+import static be.enrosed.inbox.CrmDtos.WebLogin;
 import static be.enrosed.inbox.CrmDtos.Relation;
 import static be.enrosed.inbox.CrmDtos.RelationCard;
 import static be.enrosed.inbox.CrmDtos.RelationPage;
@@ -60,6 +66,9 @@ public class InboxRelations {
     private static final int QUIET_DAYS = 60;
     private static final int NEW_DAYS = 30;
     private static final int MAX_DOCUMENTS = 400;
+    /** The export reads the whole selection in one go. */
+    private static final int MAX_EXPORT = 5_000;
+    private static final int MAX_TAGS = 12;
     private static final Set<QuoteStatus> WAITING_ON_CUSTOMER = Set.of(QuoteStatus.VERZONDEN, QuoteStatus.BEKEKEN,
             QuoteStatus.WIJZIGING_GEVRAAGD);
     private static final List<String> TYPES = List.of(InboxDirectory.CUSTOMER, InboxDirectory.PROSPECT, InboxDirectory.SUPPLIER);
@@ -88,9 +97,20 @@ public class InboxRelations {
      */
     @Transactional
     public RelationPage list(String type, String segment, String q, String sort, Integer limit, String cursor) {
-        String me = inbox.me();
+        return list(type, segment, q, sort, limit, cursor, null);
+    }
+
+    /** tag: only the relations that carry this label (any case). */
+    @Transactional
+    public RelationPage list(String type, String segment, String q, String sort, Integer limit, String cursor, String tag) {
         int size = limit == null ? PAGE : limit;
         if (size < 1 || size > MAX_PAGE) throw new BadRequestException("Het aantal per pagina moet tussen 1 en 100 liggen.");
+        return select(type, segment, q, sort, size, cursor, tag);
+    }
+
+    private RelationPage select(String type, String segment, String q, String sort, int size, String cursor, String tag) {
+        String me = inbox.me();
+        Set<InboxDirectory.PartyKey> tagged = tag == null || tag.isBlank() ? null : taggedWith(tag);
         int offset = 0;
         if (cursor != null && !cursor.isBlank()) {
             try {
@@ -117,6 +137,10 @@ public class InboxRelations {
         List<Relation> found = new ArrayList<>();
         for (InboxDirectory.Party party : directory.all()) {
             InboxDirectory.Extra extra = directory.extra(party.key());
+            /* A prospect that became a customer is that customer now (the ERP's own status, also set by "Klant maken"):
+               listing it again as a prospect would show one company twice. */
+            if (InboxDirectory.PROSPECT.equals(party.type()) && extra != null && "CUSTOMER".equals(extra.status())) continue;
+            if (tagged != null && !tagged.contains(party.key())) continue;
             if (!needle.isEmpty() && !contains(party.name(), needle) && !contains(party.contact(), needle)
                     && !contains(party.email(), needle) && !contains(party.meta(), needle)
                     && !contains(extra == null ? null : extra.phone(), needle)) continue;
@@ -221,16 +245,23 @@ public class InboxRelations {
         String contact = party.contact();
         String phone = extra == null ? null : extra.phone();
         String website = extra == null ? null : extra.website();
+        String status = extra == null ? null : extra.status();
         String vat = null;
         String address = null;
         String remarks = null;
         if (InboxDirectory.CUSTOMER.equals(type)) {
+            /* Read from the customer itself, not from the address book's minute-old copy: a status changed on this
+               card shows at once. */
             for (Object[] row : (List<Object[]>) em.createNativeQuery(
-                    "select email, vatnumber, address, postalcode, city, notes from customer where id = :id").setParameter("id", id).getResultList()) {
+                    "select email, vatnumber, address, postalcode, city, notes, crm_status, phone, contact from customer where id = :id")
+                    .setParameter("id", id).getResultList()) {
                 emails.addAll(InboxDirectory.addresses((String) row[0]));
                 vat = blankToNull((String) row[1]);
                 address = address((String) row[2], (String) row[3], (String) row[4]);
                 remarks = blankToNull((String) row[5]);
+                status = blankToNull((String) row[6]);
+                phone = blankToNull((String) row[7]);
+                contact = (String) row[8];
             }
             for (Object value : em.createNativeQuery("select email from customer_account where customer_id = :id").setParameter("id", id).getResultList()) {
                 emails.addAll(InboxDirectory.addresses((String) value));
@@ -257,8 +288,20 @@ public class InboxRelations {
         int open = 0;
         Instant lastIn = null;
         Instant lastOut = null;
+        List<Person> people = new ArrayList<>();
         List<Long> boxes = inbox.visibleMailboxes(me).stream().map(box -> box.id).toList();
         if (!boxes.isEmpty()) {
+            /* Who wrote to us in this relation's conversations: the contact persons, collected from the mail itself. */
+            for (Object[] row : (List<Object[]>) em.createQuery("select m.fromEmail, max(m.fromName), max(m.sentAt), count(m) "
+                            + "from InboxMessageEntity m where m.direction = 'IN' and m.automated = false and m.threadId in "
+                            + "(select t.id from InboxThreadEntity t where t.mailboxId in :ids and t.partyType = :type and t.partyId = :id) "
+                            + "group by m.fromEmail order by max(m.sentAt) desc")
+                    .setParameter("ids", boxes).setParameter("type", type).setParameter("id", id).setMaxResults(8).getResultList()) {
+                String sender = (String) row[0];
+                String name = row[1] == null || ((String) row[1]).isBlank() ? null : ((String) row[1]).strip();
+                people.add(new Person(name, sender, (Instant) row[2], ((Number) row[3]).intValue()));
+                if (sender != null && !sender.isBlank()) emails.add(sender.toLowerCase(Locale.ROOT));
+            }
             LocalDate today = LocalDate.now(InboxService.ZONE);
             Object[] row = (Object[]) em.createQuery("select count(t), "
                             + "sum(case when t.state = 'OPEN' or (t.state = 'WAITING' and t.followUpOn <= :today) then 1 else 0 end), "
@@ -271,19 +314,173 @@ public class InboxRelations {
             lastIn = (Instant) row[2];
             lastOut = (Instant) row[3];
         }
-        Figures figures = null;
+        Money money = null;
+        WebLogin webLogin = null;
         if (InboxDirectory.CUSTOMER.equals(type)) {
             try {
-                figures = figures(id);
+                money = money(id);
             } catch (RuntimeException failure) {
                 /* The card is worth showing without its money; the log says why it is missing. */
                 LOG.warnf("Inbox: de cijfers van klant %d konden niet berekend worden (%s)", id, failure.getClass().getSimpleName());
             }
+            for (Object[] row : (List<Object[]>) em.createNativeQuery("select status, last_login_at, email from customer_account "
+                    + "where customer_id = :id order by case when last_login_at is null then 1 else 0 end, last_login_at desc")
+                    .setParameter("id", id).setMaxResults(1).getResultList()) {
+                webLogin = new WebLogin((String) row[0], instant(row[1]), (String) row[2]);
+            }
         }
-        return new RelationCard(type, id, party.name(), party.meta(), extra == null ? null : extra.status(),
+        return new RelationCard(type, id, party.name(), party.meta(), status,
                 extra == null ? null : extra.since(), extra == null ? null : extra.language(), blankToNull(contact),
-                List.copyOf(emails), phone, website, vat, address, extra == null ? null : extra.countryCode(), remarks, figures,
-                threads, open, lastIn, lastOut, touches(type, id, Instant.MAX), tasks.openOfParty(type, id, me));
+                List.copyOf(emails), phone, website, vat, address, extra == null ? null : extra.countryCode(), remarks,
+                money == null ? null : money.figures(), threads, open, lastIn, lastOut, touches(type, id, Instant.MAX),
+                tasks.openOfParty(type, id, me), List.copyOf(people), webLogin, money == null ? null : money.buying(), tagsOf(type, id));
+    }
+
+    /* ---------------------------------------------------------------- files */
+
+    /** The files that came or went with a relation's mail, newest first; pictures drawn inside a text are left out. */
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public List<RelationFile> files(String typeText, long id) {
+        String me = inbox.me();
+        String type = InboxService.partyType(typeText);
+        if (directory.party(type, id) == null) throw new NotFoundException("Relatie", id);
+        List<Long> boxes = inbox.visibleMailboxes(me).stream().map(box -> box.id).toList();
+        List<RelationFile> files = new ArrayList<>();
+        if (boxes.isEmpty()) return files;
+        for (Object[] row : (List<Object[]>) em.createQuery("select a.id, a.fileName, a.mimeType, a.sizeBytes, m.sentAt, m.direction, t.id, t.subject "
+                        + "from InboxAttachmentEntity a, InboxMessageEntity m, InboxThreadEntity t where a.messageId = m.id and m.threadId = t.id "
+                        + "and a.inlinePart = false and t.mailboxId in :ids and t.partyType = :type and t.partyId = :id order by m.sentAt desc, a.id desc")
+                .setParameter("ids", boxes).setParameter("type", type).setParameter("id", id).setMaxResults(80).getResultList()) {
+            files.add(new RelationFile(((Number) row[0]).longValue(), (String) row[1], (String) row[2], ((Number) row[3]).longValue(),
+                    (Instant) row[4], (String) row[5], ((Number) row[6]).longValue(), (String) row[7]));
+        }
+        return files;
+    }
+
+    /* ----------------------------------------------------------------- tags */
+
+    private List<String> tagsOf(String type, long id) {
+        return InboxTagEntity.<InboxTagEntity>list("partyType = ?1 and partyId = ?2 order by tag", type, id).stream().map(row -> row.tag).toList();
+    }
+
+    private Set<InboxDirectory.PartyKey> taggedWith(String tag) {
+        Set<InboxDirectory.PartyKey> keys = new java.util.HashSet<>();
+        for (InboxTagEntity row : InboxTagEntity.<InboxTagEntity>list("lower(tag) = ?1", tag.strip().toLowerCase(Locale.ROOT))) {
+            keys.add(new InboxDirectory.PartyKey(row.partyType, row.partyId));
+        }
+        return keys;
+    }
+
+    /** Every label in use with how many relations carry it, the most used first. */
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public List<TagCount> tags() {
+        List<TagCount> found = new ArrayList<>();
+        for (Object[] row : (List<Object[]>) em.createQuery("select t.tag, count(t) from InboxTagEntity t group by t.tag order by count(t) desc, t.tag").getResultList()) {
+            found.add(new TagCount((String) row[0], ((Number) row[1]).intValue()));
+        }
+        return found;
+    }
+
+    /** Replaces a relation's labels by the given ones (trimmed, at most forty characters, twelve in all, no doubles in any case). */
+    @Transactional
+    public List<String> setTags(String typeText, long id, List<String> wanted) {
+        String me = inbox.me();
+        String type = InboxService.partyType(typeText);
+        if (directory.party(type, id) == null) throw new NotFoundException("Relatie", id);
+        Map<String, String> clean = new LinkedHashMap<>();
+        for (String raw : wanted == null ? List.<String>of() : wanted) {
+            String tag = raw == null ? "" : ThreadStore.oneLine(ThreadStore.safe(raw));
+            if (tag.isEmpty()) continue;
+            if (tag.length() > 40) throw new be.enrosed.shared.BusinessRuleException("Een label mag hoogstens 40 tekens lang zijn.");
+            clean.putIfAbsent(tag.toLowerCase(Locale.ROOT), tag);
+        }
+        if (clean.size() > MAX_TAGS) throw new be.enrosed.shared.BusinessRuleException("Een relatie kan hoogstens 12 labels dragen.");
+        /* A label that exists elsewhere keeps the spelling it has there: "vip" joins "VIP". */
+        Map<String, String> spelling = new HashMap<>();
+        for (TagCount known : tags()) spelling.putIfAbsent(known.tag().toLowerCase(Locale.ROOT), known.tag());
+        Map<String, InboxTagEntity> existing = new HashMap<>();
+        for (InboxTagEntity row : InboxTagEntity.<InboxTagEntity>list("partyType = ?1 and partyId = ?2", type, id)) existing.put(row.tag.toLowerCase(Locale.ROOT), row);
+        for (Map.Entry<String, InboxTagEntity> entry : existing.entrySet()) if (!clean.containsKey(entry.getKey())) entry.getValue().delete();
+        for (Map.Entry<String, String> entry : clean.entrySet()) {
+            if (existing.containsKey(entry.getKey())) continue;
+            InboxTagEntity row = new InboxTagEntity();
+            row.partyType = type;
+            row.partyId = id;
+            row.tag = spelling.getOrDefault(entry.getKey(), entry.getValue());
+            row.createdBy = me;
+            row.createdAt = Instant.now();
+            row.persist();
+        }
+        InboxTagEntity.flush();
+        return tagsOf(type, id);
+    }
+
+    /* --------------------------------------------------------------- export */
+
+    /**
+     * The shown selection as a file for a spreadsheet: semicolons and a byte order mark, as Excel in Belgium reads it.
+     * A cell that starts like a formula gets an apostrophe in front, so opening the file runs nothing.
+     */
+    @Transactional
+    public String csv(String type, String segment, String q, String tag) {
+        RelationPage page = select(type, segment, q, "NAME", MAX_EXPORT, null, tag);
+        StringBuilder out = new StringBuilder("\uFEFF");
+        out.append("Soort;Naam;E-mail;Telefoon;Plaats;Status;Laatste contact;Open gesprekken;Open taken;Documenten;Open offertes\r\n");
+        for (Relation row : page.items()) {
+            String kind = InboxDirectory.CUSTOMER.equals(row.type()) ? "Klant" : InboxDirectory.SUPPLIER.equals(row.type()) ? "Leverancier" : "Prospect";
+            out.append(cell(kind)).append(';').append(cell(row.name())).append(';').append(cell(row.email())).append(';').append(cell(row.phone())).append(';')
+                    .append(cell(row.meta())).append(';').append(cell(row.status())).append(';')
+                    .append(row.lastContactAt() == null ? "" : row.lastContactAt().atZone(InboxService.ZONE).toLocalDate().toString()).append(';')
+                    .append(row.openThreads()).append(';').append(row.openTasks()).append(';').append(row.documents()).append(';').append(row.openQuotes()).append("\r\n");
+        }
+        return out.toString();
+    }
+
+    private static String cell(String value) {
+        if (value == null || value.isBlank()) return "";
+        String text = value.strip().replace("\r", " ").replace("\n", " ");
+        if ("=+-@".indexOf(text.charAt(0)) >= 0) text = "'" + text;
+        return text.contains(";") || text.contains("\"") ? "\"" + text.replace("\"", "\"\"") + "\"" : text;
+    }
+
+    /* ----------------------------------------------- a prospect becomes a customer */
+
+    /**
+     * The prospect was made a customer in the ERP: what the CRM kept on the prospect (conversations, notes, tasks,
+     * remembered addresses, labels) moves to that customer, and the prospect is marked as a customer.
+     */
+    @Transactional
+    public RelationCard convert(long prospectId, Long customerId) {
+        inbox.me();
+        if (customerId == null || directory.party(InboxDirectory.CUSTOMER, customerId) == null) {
+            directory.invalidate();
+            if (customerId == null || directory.party(InboxDirectory.CUSTOMER, customerId) == null) {
+                throw new be.enrosed.shared.BusinessRuleException("Deze klant bestaat niet.");
+            }
+        }
+        if (directory.party(InboxDirectory.PROSPECT, prospectId) == null) throw new NotFoundException("Prospect", prospectId);
+        Instant now = Instant.now();
+        em.createQuery("update InboxThreadEntity t set t.partyType = 'CUSTOMER', t.partyId = :customer, t.linkSource = 'MANUAL', t.updatedAt = :now "
+                + "where t.partyType = 'PROSPECT' and t.partyId = :prospect").setParameter("customer", customerId).setParameter("now", now)
+                .setParameter("prospect", prospectId).executeUpdate();
+        em.createQuery("update InboxNoteEntity n set n.partyType = 'CUSTOMER', n.partyId = :customer where n.partyType = 'PROSPECT' and n.partyId = :prospect")
+                .setParameter("customer", customerId).setParameter("prospect", prospectId).executeUpdate();
+        em.createQuery("update InboxTaskEntity t set t.partyType = 'CUSTOMER', t.partyId = :customer, t.updatedAt = :now "
+                + "where t.partyType = 'PROSPECT' and t.partyId = :prospect").setParameter("customer", customerId).setParameter("now", now)
+                .setParameter("prospect", prospectId).executeUpdate();
+        em.createQuery("update InboxContactEntity c set c.partyType = 'CUSTOMER', c.partyId = :customer where c.partyType = 'PROSPECT' and c.partyId = :prospect")
+                .setParameter("customer", customerId).setParameter("prospect", prospectId).executeUpdate();
+        List<String> labels = new ArrayList<>(tagsOf(InboxDirectory.CUSTOMER, customerId));
+        labels.addAll(tagsOf(InboxDirectory.PROSPECT, prospectId));
+        InboxTagEntity.delete("partyType = ?1 and partyId = ?2", InboxDirectory.PROSPECT, prospectId);
+        em.clear();
+        setTags(InboxDirectory.CUSTOMER, customerId, labels);
+        em.createNativeQuery("update prospect set status = 'CUSTOMER', updated_at = :now where id = :id").setParameter("now", now)
+                .setParameter("id", prospectId).executeUpdate();
+        directory.invalidate();
+        return card(InboxDirectory.CUSTOMER, customerId);
     }
 
     @SuppressWarnings("unchecked")
@@ -301,9 +498,31 @@ public class InboxRelations {
         return found;
     }
 
-    /** A customer's money, priced as its documents are. */
+    private record Money(Figures figures, Buying buying) {}
+
+    /**
+     * The usual number of days between two invoices (the middle one of the gaps, from three invoice days on), how long
+     * ago the newest was, and whether that is clearly longer than usual without being so long that the customer simply
+     * stopped: a signal to call, not a verdict.
+     */
+    record Cadence(Integer everyDays, Integer daysSince, boolean due) {}
+
+    static Cadence cadence(List<LocalDate> invoiceDays, LocalDate today) {
+        List<LocalDate> days = invoiceDays.stream().filter(java.util.Objects::nonNull).distinct().sorted().toList();
+        if (days.isEmpty()) return new Cadence(null, null, false);
+        int since = (int) java.time.temporal.ChronoUnit.DAYS.between(days.get(days.size() - 1), today);
+        if (days.size() < 3) return new Cadence(null, since, false);
+        List<Integer> gaps = new ArrayList<>();
+        for (int index = 1; index < days.size(); index++) gaps.add((int) java.time.temporal.ChronoUnit.DAYS.between(days.get(index - 1), days.get(index)));
+        gaps.sort(Integer::compareTo);
+        int every = gaps.get(gaps.size() / 2);
+        boolean due = every >= 7 && since > Math.max(every * 3 / 2, every + 14) && since <= every * 6;
+        return new Cadence(every, since, due);
+    }
+
+    /** A customer's money and buying, priced as its documents are. */
     @SuppressWarnings("unchecked")
-    Figures figures(long customerId) {
+    Money money(long customerId) {
         if (!sales.isResolvable()) return null;
         SalesOrderService service = sales.get();
         List<Long> ids = ((List<Object>) em.createNativeQuery(
@@ -318,21 +537,26 @@ public class InboxRelations {
                 /* Removed between the two reads. */
             }
         }
-        if (documents.isEmpty()) return new Figures(0, money(BigDecimal.ZERO), money(BigDecimal.ZERO), 0, money(BigDecimal.ZERO), 0, null, null, null);
-        Map<Long, PricedOrder.Totals> totals = new HashMap<>();
+        if (documents.isEmpty()) {
+            return new Money(new Figures(0, money(BigDecimal.ZERO), money(BigDecimal.ZERO), 0, money(BigDecimal.ZERO), 0, null, null, null),
+                    new Buying(0, null, null, null, false, List.of()));
+        }
+        Map<Long, PricedOrder> pricedById = new HashMap<>();
         try {
             List<PricedOrder> priced = service.priceAll(documents);
-            for (int index = 0; index < documents.size(); index++) totals.put(documents.get(index).id(), priced.get(index).totals());
+            for (int index = 0; index < documents.size(); index++) pricedById.put(documents.get(index).id(), priced.get(index));
         } catch (RuntimeException together) {
             /* One document that cannot be priced should not take the others with it. */
             for (SalesOrder document : documents) {
                 try {
-                    totals.put(document.id(), service.priceAll(List.of(document)).get(0).totals());
+                    pricedById.put(document.id(), service.priceAll(List.of(document)).get(0));
                 } catch (RuntimeException alone) {
                     LOG.debugf("Inbox: document %d kon niet geprijsd worden", document.id());
                 }
             }
         }
+        List<LocalDate> invoiceDays = new ArrayList<>();
+        Map<String, Integer> bought = new HashMap<>();
         Map<Long, BigDecimal> paid = new HashMap<>();
         for (Object[] row : (List<Object[]>) em.createNativeQuery("select sales_order_id, sum(amount_eur) from sales_payment "
                 + "where voided_at is null and sales_order_id in (:ids) group by sales_order_id").setParameter("ids", ids).getResultList()) {
@@ -346,7 +570,8 @@ public class InboxRelations {
         BigDecimal unpaidTotal = BigDecimal.ZERO;
         SalesOrder newest = null;
         for (SalesOrder document : documents) {
-            PricedOrder.Totals sum = totals.get(document.id());
+            PricedOrder priced = pricedById.get(document.id());
+            PricedOrder.Totals sum = priced == null ? null : priced.totals();
             if (newest == null || (document.orderDate() != null && (newest.orderDate() == null || document.orderDate().isAfter(newest.orderDate())))) {
                 newest = document;
             }
@@ -364,6 +589,12 @@ public class InboxRelations {
                 continue;
             }
             if (thisYear && sum.total() != null) invoiced = invoiced.add(sum.total());
+            invoiceDays.add(document.orderDate());
+            if (thisYear && priced.lines() != null) {
+                for (PricedOrder.Line line : priced.lines()) {
+                    if (line.quantity() > 0 && line.description() != null && !line.description().isBlank()) bought.merge(line.description().strip(), line.quantity(), Integer::sum);
+                }
+            }
             if (document.status() != QuoteStatus.BETAALD && sum.totalInclVat() != null) {
                 BigDecimal open = sum.totalInclVat().subtract(paid.getOrDefault(document.id(), BigDecimal.ZERO));
                 if (open.compareTo(new BigDecimal("0.005")) > 0) {
@@ -372,8 +603,16 @@ public class InboxRelations {
                 }
             }
         }
-        return new Figures(openQuotes, money(openQuotesTotal), money(invoiced), unpaid, money(unpaidTotal), documents.size(),
-                newest == null ? null : newest.orderDate(), newest == null ? null : newest.number(), newest == null ? null : newest.id());
+        LocalDate today = LocalDate.now(InboxService.ZONE);
+        Cadence cadence = cadence(invoiceDays, today);
+        /* A sales partner settles, it does not order: no "time to call" on its card (the rule of InboxFollowUps.reorders). */
+        boolean partner = !em.createNativeQuery("select 1 from customer where id = :id and partner is true").setParameter("id", customerId).getResultList().isEmpty();
+        List<Bought> top = bought.entrySet().stream().sorted(Map.Entry.<String, Integer>comparingByValue().reversed().thenComparing(Map.Entry.comparingByKey()))
+                .limit(3).map(entry -> new Bought(entry.getKey(), entry.getValue())).toList();
+        LocalDate lastInvoice = invoiceDays.stream().filter(java.util.Objects::nonNull).max(LocalDate::compareTo).orElse(null);
+        return new Money(new Figures(openQuotes, money(openQuotesTotal), money(invoiced), unpaid, money(unpaidTotal), documents.size(),
+                newest == null ? null : newest.orderDate(), newest == null ? null : newest.number(), newest == null ? null : newest.id()),
+                new Buying((int) invoiceDays.stream().filter(java.util.Objects::nonNull).count(), lastInvoice, cadence.everyDays(), cadence.daysSince(), cadence.due() && !partner, top));
     }
 
     /* ------------------------------------------------------------ timeline */

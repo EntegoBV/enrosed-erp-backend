@@ -41,10 +41,16 @@ public final class CrmDtos {
 
     /**
      * Something worth following up that nobody wrote down: kind QUOTE_QUIET (a quote sent days ago, no reaction),
-     * QUOTE_SEEN (looked at, no answer) or REQUEST_OPEN (a website request without a quote). days: how long ago.
+     * QUOTE_SEEN (looked at, no answer), REQUEST_OPEN (a website request without a quote), REORDER_DUE (a customer
+     * who usually orders more often than now; no document) or MAIL_WAITING (a conversation that waits on us for days;
+     * no document, threadId set). days: how long ago. amount: the document's total excl. VAT, as the Pijplijn shows it.
      */
     public record FollowUp(String key, String kind, InboxDtos.Party party, Long documentId, String documentNumber, int days,
-                           BigDecimal amount, Long threadId, String language, Instant since, String email) {}
+                           BigDecimal amount, Long threadId, String language, Instant since, String email,
+                           /* REORDER_DUE: the usual number of days between two invoices. */
+                           Integer everyDays,
+                           /* Who it is about in words (the party, or the sender nobody linked yet), and for MAIL_WAITING the subject. */
+                           String name, String subject) {}
 
     public record DismissInput(String key) {}
 
@@ -56,6 +62,60 @@ public final class CrmDtos {
                            int documents, int openQuotes) {}
 
     public record RelationPage(List<Relation> items, String nextCursor, int total, Map<String, Integer> counts) {}
+
+    /** Someone who wrote to us in a relation's conversations: collected from the mail itself, nobody types them in. */
+    public record Person(String name, String email, Instant lastAt, int mails) {}
+
+    /** The customer's login on the website: status as the ERP keeps it, and when they last came in. */
+    public record WebLogin(String status, Instant lastLoginAt, String email) {}
+
+    /** One product a customer bought, with the pieces over the last twelve months. */
+    public record Bought(String name, int quantity) {}
+
+    /**
+     * How a customer buys: how many invoices so far, the newest, the usual number of days between two (from three
+     * invoices on), how long ago the newest was, whether that is clearly longer than usual ("due"), and what they
+     * bought most in the last twelve months.
+     */
+    public record Buying(int orders, LocalDate lastOrderOn, Integer everyDays, Integer daysSince, boolean due, List<Bought> top) {}
+
+    /** A file that came or went with a relation's mail; download through /attachments/{id}. */
+    public record RelationFile(long id, String fileName, String mimeType, long sizeBytes, Instant at, String direction,
+                               long threadId, String subject) {}
+
+    public record TagsInput(List<String> tags) {}
+
+    /** A label in use, with how many relations carry it. */
+    public record TagCount(String tag, int count) {}
+
+    public record ConvertInput(Long customerId) {}
+
+    /* ---- pipeline ---- */
+
+    /** One quote on its way: where it stands since when, for whom, and what it is worth excl. VAT. */
+    public record Deal(long documentId, String number, InboxDtos.Party party, BigDecimal amount, Instant since, int days,
+                       LocalDate validUntil, Long threadId) {}
+
+    /** stage: REQUEST, DRAFT, SENT, VIEWED, CHANGE or WON. */
+    public record Stage(String stage, int count, BigDecimal total, List<Deal> deals) {}
+
+    /**
+     * The quotes on their way, by stage, with what is open in all (sent, viewed, change asked), what was won and lost
+     * in the last thirty days, and the share won of what was decided in ninety days (null without decisions).
+     */
+    public record Pipeline(List<Stage> stages, BigDecimal openTotal, int openCount, BigDecimal wonTotal, int wonCount,
+                           int lostCount, Integer wonPercent) {}
+
+    /* ---- AI ---- */
+
+    public record AiDraftInput(String hint) {}
+
+    /** dutch: the same reply in Dutch, null when the reply is Dutch. truncated: older mails were left out of the question. */
+    public record AiDraft(String text, String dutch, String language, boolean truncated) {}
+
+    public record AiTranslation(String text, String language, boolean truncated) {}
+
+    public record AiText(String text, boolean truncated) {}
 
     /**
      * A customer's money in a row: quotes waiting on the customer (count and total excl. VAT), what was invoiced in
@@ -73,7 +133,7 @@ public final class CrmDtos {
                                String language, String contact, List<String> emails, String phone, String website,
                                String vatNumber, String address, String countryCode, String remarks, Figures figures,
                                int threads, int openThreads, Instant lastInAt, Instant lastOutAt, List<Touch> touches,
-                               List<Task> tasks) {}
+                               List<Task> tasks, List<Person> people, WebLogin webLogin, Buying insight, List<String> tags) {}
 
     /** One thing that happened with a party; kind names which field is filled: THREAD, MOMENT, NOTE, TASK or TOUCH. */
     public record TimelineItem(String key, String kind, Instant at, InboxDtos.ThreadRow thread, InboxDtos.Moment moment,

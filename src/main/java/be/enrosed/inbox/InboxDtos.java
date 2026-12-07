@@ -79,7 +79,9 @@ public final class InboxDtos {
 
     /** tasksDue: my follow-up tasks of today and earlier that are not done. */
     public record Summary(long open, long waiting, long openMine, long waitingMine, long mailboxes, long needsReconnect,
-                          boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff, long tasksDue) {}
+                          boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff, long tasksDue,
+                          /* The server has a key for Claude: concept answers, translations and summaries are offered. */
+                          boolean aiAvailable) {}
 
     /** erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute). */
     public record Mailbox(long id, String email, String displayName, String provider, String status, String statusDetail,
