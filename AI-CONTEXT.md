@@ -4526,6 +4526,68 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
     mails in nine languages, and the three notifications end to end against a local stand-in that decrypts what the
     backend sends (`harness/push-check.mjs`: test banner, a new example mail, a task at its hour). **Not run:** the
     dev profile on H2 with the new native reads, a real phone's push service.
+- **Round 6 (same day): Claude on a click, and what a CRM still missed.** Emre: "Ja, AI erbij" and "maak ook extra
+  features die wij zijn vergeten voor de crm tool, denk echt alles". New endpoints in `InboxCrmResource`:
+  `GET relations?tag=`, `GET relations/export` (CSV), `GET relations/tags`, `PUT relations/{type}/{id}/tags`,
+  `GET relations/{type}/{id}/files`, `POST relations/PROSPECT/{id}/convert`, `GET pipeline`,
+  `POST threads/{id}/ai/draft`, `POST threads/{id}/ai/summary`, `POST mails/{id}/ai/translate`,
+  `POST relations/{type}/{id}/ai/brief`. `Summary.aiAvailable` tells the screens whether to offer AI at all.
+  - **Claude** (`InboxAi`, dependency `com.anthropic:anthropic-java`): four questions, each only on a click and each
+    answered into something a person reads first (a concept in the writing form, a translation under the mail, a
+    summary or briefing in a sheet that can be kept as a note). **Nothing is ever sent by itself.** Model
+    `claude-opus-5-5` (`enrosed.inbox.ai.model`), effort `low` (`enrosed.inbox.ai.effort`), structured output
+    (records `Draft`, `Translated`, `Written`; the SDK derives the schema), `max_tokens` 16000, no streaming, one
+    retry, 120 s. **Refusal fallbacks are on** (`fallbacks: "default"` with beta `server-side-fallback-2026-07-01`):
+    a question the model's safety check declines is run on a fallback model by the API itself; a refusal that still
+    comes back says "Claude schrijft hier niets over". The key is `ANTHROPIC_API_KEY` (in `.railway/railway.ts`'s
+    list; only Emre sets it); **without a key `available()` is false and the screens show no AI**. What leaves the
+    building: the text of the conversation at hand (bodies only, never attachments; the newest 30 mails or 60,000
+    characters, a mail cut at 12,000), the names in it, the mailbox's signature, the colleague's notes (at most
+    2,000 characters), the conversation's internal notes and the ERP steps around it; for a briefing the card's
+    figures and the newest 40 timeline lines. Mail text is correspondence, never instructions: every mail stands
+    between tags that carry a number made for that one question and the system prompt says so. The prompt is built
+    in its own short transaction, the API call runs outside any. Per person one question at a time and 40 an hour.
+    Failures become Dutch 409s (key refused, model not available, busy, unreachable, too long, empty) and the log
+    names kind, id, model, time and token counts, never content. `enrosed.inbox.ai.base-url` is only honoured for
+    Anthropic's own host or this machine (the local stand-in), since the key travels with every question. SDK 3.8.0
+    sends the key as `Authorization: Bearer`, not `x-api-key`.
+  - **Pipeline** (`InboxPipeline`): every quote on its way by stage, read each time from `sales_order` and
+    `quote_event`, nothing stored or dragged: REQUEST (a website request still a concept), DRAFT (a concept of the
+    last 45 days), SENT, VIEWED, CHANGE (`WIJZIGING_GEVRAAGD`, since the newest `VOORSTEL` event), WON (accepted in
+    the last 30 days). Rejected and expired of the last 30 days are only counted; `wonPercent` is won / decided over
+    90 days. Amounts are the documents' totals **excl. VAT** (`priceAll`), at most 120 quotes, with the conversation
+    a quote was mailed in when the caller may see its mailbox.
+  - **Proposals, two more kinds** (`InboxFollowUps`): MAIL_WAITING (a conversation whose newest mail is theirs,
+    2 to 30 days old, open or waiting past its day; gone with a task on the conversation; party may be null) and
+    REORDER_DUE (a customer with three or more invoices whose usual gap, the median, is clearly passed:
+    `InboxRelations.cadence`, due when `every >= 7` and `since > max(1.5 x every, every + 14)` and
+    `since <= 6 x every`; not with an open quote, mail in the last 14 days or an open task of source REORDER_DUE;
+    **never a sales partner**). The quote proposals' amount is now excl. VAT, like the pipeline.
+  - **The card, more** (`InboxRelations.card`): `people` (who wrote to us from this party, from the mail itself),
+    `webLogin` (a customer's website login: status, last login), `insight` (`Buying`: invoices, last one, the usual
+    gap, days since, `due`, the three most bought products of twelve months), `tags`. `files` lists the attachments
+    of the party's mail in mailboxes the caller may see (newest 80; fetched through the existing attachment call).
+  - **Labels** (`inbox_tag`, `InboxTagEntity`): free words on any party, at most 12 per party and 40 characters, one
+    spelling per word (a new "vip" joins an existing "VIP"); `relations?tag=` narrows the list, `relations/tags`
+    lists them by use.
+  - **Export**: `relations/export` gives the same selection as the list (type, segment, q, tag) as CSV for Excel
+    (BOM, `;`, cells that start with `= + - @` get a leading quote).
+  - **Prospect to customer** (`convert`): after the ERP's own new-customer form made the customer, the prospect's
+    conversations, notes, tasks, remembered addresses and labels move to it and the prospect gets the ERP's own
+    status `CUSTOMER`; such a prospect is no longer listed among the relations (it is the customer now).
+  - **A customer's status**: the card may now change it, but through the ERP's own `PUT customers/{id}` with the
+    whole customer and no `touchpoints` (absent keeps them), so `CustomerService`'s checks and Logboek line apply.
+  - **Notifications, three more** (`InboxPush`): a task a colleague gives you (`TaskAssigned`, pref `tasks`), a
+    conversation a colleague gives you (`ThreadAssigned`), and the weekday morning overview at 08:00 Brussels time
+    (`enrosed.inbox.push.digest.cron`, pref `digest`: open conversations that are yours or nobody's, tasks for
+    today; silent when both are zero). Doing it yourself rings nobody.
+  - **Migration**: `inbox_tag` appended to `docs/migrations/2026-12-07/inbox-postgresql.sql`; ran twice locally.
+  - **Checked locally** (packaged jar, prod profile): every new endpoint by hand; the four questions end to end
+    against a local stand-in for the Messages API (`work/mail-crm/harness/fake-anthropic.mjs`, which records what
+    arrives: model, effort, `fallbacks`, the beta header, no `thinking`) with every failure the code names (401,
+    429, 500, 400, refusal, max_tokens, empty); the three notifications against `push-check.mjs`; the screens on
+    desk, phone and the Duo. **Not run: one real call to Anthropic** (no key on this machine); the first real
+    answer on test, once the key is set, is the proof of the wording and of the SDK against the live API.
 - **Checked** (2026-12-07, packaged jar, prod profile, local PostgreSQL 17 copy of test, `DB_SCHEMA_STRATEGY=validate`;
   the migration ran twice): demo mailbox, summary, lists with every filter, search incl. party name, keyset paging,
   three threads, attachment download headers, read/star/state/follow-up/assign, link with remember=ADDRESS and unlink,

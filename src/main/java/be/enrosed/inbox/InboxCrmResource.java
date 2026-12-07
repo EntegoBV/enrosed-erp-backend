@@ -40,15 +40,19 @@ public class InboxCrmResource {
     private final InboxFollowUps followUps;
     private final InboxTemplates templates;
     private final InboxPush push;
+    private final InboxPipeline pipeline;
+    private final InboxAi ai;
 
     public InboxCrmResource(InboxRelations relations, InboxNotes notes, InboxTasks tasks, InboxFollowUps followUps,
-                            InboxTemplates templates, InboxPush push) {
+                            InboxTemplates templates, InboxPush push, InboxPipeline pipeline, InboxAi ai) {
         this.relations = relations;
         this.notes = notes;
         this.tasks = tasks;
         this.followUps = followUps;
         this.templates = templates;
         this.push = push;
+        this.pipeline = pipeline;
+        this.ai = ai;
     }
 
     /* ---- relations ---- */
@@ -57,8 +61,79 @@ public class InboxCrmResource {
     @Path("/relations")
     public Response relations(@QueryParam("type") String type, @QueryParam("segment") String segment, @QueryParam("q") String q,
                               @QueryParam("sort") String sort, @QueryParam("limit") Integer limit,
-                              @QueryParam("cursor") String cursor) {
-        return InboxResource.noStore(relations.list(type, segment, q, sort, limit, cursor));
+                              @QueryParam("cursor") String cursor, @QueryParam("tag") String tag) {
+        return InboxResource.noStore(relations.list(type, segment, q, sort, limit, cursor, tag));
+    }
+
+    /** The shown selection as a file for a spreadsheet. */
+    @GET
+    @Path("/relations/export")
+    @Produces("text/csv")
+    public Response export(@QueryParam("type") String type, @QueryParam("segment") String segment, @QueryParam("q") String q,
+                           @QueryParam("tag") String tag) {
+        String name = "relaties-" + java.time.LocalDate.now(InboxService.ZONE) + ".csv";
+        return Response.ok(relations.csv(type, segment, q, tag).getBytes(java.nio.charset.StandardCharsets.UTF_8), "text/csv; charset=utf-8")
+                .header("Content-Disposition", "attachment; filename=\"" + name + "\"")
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
+                .build();
+    }
+
+    @GET
+    @Path("/relations/tags")
+    public Response tags() {
+        return InboxResource.noStore(relations.tags());
+    }
+
+    @GET
+    @Path("/relations/{type}/{id}/files")
+    public Response files(@PathParam("type") String type, @PathParam("id") long id) {
+        return InboxResource.noStore(relations.files(type, id));
+    }
+
+    @jakarta.ws.rs.PUT
+    @Path("/relations/{type}/{id}/tags")
+    public java.util.List<String> setTags(@PathParam("type") String type, @PathParam("id") long id, CrmDtos.TagsInput input) {
+        return relations.setTags(type, id, input == null ? null : input.tags());
+    }
+
+    /** A prospect that was made a customer in the ERP: what the CRM kept on it moves to that customer. */
+    @POST
+    @Path("/relations/PROSPECT/{id}/convert")
+    public CrmDtos.RelationCard convert(@PathParam("id") long id, CrmDtos.ConvertInput input) {
+        return relations.convert(id, input == null ? null : input.customerId());
+    }
+
+    @GET
+    @Path("/pipeline")
+    public Response pipeline() {
+        return InboxResource.noStore(pipeline.pipeline());
+    }
+
+    /* ---- Claude on a click ---- */
+
+    @POST
+    @Path("/threads/{id}/ai/draft")
+    public CrmDtos.AiDraft draft(@PathParam("id") long id, CrmDtos.AiDraftInput input) {
+        return ai.draft(id, input == null ? null : input.hint());
+    }
+
+    @POST
+    @Path("/threads/{id}/ai/summary")
+    public CrmDtos.AiText summary(@PathParam("id") long id) {
+        return ai.summarize(id);
+    }
+
+    @POST
+    @Path("/mails/{id}/ai/translate")
+    public CrmDtos.AiTranslation translate(@PathParam("id") long id) {
+        return ai.translate(id);
+    }
+
+    @POST
+    @Path("/relations/{type}/{id}/ai/brief")
+    public CrmDtos.AiText brief(@PathParam("type") String type, @PathParam("id") long id) {
+        return ai.brief(type, id);
     }
 
     @GET

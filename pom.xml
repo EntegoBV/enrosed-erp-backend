@@ -62,6 +62,12 @@
       <artifactId>google-auth-library-oauth2-http</artifactId>
       <version>1.50.0</version>
     </dependency>
+    <!-- Claude (Anthropic's official SDK): concept answers and translations in the mail app (be.enrosed.inbox.InboxAi). -->
+    <dependency>
+      <groupId>com.anthropic</groupId>
+      <artifactId>anthropic-java</artifactId>
+      <version>3.8.0</version>
+    </dependency>
     <!-- Web Push (VAPID) for the phone notifications. -->
     <dependency>
       <groupId>nl.martijndwars</groupId>

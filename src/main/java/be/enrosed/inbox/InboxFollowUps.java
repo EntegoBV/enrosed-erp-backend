@@ -28,9 +28,12 @@ import static be.enrosed.inbox.CrmDtos.FollowUp;
  * ERP's documents, nothing is stored but what someone waves away:
  * - QUOTE_QUIET: a quote sent four days ago or longer, not looked at, no answer;
  * - QUOTE_SEEN: a quote the customer looked at three days ago or longer, without answering;
- * - REQUEST_OPEN: a website request that has waited a day or longer for its quote.
+ * - REQUEST_OPEN: a website request that has waited a day or longer for its quote;
+ * - MAIL_WAITING: a conversation that has waited two days or longer for our answer;
+ * - REORDER_DUE: a customer who usually orders every so many days and is clearly past that (InboxRelations.cadence),
+ *   without an open quote and without mail in the last two weeks; never a sales partner.
  * A proposal goes away by itself when the customer answers by mail, when the document moves on, when a task hangs
- * on the document, or after sixty days; "niet nodig" removes it for everyone.
+ * on the document or the conversation, or after sixty days; "niet nodig" removes it for everyone.
  */
 @ApplicationScoped
 public class InboxFollowUps {
@@ -38,6 +41,7 @@ public class InboxFollowUps {
     private static final int QUIET_DAYS = 4;
     private static final int SEEN_DAYS = 3;
     private static final int REQUEST_DAYS = 1;
+    private static final int WAITING_DAYS = 2;
     private static final int MAX_DAYS = 60;
     private static final int LIMIT = 30;
 
@@ -94,10 +98,15 @@ public class InboxFollowUps {
             if (days < after || days > MAX_DAYS) continue;
             candidates.add(new Candidate(id, (String) row[1], customer, kind, since));
         }
-        if (candidates.isEmpty()) return List.of();
-
         Set<String> dismissed = new HashSet<>();
         for (InboxDismissalEntity row : InboxDismissalEntity.<InboxDismissalEntity>listAll()) dismissed.add(row.dismissalKey);
+        List<FollowUp> waiting = waitingMail(me, now, dismissed);
+        List<FollowUp> reorders = reorders(now, dismissed);
+        if (candidates.isEmpty()) {
+            List<FollowUp> all = new ArrayList<>(waiting);
+            all.addAll(reorders);
+            return all;
+        }
         Set<Long> withTask = new HashSet<>(em.createQuery(
                 "select t.documentId from InboxTaskEntity t where t.doneAt is null and t.documentId is not null", Long.class).getResultList());
         /* The customer's newest mail to us, in any mailbox: an answer by mail is an answer. */
@@ -119,7 +128,7 @@ public class InboxFollowUps {
             kept.add(candidate);
         }
         Map<Long, BigDecimal> totals = totals(kept);
-        List<FollowUp> found = new ArrayList<>();
+        List<FollowUp> found = new ArrayList<>(waiting);
         for (Candidate candidate : kept) {
             InboxDirectory.Party party = directory.party(InboxDirectory.CUSTOMER, candidate.customerId());
             InboxDirectory.Extra extra = directory.extra(party.key());
@@ -133,9 +142,74 @@ public class InboxFollowUps {
             found.add(new FollowUp(key(candidate), candidate.kind(), new InboxDtos.Party(party.type(), party.id(), party.name()),
                     candidate.documentId(), candidate.number(), (int) Duration.between(candidate.since(), now).toDays(),
                     totals.get(candidate.documentId()), threadId, extra == null ? null : extra.language(), candidate.since(),
-                    party.email()));
+                    party.email(), null, party.name(), null));
+        }
+        found.addAll(reorders);
+        return found;
+    }
+
+    /** Conversations that wait on us: the newest mail is theirs and two days old or older (thirty at most), the longest wait first. */
+    private List<FollowUp> waitingMail(String me, Instant now, Set<String> dismissed) {
+        List<FollowUp> found = new ArrayList<>();
+        List<Long> boxes = inbox.visibleMailboxes(me).stream().map(box -> box.id).toList();
+        if (boxes.isEmpty()) return found;
+        java.time.LocalDate today = java.time.LocalDate.now(InboxService.ZONE);
+        /* A task that hangs on the conversation says someone has it in hand. */
+        Set<Long> withTask = new HashSet<>(em.createQuery("select t.threadId from InboxTaskEntity t where t.doneAt is null and t.threadId is not null", Long.class)
+                .getResultList());
+        for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>find("mailboxId in ?1 and kind = 'CONVERSATION' and lastDirection = 'IN' "
+                        + "and (state = 'OPEN' or (state = 'WAITING' and followUpOn <= ?2)) and lastInboundAt < ?3 and lastInboundAt > ?4 order by lastInboundAt",
+                boxes, today, now.minus(Duration.ofDays(WAITING_DAYS)), now.minus(Duration.ofDays(30))).page(0, 40).list()) {
+            if (found.size() >= 10) break;
+            String key = "MAIL_WAITING:" + thread.id + ":" + thread.lastInboundAt.getEpochSecond();
+            if (dismissed.contains(key) || withTask.contains(thread.id)) continue;
+            InboxDirectory.Party party = thread.partyId == null ? null : directory.party(thread.partyType, thread.partyId);
+            found.add(new FollowUp(key, "MAIL_WAITING", party == null ? null : new InboxDtos.Party(party.type(), party.id(), party.name()), null, null,
+                    (int) Duration.between(thread.lastInboundAt, now).toDays(), null, thread.id, thread.language, thread.lastInboundAt,
+                    thread.counterpartEmail, null, party == null ? thread.counterpartName : party.name(), thread.subject));
         }
         return found;
+    }
+
+    /** Customers past their usual time between two invoices, without an open quote, a task about it or recent mail. */
+    @SuppressWarnings("unchecked")
+    private List<FollowUp> reorders(Instant now, Set<String> dismissed) {
+        Map<Long, List<java.time.LocalDate>> days = new HashMap<>();
+        /* A sales partner settles, it does not order: its invoices say nothing about a next order. */
+        for (Object[] row : (List<Object[]>) em.createNativeQuery("select o.customerid, o.orderdate from sales_order o join customer c on c.id = o.customerid "
+                + "where o.deleted_at is null and o.doctype = 'FACTUUR' and o.status in ('UITGEREIKT', 'BETAALD') and o.orderdate is not null "
+                + "and coalesce(o.partner_settlement, false) = false and coalesce(c.partner, false) = false").getResultList()) {
+            java.time.LocalDate day = row[1] instanceof java.sql.Date date ? date.toLocalDate() : (java.time.LocalDate) row[1];
+            days.computeIfAbsent(((Number) row[0]).longValue(), ignored -> new ArrayList<>()).add(day);
+        }
+        if (days.isEmpty()) return List.of();
+        Set<Long> talking = new HashSet<>();
+        for (Object value : em.createNativeQuery("select distinct customerid from sales_order where deleted_at is null and coalesce(doctype, 'OFFERTE') = 'OFFERTE' "
+                + "and status in ('VERZONDEN', 'BEKEKEN', 'WIJZIGING_GEVRAAGD') and customerid is not null").getResultList()) {
+            talking.add(((Number) value).longValue());
+        }
+        for (Object[] row : (List<Object[]>) em.createQuery("select t.partyId, max(t.lastMessageAt) from InboxThreadEntity t "
+                + "where t.partyType = 'CUSTOMER' group by t.partyId").getResultList()) {
+            if (((Instant) row[1]).isAfter(now.minus(Duration.ofDays(14)))) talking.add(((Number) row[0]).longValue());
+        }
+        Set<Long> withTask = new HashSet<>(em.createQuery("select t.partyId from InboxTaskEntity t where t.doneAt is null and t.partyType = 'CUSTOMER' "
+                + "and t.source = 'REORDER_DUE'", Long.class).getResultList());
+        java.time.LocalDate today = java.time.LocalDate.now(InboxService.ZONE);
+        List<FollowUp> found = new ArrayList<>();
+        for (Map.Entry<Long, List<java.time.LocalDate>> entry : days.entrySet()) {
+            InboxRelations.Cadence cadence = InboxRelations.cadence(entry.getValue(), today);
+            if (!cadence.due() || talking.contains(entry.getKey()) || withTask.contains(entry.getKey())) continue;
+            java.time.LocalDate last = entry.getValue().stream().max(java.time.LocalDate::compareTo).orElseThrow();
+            String key = "REORDER_DUE:" + entry.getKey() + ":" + last;
+            InboxDirectory.Party party = directory.party(InboxDirectory.CUSTOMER, entry.getKey());
+            if (party == null || dismissed.contains(key)) continue;
+            InboxDirectory.Extra extra = directory.extra(party.key());
+            found.add(new FollowUp(key, "REORDER_DUE", new InboxDtos.Party(party.type(), party.id(), party.name()), null, null, cadence.daysSince(), null,
+                    null, extra == null ? null : extra.language(), last.atStartOfDay(InboxService.ZONE).toInstant(), party.email(), cadence.everyDays(),
+                    party.name(), null));
+        }
+        found.sort(Comparator.comparing(FollowUp::days));
+        return found.size() > 10 ? found.subList(0, 10) : found;
     }
 
     @Transactional
@@ -162,7 +236,8 @@ public class InboxFollowUps {
         for (Candidate candidate : candidates) {
             try {
                 SalesOrder document = service.get(candidate.documentId());
-                totals.put(candidate.documentId(), service.priceAll(List.of(document)).get(0).totals().totalInclVat());
+                /* Excl. VAT, like the Pijplijn and a card's open quotes: one quote reads the same on every CRM screen. */
+                totals.put(candidate.documentId(), service.priceAll(List.of(document)).get(0).totals().total());
             } catch (RuntimeException unpriced) {
                 LOG.debugf("Inbox: voorstel bij document %d zonder bedrag", candidate.documentId());
             }

@@ -42,6 +42,7 @@ public class InboxTasks {
     @Inject InboxDirectory directory;
     @Inject AdminIdentityProvider names;
     @Inject EntityManager em;
+    @Inject jakarta.enterprise.event.Event<InboxPush.TaskAssigned> assigned;
 
     @Transactional
     public TaskPage list(String view, String owner, String partyType, Long partyId, Long threadId) {
@@ -152,6 +153,8 @@ public class InboxTasks {
         row.createdAt = now;
         row.updatedAt = now;
         row.persist();
+        /* A task given to a colleague: their phone hears it once this is stored. */
+        if (row.assignee != null && !row.assignee.equals(me)) assigned.fire(new InboxPush.TaskAssigned(row.id, row.assignee, me));
         return dtos(List.of(row), me).get(0);
     }
 
@@ -164,6 +167,7 @@ public class InboxTasks {
         if (patch == null) patch = Map.of();
         LocalDate dueBefore = row.dueOn;
         String timeBefore = row.dueTime;
+        String assigneeBefore = row.assignee;
         if (patch.containsKey("title")) row.title = title(text(patch.get("title")));
         if (patch.containsKey("detail")) row.detail = detail(text(patch.get("detail")));
         if (patch.containsKey("dueOn")) row.dueOn = date(patch.get("dueOn"));
@@ -185,6 +189,9 @@ public class InboxTasks {
             }
         }
         if (!Objects.equals(dueBefore, row.dueOn) || !Objects.equals(timeBefore, row.dueTime)) row.remindedAt = null;
+        if (row.assignee != null && !row.assignee.equals(assigneeBefore) && !row.assignee.equals(me) && row.doneAt == null) {
+            assigned.fire(new InboxPush.TaskAssigned(row.id, row.assignee, me));
+        }
         row.updatedAt = Instant.now();
         return dtos(List.of(row), me).get(0);
     }
