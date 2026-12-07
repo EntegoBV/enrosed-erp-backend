@@ -2488,6 +2488,9 @@ source's rule, so an invoice of a MIXED quote stays MIXED).
   3D tuning never touches the counting steps. The count is not monotone either (a few cartons more can take a pallet
   less), so nothing promises "+N past" under PACKED. `PalletCalculator.fullLoad` (2026-11-27, the catalogue's full
   carrier) is NOT on that path: no document counts with it; it only asks the packer for one full pallet.
+  `LoadPlacer` (2026-12-07, the website's load plan, "Klantlading" below) replays PACKED outside the path: it packs
+  again and keeps the result only where it equals the counted carriers; when the path gets a new rule (PACKED_2),
+  LoadPlacer follows or answers UNIT.
 - The floor is an INPUT of that path, like the profile and the height, and since 2026-11-26 it may carry a spill
   ("Spill per document" below). `fit` (`PalletCalculator.standing`) and `PalletPacker.deck` read the spec's LOAD floor
   (`PalletSpec.loadLengthCm()` / `loadWidthCm()`: the nominal floor plus the document's own spill at both ends of an
@@ -4314,3 +4317,129 @@ portrait in the family of the purchase order PDF v2 (`partner-pakbon.html`, `Cat
   confirmedNetEur) from `PartnerSalesStaffService.partnerSummary(customerId)`, the staff summary's open-part rule for
   one partner, over all his meldingen (the `reports` list holds only the 10 newest). The pakbon's m³, sizes and kg round
   half up (`DecimalFormat` defaults to half-even: 0,125 m³ printed 0,12 where the portal shows 0,13).
+
+## Klantlading: the load plan of the website's quote page (2026-12-07)
+
+Emre: "De pallet bekijken moet ook zo gevuld kunnen worden enzo en bekekijn enzo op offerte systeem website voor de
+klant ook deense kar en meteen 3d versie tonen aan hun ofso als ze klkken ofso etc...". On the website's quote / order
+page the customer sees how the basket loads on pallets, as full as the ERP counts it, can look at the same selection on
+Deense karren, and opens it in 3D. One truth: the server lays the load out with the very steps that count an
+estimate's pallets and the website only draws the answer (no packer and no capacity arithmetic in the website). The
+backend's part is one route.
+- **Route**: `POST /api/v1/public/quotes/load` (`PublicQuoteResource.load`; anonymous, `@PermitAll`, `@Blocking`,
+  `Cache-Control: no-store`). One route for everybody, logged in or not: it reads no customer and answers no price, no
+  stock, no cost and NO WEIGHT (omdoos weights are on no public route and a third of the website products has none;
+  omdoos sizes are public already, `GET /api/v1/public/catalog`). No form token, no Turnstile, no idempotency (it
+  creates nothing) and never through `PublicQuotePriceVisibility` (it holds no price). No twin under
+  `/api/v1/public/account/…`: a guarded route writes a `customer_login_event` per call. Nothing is stored, cached or
+  logged per call beyond the rate bucket.
+- **Body and rate**: the method carries its OWN `@PublicFormBodyLimited(maxBytes = 64 * 1024, body =
+  PublicQuoteDtos.LoadRequest.class)`; the class-level annotation picks the pre-parse class by method name and would
+  read this body as a SubmitRequest. A new rate action `PublicFormAction.QUOTE_LOAD(300, 60)` through `checkIp`, never
+  `QUOTE_PREVIEW`: the page asks on basket changes and must not eat the estimates' 60 a minute (it is in the "0" arm
+  of `emailLimit()`; no schema change). The bucket is per client identity, so one for the whole site unless
+  `TRUST_RAILWAY_X_REAL_IP` is true on Railway; a full bucket only ever starves the load plan, never an estimate.
+- **Errors**, through the existing mappers: 422 `VALIDATION_ERROR` with the estimate's own item codes (`items:
+  REQUIRED | TOO_MANY | TOO_MANY_CARTONS`, `items[n].productId: REQUIRED | DUPLICATE | NOT_ORDERABLE`, `items[n]:
+  INVALID`, `items[n].cartons: OUT_OF_RANGE | TOO_LARGE`, `items[n].quantity: OUT_OF_RANGE | TOO_LARGE`) plus `carrier:
+  UNSUPPORTED`, all in one map; 429 `RATE_LIMITED` + `Retry-After`; 413 `PAYLOAD_TOO_LARGE`; 400 `INVALID_REQUEST`. A
+  `BusinessRuleException` never leaves as its Dutch sentence: the resource answers 409 `LOAD_UNAVAILABLE`.
+- **Request** `LoadRequest(String carrier, List<ItemRequest> items, Boolean full)`: `carrier` "PALLET" (also null or
+  blank; read trimmed, in any case) or "DEENSE_KAR"; `items` exactly as an estimate takes them, with the estimate's
+  caps (100 lines, 10,000 per carton line, 20,000 cartons); `full: true` asks the boxes of more carriers (the caps
+  below).
+- **Answer** `LoadResponse(carrier, floor, count, cartons, products, units, unplaced, boxesCapped)`, allow-list
+  records nested in `PublicQuoteDtos`:
+  - `floor` = `LoadFloor(lengthCm, widthCm, baseHeightCm, maxHeightCm, spillLengthCm, spillWidthCm)`: the carrier as
+    documents print it (120 × 80 / 14,4 / 260; 127 × 54,5 / 16,5 / 230) and the EFFECTIVE allowance per edge this
+    count loaded with: 0 where the count used the nominal floor (the guard "a spill never costs a pallet"), and along
+    the length of a Deense kar always 0.
+  - `count`: the carriers; for PALLET what `shipping.pallets` of an estimate of the same items says. `cartons`: the
+    omdozen standing on them. `units.size() == count`.
+  - `products` = `LoadProduct(productId, lengthCm, widthCm, heightCm)`: only the products that stand on a carrier, in
+    line order, with the omdoos sizes as stored.
+  - `units` = `LoadUnit(cartons, heightCm, layout, items, boxes)`, one per carrier in loading order. `layout`:
+    "PACKED" (the boxes are the whole load as the count packed it), "UNIT" (this carrier's omdozen packed on their
+    own) or null (no picture). `heightCm` includes the base, one decimal: the count's own (`AutoPallet.heightCm`)
+    for PACKED and without a picture, base + the top of the drawn load for UNIT. `items` = `LoadItem(productId,
+    cartons)` in the order the layout laid them (the count's order without a picture). `boxes`: null without a layout
+    or past the drawing cap, else one `int[6]` per omdoos.
+  - A box is `{product, x, y, z, up, turned}`: `product` the index into `products`; `x, y, z` the lowest corner in
+    hundredths of a cm, x along the floor's length and z along its width from the corner of the NOMINAL floor (so as
+    low as minus the spill), y up from the floor's surface; `up` 0 upright, 1 on its long side (the width stands), 2
+    on its end (the length stands); `turned` 1 for a quarter turn on the floor. Outer size from the product's L, W, H
+    as `PalletPacker.shapesOf` has it: `a = up==2 ? H : L; b = up==1 ? H : W; c = up==1 ? W : up==2 ? L : H; dx =
+    turned ? b : a; dz = turned ? a : b; dy = c`.
+  - `unplaced` = `LoadLeft(productId, cartons, reason)`, each product once, in line order: "NO_SIZE" (omdoos sizes
+    missing), "NO_FIT" (sizes known but `fit` is 0 on this carrier: too large, too high or too heavy), both with the
+    cartons the pricing counted; "NO_CONTENT" (a carton item whose carton content is unknown, priced as nothing) with
+    the cartons that were asked. So `cartons` + the NO_SIZE and NO_FIT cartons = `shipping.cartons` of the estimate;
+    NO_CONTENT is in neither. Read from the product itself, not from `Validation` (its lists hold SKUs and do not
+    split the reasons). A basket whose products all stand on no carrier answers `count` 0 with empty `units`.
+  - `boxesCapped`: one or more units have a layout but no boxes, only because of the drawing cap.
+- **The count** (`PublicQuoteService.load`): the items go through `prepareItems`, the item loop of `prepare` taken out
+  as it was (every estimate reads its basket through it too). Then ONE call of `pricing.price`, the method every
+  estimate counts with, on a draft as `draft(...)` makes it: CONCEPT, `LoadMode.PALLETS`, no hand pallets, one line
+  per item, a pick-up (`FreightPricingStrategy.PICKUP`, so no destination is needed and no freight is priced); the
+  context holds only the carrier's spec (`settings.pallet()`, or `settings.standardKar()` with the draft's profile
+  `DEENSE_KAR` too) and `PalletCountRule.forNew()`: no country, customer, VAT result or carrier, empty tier lists.
+  The pallet figures follow from the lines, the products, the spec, the rule, the load mode and hand pallets alone
+  (`floorFor`, the line loop, the count). Only `totals.palletsAutomatic / autoPallets / palletSpillCm /
+  palletBaseHeightCm / palletMaxHeightCm` and the lines' product and cartons are read; no money field is.
+  The floor the count chose: the spec itself when `totals.palletSpillCm` is above 0, else `spec.withSpill(null, false)`.
+- **The places** (`LoadPlacer`, pure and static, in `be.enrosed.sales.application` for `Load.placeable()`): the count
+  keeps no places (they are a local of `packedPallets`), so the packer is asked again and its answer is kept only
+  where it is the counted load.
+  - PACKED: the loads built as `SalesPricingCalculator.loadOn` builds them (`fit` first, ALWAYS before any
+    `PalletPacker.units`: an absurd size overflows there), the kinds as `packedPallets` builds them (placeable loads
+    per product in line order, one kind per size `length|width|height` in hundredths as stored, numbered from 1 in
+    order of first appearance, the heaviest product's weight, every side), `PalletPacker.pack(kinds, deck(floor),
+    autoPallets.size())`, each box handed to the first product of its size that still has omdozen. ACCEPTED only when
+    nothing is left, the pallets are as many as `autoPallets` and EVERY pallet holds exactly that `AutoPallet`'s
+    products and cartons, in its order. The packer has no randomness, so that run is then the counted run. Places
+    are the packer's minus the nominal floor's corner (`units(lengthSpillCm)`, `units(widthSpillCm)`).
+  - UNIT: otherwise the count stood on the layout in whole layers (`packedPallets` gave way to `mixedPallets` or
+    `separatePallets`), which has no places. Each listed carrier's omdozen are packed on one deck on their own (the
+    same kind-building, the weight the heaviest of the products on THAT carrier, `pack(kinds, deck, 1)`); all on: that
+    run is its picture and its top its height. Not all on (the packer is a search and only loads a rectangle that is
+    carried in full, while the count's whole layers need not rest that way): `layout` null, its products and the
+    count's height still answered. No layer geometry of our own: a carrier is drawn only as the packer itself placed
+    it.
+  - It REPEATS about 40 lines of `loadOn` and `packedPallets` on purpose (the counting path stays frozen: not a line
+    of `PalletPacker`, `PalletCalculator` or `SalesPricingCalculator` changed). The comparison guards the copy: a
+    drift shows as UNIT or as no picture, never as a wrong picture.
+- **Drawing caps** (`LOAD_UNITS`, `LOAD_BOXES`): without `full` boxes for `units[0..5]` and at most 600 boxes, with
+  `full: true` for `units[0..39]` and at most 2,500. The first carrier that does not fit the box budget ends the
+  drawing: it and every later one keep their `layout` word, get `boxes` null, and `boxesCapped` is true. The units
+  themselves are never cut (`units.size() == count`).
+- **View only**: the Deense kar here is for looking. Website requests and orders stay EURO, their estimate, freight
+  and stored documents do not change, and customers never choose a kar. The kar count is what a Deense kar DOCUMENT
+  would count (the pricing path on the standard kar, guard and MIXED cap included), which can be lower than the ERP's
+  own "Alleen bekijken" look (a straight packer run). No load plan for an order being changed: that counts by the
+  stored order's own rule, height and spill, which this route does not know (the website shows none there).
+- Release order: backend first, website after. The website reads a 404 on the route as "this backend has no load
+  plan" and shows nothing, so either order is safe. No entity, table, migration, property or Railway variable.
+- Checked 2026-12-07 by build and throwaway drivers outside the repository, GitHub main (9930ddd) and this round as
+  two jars on one private copy of the production data (65 website products, 21 omdoos sizes). Estimates unchanged:
+  3,400 random `/quotes/preview` requests (2,163 valid; 1,237 breaking a rule or the JSON, every item code among
+  them but `items[n].quantity: TOO_LARGE`, which was compared by hand) and the 3,500 estimates of the load run
+  answer the same status and bytes on both, as does `/quotes/configuration` in the nine languages. 3,500 random
+  baskets (1 to 12 products, up to 3,306 omdozen, up to 224 europallets or 487 karren): `load(PALLET).count` =
+  `shipping.pallets` and the carton rule in every one, also per product. Geometry of the 14,000 answers (both
+  carriers, with and without `full`; 1,717,400 boxes): every box in whole hundredths inside the load floor and the
+  height, none overlapping, none floating, the items the boxes, base + top = `heightCm` to the decimal; no fault.
+  Shares: europallet baskets all PACKED 3,488 of 3,500 (2,247 of the 2,250 with at most 6 pallets; of the 12 others 3
+  are drawn UNIT throughout, 9 have a pallet without a picture); kar baskets all PACKED 3,231 of 3,492 (2,009 of the
+  2,042 with at most 6 karren; above 6 karren 1,222 of 1,450, 103 UNIT throughout, 125 with a kar without a picture).
+  A count of ONE carrier that fell back never has a picture (its own run is the refused run). Time on this Mac,
+  median / p95 / max in ms: the estimate 15.9 / 25.7 / 107, a load at most 12.8 / 22.4 / 104 over both carriers,
+  with or without `full` (a second run, while other work kept the machine busy: 19.7 / 51 / 916 against 16.4 / 47 /
+  603; a load takes about 0.8 of an estimate in both). Nearly all of a small call is the read of all products
+  (`websiteOrderableProducts`, a family lookup per product): a load of one product 11.0 ms, a refused one that only
+  read the products 10.9 ms, the rate bucket alone 0.7 ms. Bytes of a load: median 1.8 to 1.9 kB, p95 20 to 23 kB
+  (35 kB with `full`), max 61 kB (70 kB with `full`); baskets of at most 6 europallets median 1.3 kB, max 12 kB.
+  At the input cap (20,000 omdozen) 50 to 160 ms and 31 to 198 kB: the units are never cut (1,572 karren there). In
+  memory, on hand-made products the copy does not have: NO_SIZE, NO_CONTENT, an omdoos of 800 kg and a size of
+  8712345678901 cm (NO_FIT, no overflow); and 4,500 baskets against a full Belgian delivery document on the same
+  carrier (country tariff, on a kar Vast bedrag, tiers, VAT, the document's stored height and spill): the same count,
+  carriers, items, heights and floor in all, on both carriers.

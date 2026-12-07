@@ -3,6 +3,8 @@ package be.enrosed.publicform;
 /** Separate rate-limit surfaces; previews never share a submission budget. */
 public enum PublicFormAction {
     QUOTE_PREVIEW(60, 60),
+    /** The load plan of the quote page, asked on basket changes: a budget of its own, so it never eats the estimates'. */
+    QUOTE_LOAD(300, 60),
     QUOTE_SUBMIT(5, 3_600),
     CONTACT_SUBMIT(10, 3_600),
     ACCOUNT_REQUEST_SUBMIT(5, 3_600),
@@ -49,7 +51,7 @@ public enum PublicFormAction {
 
     public int emailLimit() {
         return switch (this) {
-            case QUOTE_PREVIEW, ACCOUNT_LINK_REQUEST, ACCOUNT_LOGIN, ACCOUNT_ACTIVATE,
+            case QUOTE_PREVIEW, QUOTE_LOAD, ACCOUNT_LINK_REQUEST, ACCOUNT_LOGIN, ACCOUNT_ACTIVATE,
                  ACCOUNT_QUOTE_READ, ACCOUNT_NOTICE_HOUR, ACCOUNT_NOTICE_DAY, ACCOUNT_CHALLENGE,
                  ACCOUNT_ORDER_READ, ACCOUNT_ORDER_DEFAULTS, ACCOUNT_ORDER_WRITE, ACCOUNT_ORDER_PDF,
                  ACCOUNT_PRICE_READ, PARTNER_LOGIN, PARTNER_CUSTOMER_SEARCH -> 0;

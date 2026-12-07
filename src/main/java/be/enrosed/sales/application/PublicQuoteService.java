@@ -2,6 +2,7 @@ package be.enrosed.sales.application;
 
 import be.enrosed.catalog.application.ProductService;
 import be.enrosed.catalog.application.StockService;
+import be.enrosed.catalog.domain.Dimensions;
 import be.enrosed.catalog.domain.OrderSteps;
 import be.enrosed.catalog.domain.Packaging;
 import be.enrosed.catalog.domain.Product;
@@ -42,6 +43,17 @@ public class PublicQuoteService {
     private static final int MAX_CARTONS_PER_LINE = 10_000;
     private static final int MAX_TOTAL_CARTONS = 20_000;
     private static final int MAX_PIECES_PER_LINE = 1_000_000;
+    /** The carrier words of the load plan. */
+    private static final String LOAD_PALLET = "PALLET";
+    private static final String LOAD_KAR = "DEENSE_KAR";
+    /** Why a carton item stands on no carrier of the load plan: its carton content is unknown, so nothing was counted. */
+    private static final String LOAD_NO_CONTENT = "NO_CONTENT";
+    /** The load plan draws the first carriers only: so many carriers and so many boxes at most. */
+    private static final int LOAD_UNITS = 6;
+    private static final int LOAD_BOXES = 600;
+    /** The same caps when the caller asks the full plan. */
+    private static final int LOAD_UNITS_FULL = 40;
+    private static final int LOAD_BOXES_FULL = 2_500;
     private static final Pattern EMAIL = Pattern.compile(
             "^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+$",
             Pattern.CASE_INSENSITIVE);
@@ -184,6 +196,80 @@ public class PublicQuoteService {
         return toResponse(prepare(request == null ? null : new PreviewRequest(
                 request.language(), request.fulfillment(), customer.vatNumber(),
                 request.destination(), request.items(), request.pickupLocationId()), false, null, customerId));
+    }
+
+    /**
+     * The load plan of a basket: the pallets or Deense karren it counts and where every outer carton
+     * stands, for the quote page's picture. For anyone, logged in or not: it reads no customer and
+     * answers no price, stock or weight.
+     *
+     * The carriers are counted by the one method every estimate counts with (SalesPricingCalculator.price),
+     * on a pick-up draft of the same lines: the pallet figures follow from the lines, the products, the
+     * carrier's spec, the count rule, the load mode and hand pallets alone, so no country, customer, VAT
+     * result, shipping organisation or discount tier is needed and no freight is priced. PALLET counts on
+     * the standard europallet with the rule of a new document, as an estimate of a request or a new order
+     * does, so its count is that estimate's shipping.pallets. DEENSE_KAR counts what a Deense kar
+     * document would: the same path on the standard kar. That is a view only: website requests and
+     * orders stay on europallets. Only the pallet figures of the pricing are read; LoadPlacer adds the
+     * places, and only where they are the counted load.
+     */
+    public LoadResponse load(LoadRequest request) {
+        Map<String, String> errors = new LinkedHashMap<>();
+        if (request == null) {
+            errors.put("request", "REQUIRED");
+            throw new PublicQuoteValidationException(errors);
+        }
+        String word = isBlank(request.carrier()) ? LOAD_PALLET : request.carrier().trim().toUpperCase(Locale.ROOT);
+        boolean kar = word.equals(LOAD_KAR);
+        if (!kar && !word.equals(LOAD_PALLET)) errors.put("carrier", "UNSUPPORTED");
+        List<PreparedItem> items = prepareItems(request.items(), errors);
+        if (!errors.isEmpty()) throw new PublicQuoteValidationException(errors);
+
+        PalletSpec standard = kar ? settings.standardKar() : settings.pallet();
+        List<SalesOrderLine> lines = items.stream()
+                .map(item -> new SalesOrderLine(null, item.product.id(), item.quantityPieces, null, null, null))
+                .toList();
+        /* The draft's profile is the kar too: pricing reads the freight rules from the order, the count from the context. */
+        SalesOrder draft = draft(null, null, FreightPricingStrategy.PICKUP, Fulfillment.PICKUP, lines, null,
+                FreightState.BEREKEND, kar ? PalletProfile.DEENSE_KAR : PalletProfile.EURO_120X80);
+        Map<Long, Product> byId = items.stream()
+                .map(item -> item.product).collect(Collectors.toMap(Product::id, Function.identity()));
+        PricedOrder priced = pricing.price(draft, byId, new SalesPricingCalculator.Context(
+                null, null, standard, List.of(), List.of(), null, null, null, PalletCountRule.forNew()));
+        PricedOrder.Totals totals = priced.totals();
+        /* The floor the count chose: the standard one with its spill, or without it where the spill would have cost a carrier. */
+        PalletSpec floor = totals.palletSpillCm().signum() > 0 ? standard : standard.withSpill(null, false);
+        boolean full = Boolean.TRUE.equals(request.full());
+        LoadPlacer.Plan plan = LoadPlacer.place(
+                priced.lines().stream()
+                        .map(line -> new LoadPlacer.Line(line.productId(), byId.get(line.productId()).carton(), line.cartons()))
+                        .toList(),
+                floor, totals.autoPallets(), full ? LOAD_UNITS_FULL : LOAD_UNITS, full ? LOAD_BOXES_FULL : LOAD_BOXES);
+
+        List<LoadProduct> loaded = plan.products().stream().map(productId -> {
+            Dimensions size = byId.get(productId).carton().dimensions();
+            return new LoadProduct(productId, size.lengthCm(), size.widthCm(), size.heightCm());
+        }).toList();
+        List<LoadUnit> units = plan.units().stream().map(unit -> new LoadUnit(
+                unit.items().stream().mapToInt(LoadPlacer.Item::cartons).sum(), unit.heightCm(), unit.layout(),
+                unit.items().stream().map(item -> new LoadItem(item.productId(), item.cartons())).toList(),
+                unit.boxes())).toList();
+        /* What stands on no carrier, in line order. A carton item whose content is unknown was priced as nothing:
+           it is answered with the cartons that were asked. */
+        Map<Long, LoadPlacer.Left> left = plan.left().stream()
+                .collect(Collectors.toMap(LoadPlacer.Left::productId, Function.identity()));
+        List<LoadLeft> unplaced = new ArrayList<>();
+        for (PreparedItem item : items) {
+            LoadPlacer.Left without = left.get(item.product.id());
+            if (!item.quantityKnown) unplaced.add(new LoadLeft(item.product.id(), item.cartons, LOAD_NO_CONTENT));
+            else if (without != null) unplaced.add(new LoadLeft(without.productId(), without.cartons(), without.reason()));
+        }
+        return new LoadResponse(kar ? LOAD_KAR : LOAD_PALLET,
+                new LoadFloor(floor.lengthCm(), floor.widthCm(), totals.palletBaseHeightCm(), totals.palletMaxHeightCm(),
+                        floor.lengthSpillCm() == null ? BigDecimal.ZERO : floor.lengthSpillCm(),
+                        floor.widthSpillCm() == null ? BigDecimal.ZERO : floor.widthSpillCm()),
+                totals.palletsAutomatic(), units.stream().mapToInt(LoadUnit::cartons).sum(),
+                loaded, units, unplaced, plan.capped());
     }
 
     /** Read-only validation used before challenge verification and e-mail rate consumption. */
@@ -974,6 +1060,15 @@ public class PublicQuoteService {
                              FreightPricingStrategy strategy, Fulfillment fulfillment,
                              List<SalesOrderLine> lines, Customer customer,
                              FreightState freightState) {
+        return draft(countryCode, carrier, strategy, fulfillment, lines, customer, freightState,
+                PalletProfile.EURO_120X80);
+    }
+
+    /** {@code profile}: what the draft loads on. Every estimate is a europallet; only the load plan asks the Deense kar. */
+    private SalesOrder draft(String countryCode, Carrier carrier,
+                             FreightPricingStrategy strategy, Fulfillment fulfillment,
+                             List<SalesOrderLine> lines, Customer customer,
+                             FreightState freightState, PalletProfile profile) {
         LocalDate today = LocalDate.now();
         return new SalesOrder(null, "PUBLIC-PREVIEW", null, countryCode,
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT,
@@ -981,7 +1076,7 @@ public class PublicQuoteService {
                 MarkupMode.PRODUCT, settings.defaultMarkupPct(), null, null,
                 null, null, null, 0, null, null, null, null,
                 DeliveryTermsState.VOLLEDIG, freightState, null,
-                LoadMode.PALLETS, PalletProfile.EURO_120X80, null,
+                LoadMode.PALLETS, profile, null,
                 strategy, null, carrier == null ? null : carrier.id(), null,
                 DocumentType.OFFERTE, null, null, null, null, lines, List.of());
     }
