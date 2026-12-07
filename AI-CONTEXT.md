@@ -4345,11 +4345,12 @@ backend's part is one route.
   REQUIRED | TOO_MANY | TOO_MANY_CARTONS`, `items[n].productId: REQUIRED | DUPLICATE | NOT_ORDERABLE`, `items[n]:
   INVALID`, `items[n].cartons: OUT_OF_RANGE | TOO_LARGE`, `items[n].quantity: OUT_OF_RANGE | TOO_LARGE`) plus `carrier:
   UNSUPPORTED`, all in one map; 429 `RATE_LIMITED` + `Retry-After`; 413 `PAYLOAD_TOO_LARGE`; 400 `INVALID_REQUEST`. A
-  `BusinessRuleException` never leaves as its Dutch sentence: the resource answers 409 `LOAD_UNAVAILABLE`.
+  `BusinessRuleException` never leaves as its Dutch sentence: the resource answers 409 `LOAD_UNAVAILABLE`. A valid
+  basket above the load plan's own ceiling answers 422 `items: TOO_MANY_CARTONS` on its own (Ceiling, below).
 - **Request** `LoadRequest(String carrier, List<ItemRequest> items, Boolean full)`: `carrier` "PALLET" (also null or
   blank; read trimmed, in any case) or "DEENSE_KAR"; `items` exactly as an estimate takes them, with the estimate's
-  caps (100 lines, 10,000 per carton line, 20,000 cartons); `full: true` asks the boxes of more carriers (the caps
-  below).
+  caps (100 lines, 10,000 per carton line, 20,000 cartons) and under them a ceiling of the load plan's own (below);
+  `full: true` asks the boxes of more carriers (the caps below).
 - **Answer** `LoadResponse(carrier, floor, count, cartons, products, units, unplaced, boxesCapped)`, allow-list
   records nested in `PublicQuoteDtos`:
   - `floor` = `LoadFloor(lengthCm, widthCm, baseHeightCm, maxHeightCm, spillLengthCm, spillWidthCm)`: the carrier as
@@ -4414,20 +4415,22 @@ backend's part is one route.
   `full: true` for `units[0..39]` and at most 2,500. The first carrier that does not fit the box budget ends the
   drawing: it and every later one keep their `layout` word, get `boxes` null, and `boxesCapped` is true. The units
   themselves are never cut (`units.size() == count`), so these caps bound the boxes only.
-- **Cost at the input caps** (measured 2026-12-07 on this Mac, the jar over HTTP): the cost follows the CARRIERS,
-  not the omdozen. Dense omdozen (10,000 of 24 × 24 × 24 with 10,000 of 56 × 47 × 10,5: 174 europallets, 313 karren)
-  take 44 to 57 ms and answer 31 to 85 kB. The worst found: 2 × 10,000 omdozen of 81 × 81 × 39 cm, which go two on a
-  kar, count 10,000 karren: 1.55 to 1.6 s for an answer of 1.02 MB with 10,000 units (on europallets 2,223 pallets,
-  0.42 to 0.47 s, 228 kB: the time of their estimate). The costliest europallet basket found (10,000 of 90 × 60 × 73
-  with 10,000 of 81 × 81 × 39: 3,112 pallets): 0.78 to 0.85 s and 319 kB, again its estimate's time. Time and memory
-  grow with the SQUARE of the carriers and nearly all of it is `pricing.price`, the frozen count (`mixedPallets`
-  looks along every carrier for each layer, and the spill guard counts twice); `LoadPlacer.place` is at most 24 ms of
-  it. In memory, one omdoos size on karren: 1,250 karren 32 ms and 130 MB allocated, 2,500 karren 138 ms and 0.5 GB,
-  5,000 karren 478 ms and 1.95 GB, 10,000 karren 1.57 s and 7.7 GB, all short-lived. The route has NO ceiling of its
-  own (its input caps are the estimate's), so with 300 calls a minute one client identity can ask about nine times
-  the processor time the estimates' 60 a minute can (0.8 to 0.9 s each at their worst). A ceiling for this route
-  alone (refusing a basket above so many omdozen or carriers with `items: TOO_MANY_CARTONS`) was proposed in review
-  on 2026-12-07 and is NOT built: that decision is still to take.
+- **Ceiling** (`LOAD_MAX_CARTONS` = 2,500, as many omdozen as the full plan can draw): a basket of more omdozen,
+  counted as the pricing counts a line (`Carton.cartonsFor` of the line's quantity), answers 422 `items:
+  TOO_MANY_CARTONS` before anything is counted: the estimate's own code and body, which the website reads as "no load
+  plan for this basket". The estimate of the same basket still answers; under the ceiling nothing changes. WHY: the
+  cost follows the CARRIERS, and time and memory grow with their SQUARE. Nearly all of it is `pricing.price`, the
+  frozen count (`mixedPallets` looks along every carrier for each layer, and the spill guard counts twice);
+  `LoadPlacer.place` is at most 24 ms. Measured 2026-12-07 on this Mac WITHOUT the ceiling, at the estimate's caps:
+  2 × 10,000 omdozen of 81 × 81 × 39 cm, which go two on a kar, count 10,000 karren and took 1.55 to 1.6 s for an
+  answer of 1.02 MB; in memory, one omdoos size on karren, 1,250 karren 32 ms and 130 MB allocated, 2,500 karren
+  138 ms and 0.5 GB, 5,000 karren 478 ms and 1.95 GB, 10,000 karren 1.57 s and 7.7 GB, all short-lived. This route is
+  asked on basket changes with 300 calls a minute a client identity, where the estimates have 60 (0.8 to 0.9 s each
+  at their worst). WITH the ceiling the costliest call found is 2,500 omdozen of that size on karren (1,250 karren):
+  46 to 54 ms and 129 kB; the bound is 2,500 carriers (one omdoos a carrier, which no product does): 138 ms and
+  257 kB. The same count closes a hole of the estimate's cap for this route: a product sold per piece whose carton
+  content is 0 (the ERP refuses to save one) counts as ONE carton toward the estimate's 20,000 while the pricing
+  counts one a piece. The largest real order of the copy has 519 omdozen.
 - **View only**: the Deense kar here is for looking. Website requests and orders stay EURO, their estimate, freight
   and stored documents do not change, and customers never choose a kar. The kar count is what a Deense kar DOCUMENT
   would count (the pricing path on the standard kar, guard and MIXED cap included), which can be lower than the ERP's

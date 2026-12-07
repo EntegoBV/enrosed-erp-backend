@@ -2,6 +2,7 @@ package be.enrosed.sales.application;
 
 import be.enrosed.catalog.application.ProductService;
 import be.enrosed.catalog.application.StockService;
+import be.enrosed.catalog.domain.Carton;
 import be.enrosed.catalog.domain.Dimensions;
 import be.enrosed.catalog.domain.OrderSteps;
 import be.enrosed.catalog.domain.Packaging;
@@ -54,6 +55,12 @@ public class PublicQuoteService {
     /** The same caps when the caller asks the full plan. */
     private static final int LOAD_UNITS_FULL = 40;
     private static final int LOAD_BOXES_FULL = 2_500;
+    /**
+     * The most outer cartons a basket may hold to get a load plan: as many as the full plan can draw.
+     * Counting the carriers takes time and memory with the square of their number, and the quote page
+     * asks this route on every basket change: up to 300 times a minute per client, an estimate 60.
+     */
+    private static final int LOAD_MAX_CARTONS = 2_500;
     private static final Pattern EMAIL = Pattern.compile(
             "^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+$",
             Pattern.CASE_INSENSITIVE);
@@ -212,6 +219,9 @@ public class PublicQuoteService {
      * document would: the same path on the standard kar. That is a view only: website requests and
      * orders stay on europallets. Only the pallet figures of the pricing are read; LoadPlacer adds the
      * places, and only where they are the counted load.
+     *
+     * A basket of more than LOAD_MAX_CARTONS outer cartons is refused with items: TOO_MANY_CARTONS,
+     * the estimate's own code: the quote page then shows no plan, and the estimate itself still answers.
      */
     public LoadResponse load(LoadRequest request) {
         Map<String, String> errors = new LinkedHashMap<>();
@@ -224,6 +234,13 @@ public class PublicQuoteService {
         if (!kar && !word.equals(LOAD_PALLET)) errors.put("carrier", "UNSUPPORTED");
         List<PreparedItem> items = prepareItems(request.items(), errors);
         if (!errors.isEmpty()) throw new PublicQuoteValidationException(errors);
+        /* The ceiling, in the outer cartons the pricing will count for each line (Carton.cartonsFor). */
+        long cartons = 0;
+        for (PreparedItem item : items) {
+            Carton carton = item.product.carton() == null ? Carton.empty() : item.product.carton();
+            cartons += carton.cartonsFor(item.quantityPieces);
+        }
+        if (cartons > LOAD_MAX_CARTONS) throw new PublicQuoteValidationException(Map.of("items", "TOO_MANY_CARTONS"));
 
         PalletSpec standard = kar ? settings.standardKar() : settings.pallet();
         List<SalesOrderLine> lines = items.stream()
