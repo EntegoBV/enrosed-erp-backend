@@ -33,6 +33,7 @@ public class InboxSyncJob {
     void syncGmail() {
         if (!config.syncEnabled()) return;
         rematcher.rematchIfChanged();
+        rematcher.readInsights();
         if (!config.googleConfigured()) return;
         List<Long> ids = QuarkusTransaction.requiringNew().call(() -> InboxMailboxEntity.<InboxMailboxEntity>list(
                         "provider = ?1 and status = ?2 order by id", InboxMailboxEntity.GMAIL, InboxMailboxEntity.CONNECTED)
@@ -44,6 +45,7 @@ public class InboxSyncJob {
     void syncDemo() {
         if (!config.syncEnabled() || !config.demoAvailable()) return;
         rematcher.rematchIfChanged();
+        rematcher.readInsights();
         List<Long> ids = QuarkusTransaction.requiringNew().call(() -> InboxMailboxEntity.<InboxMailboxEntity>list(
                 "provider", InboxMailboxEntity.DEMO).stream().map(mailbox -> mailbox.id).toList());
         for (Long id : ids) runOnce(id, InboxMailboxEntity.DEMO);

@@ -36,6 +36,18 @@ public final class PushEntities {
         /** HTTP status of the most recent delivery attempt; null before the first. */
         public Integer lastStatus;
         public Instant lastAt;
+        /**
+         * Which app asked: null for the ERP, MAIL for the mail app (/mail), whose phones get the mail app's news and
+         * not the ERP's. prefs: what that app wants to hear (words separated by commas). environment: where the
+         * phone asked; the mail app only sends to phones that asked on this very environment, so a copy of
+         * production's rows on test never rings a real phone.
+         */
+        @Column(name = "app", length = 16)
+        public String app;
+        @Column(name = "prefs", length = 200)
+        public String prefs;
+        @Column(name = "environment", length = 64)
+        public String environment;
     }
 
     /**

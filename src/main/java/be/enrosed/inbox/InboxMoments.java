@@ -62,7 +62,7 @@ public class InboxMoments {
     /** How many recent contact forms are matched against the address book per question. */
     private static final int INQUIRY_SCAN = 500;
     /** ENR-2026-0001 (quote), VF-2026-0001 (invoice), CN-2026-0001 (credit note) and any series to come. */
-    private static final Pattern NUMBER = Pattern.compile("\\b[A-Z]{1,5}-20\\d{2}-\\d{3,6}\\b");
+    static final Pattern NUMBER = Pattern.compile("\\b[A-Z]{1,5}-20\\d{2}-\\d{3,6}\\b");
 
     private static final Map<String, String> KINDS = Map.ofEntries(
             Map.entry("OPGEMAAKT", "REQUEST"), Map.entry("KLANT_BESTELD", "ORDERED"),

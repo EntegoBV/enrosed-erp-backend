@@ -63,6 +63,8 @@ public class InboxService {
     @Inject ObjectMapper json;
     @Inject EntityManager em;
     @Inject InboxMoments moments;
+    @Inject InboxNotes notes;
+    @Inject InboxTasks tasks;
 
     /* ------------------------------------------------------------- access */
 
@@ -85,7 +87,7 @@ public class InboxService {
         return mailbox;
     }
 
-    private InboxThreadEntity visibleThread(long id, String username) {
+    InboxThreadEntity visibleThread(long id, String username) {
         InboxThreadEntity thread = InboxThreadEntity.findById(id);
         if (thread == null) throw new NotFoundException("Gesprek", id);
         InboxMailboxEntity mailbox = InboxMailboxEntity.findById(thread.mailboxId);
@@ -102,7 +104,9 @@ public class InboxService {
         List<Staff> staff = names.staffAccounts().stream().map(account -> new Staff(account.username(), account.displayName()))
                 .toList();
         LocalDate today = LocalDate.now(ZONE);
-        if (boxes.isEmpty()) return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today), staff);
+        long tasksDue = tasks.dueCount(me);
+        String crm = tasks.changeMark() + "|" + InboxDismissalEntity.count();
+        if (boxes.isEmpty()) return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today + "|" + crm), staff, tasksDue);
         List<Long> ids = boxes.stream().map(box -> box.id).toList();
         List<Long> mine = boxes.stream().filter(box -> box.ownerUsername.equals(me)).map(box -> box.id).toList();
         long open = count(ids, null, me, mine, openCondition(), today);
@@ -121,9 +125,11 @@ public class InboxService {
         String boxesPart = boxes.stream().map(box -> box.id + ":" + box.status + ":" + box.visibility + ":" + box.backfillDone + ":"
                 + java.util.Objects.hash(box.email, box.displayName, box.signatureText, box.lastSyncError)).collect(Collectors.joining(","));
         /* The ERP's moments stand among the mails too: a document sent or a contact form also changes the screens. */
-        String changeToken = token(threads[0] + "|" + threads[1] + "|" + boxesPart + "|" + today + "|" + moments.changeMark());
+        /* Notes, tasks and waved-away proposals change the CRM screens as mail does. */
+        String changeToken = token(threads[0] + "|" + threads[1] + "|" + boxesPart + "|" + today + "|" + moments.changeMark()
+                + "|" + crm);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
-                staff);
+                staff, tasksDue);
     }
 
     private long count(List<Long> ids, String extra, String me, List<Long> mine, String stateCondition, LocalDate today) {
@@ -298,7 +304,7 @@ public class InboxService {
                 thread.lastMessageAt, thread.lastDirection, thread.messageCount, thread.unread, thread.starred,
                 thread.hasAttachments, state, thread.followUpOn, thread.assignee,
                 thread.assignee == null ? null : names.displayNameFor(thread.assignee), thread.kind, party,
-                thread.counterpartName, thread.counterpartEmail);
+                thread.counterpartName, thread.counterpartEmail, thread.topic, thread.urgent, thread.language);
     }
 
     private ThreadRow row(InboxThreadEntity thread) {
@@ -400,7 +406,34 @@ public class InboxService {
         }
         boolean canSend = mailbox != null && InboxMailboxEntity.CONNECTED.equals(mailbox.status);
         return ThreadDetail.of(row(thread, mailbox == null ? "" : mailbox.email), messages, participants, replyTo, replyCc,
-                canSend, thread.linkSource, moments.forThread(thread, rows));
+                canSend, thread.linkSource, moments.forThread(thread, rows), insight(thread, rows, own),
+                notes.ofThread(thread.id, me), tasks.ofThread(thread.id, me), partyContact(thread));
+    }
+
+    private String partyContact(InboxThreadEntity thread) {
+        if (thread.partyType == null || thread.partyId == null) return null;
+        InboxDirectory.Party party = directory.party(thread.partyType, thread.partyId);
+        return party == null || party.contact() == null || party.contact().isBlank() ? null : party.contact().strip();
+    }
+
+    /**
+     * The smart reading of a conversation, made when it is opened: what the newest sender's signature gives away
+     * (telephone, website, VAT number, a name) and, for a sender nobody linked, the parties it resembles.
+     */
+    private Insight insight(InboxThreadEntity thread, List<InboxMessageEntity> rows, ThreadStore.Own own) {
+        if (!InboxThreadEntity.CONVERSATION.equals(thread.kind)) return null;
+        InboxMessageEntity source = null;
+        for (InboxMessageEntity row : rows) if (InboxMessageEntity.IN.equals(row.direction) && !row.automated) source = row;
+        if (source == null) return null;
+        InboxInsights.Found raw = InboxInsights.found(source.bodyText, source.fromName, source.fromEmail, own.domains());
+        Found found = raw.isEmpty() ? null : new Found(raw.phones(), raw.websites(), raw.vatNumber(), raw.person(), raw.company());
+        List<Suggestion> suggestions = List.of();
+        if (thread.partyId == null) {
+            suggestions = directory.similar(source.fromName, source.fromEmail, source.bodyText, 3).stream()
+                    .map(hit -> new Suggestion(hit.party().type(), hit.party().id(), hit.party().name(), hit.party().meta(), hit.reason()))
+                    .toList();
+        }
+        return found == null && suggestions.isEmpty() ? null : new Insight(found, suggestions);
     }
 
     private static List<Address> addresses(List<RemoteMail.Address> list) {

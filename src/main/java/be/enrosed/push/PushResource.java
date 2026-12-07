@@ -28,7 +28,8 @@ public class PushResource {
         this.push = push;
     }
 
-    public record SubscriptionDto(String endpoint, String p256dh, String auth, String userAgent) {}
+    /** app: null for the ERP, "MAIL" for the mail app; prefs: what that app wants to hear. */
+    public record SubscriptionDto(String endpoint, String p256dh, String auth, String userAgent, String app, String prefs) {}
 
     @GET
     @Path("/public-key")
@@ -44,7 +45,7 @@ public class PushResource {
             throw new BusinessRuleException("Onvolledige pushregistratie");
         }
         push.subscribe(dto.endpoint(), dto.p256dh(), dto.auth(), dto.userAgent(),
-                actor != null && actor.isResolvable() ? actor.get().current().username() : null);
+                actor != null && actor.isResolvable() ? actor.get().current().username() : null, dto.app(), dto.prefs());
         return Map.of("subscriptions", push.subscriptionCount());
     }
 

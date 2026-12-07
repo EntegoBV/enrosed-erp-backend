@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 public class ThreadStore {
-    public enum Origin { BACKFILL, INCREMENTAL, OPEN, SEND }
+    /** SEED: the example mailbox's starting conversations, stored as mail that just came in but without ringing a phone. */
+    public enum Origin { BACKFILL, INCREMENTAL, OPEN, SEND, SEED }
 
     public record Stored(Long threadId, List<InboxMessageEntity> added, boolean removed) {}
 
@@ -40,14 +41,22 @@ public class ThreadStore {
     public static final String NO_SUBJECT = "(geen onderwerp)";
     static final int MAX_TEXT_CHARS = 200_000;
 
+    /** Only mail that came in within this window rings a phone: a mailbox read in after days stays silent. */
+    private static final Duration PUSH_WINDOW = Duration.ofMinutes(15);
+
     private final InboxDirectory directory;
     private final InboxConfig config;
     private final ObjectMapper json;
+    private final jakarta.persistence.EntityManager em;
+    private final jakarta.enterprise.event.Event<InboxPush.NewMail> newMail;
 
-    public ThreadStore(InboxDirectory directory, InboxConfig config, ObjectMapper json) {
+    public ThreadStore(InboxDirectory directory, InboxConfig config, ObjectMapper json, jakarta.persistence.EntityManager em,
+                       jakarta.enterprise.event.Event<InboxPush.NewMail> newMail) {
         this.directory = directory;
         this.config = config;
         this.json = json;
+        this.em = em;
+        this.newMail = newMail;
     }
 
     /** Our own addresses: every mailbox, their aliases and anything at the own domains. */
@@ -175,6 +184,18 @@ public class ThreadStore {
         applyParty(thread);
         thread.kind = kind(thread, all);
         applyState(thread, all, added, isNew, origin, now);
+        applyInsights(thread, all, now);
+        if (origin == Origin.INCREMENTAL && InboxThreadEntity.CONVERSATION.equals(thread.kind)) {
+            /* New mail from outside: the phones hear of it once this transaction is in (InboxPush). */
+            InboxMessageEntity fresh = null;
+            for (InboxMessageEntity row : added) {
+                if (InboxMessageEntity.IN.equals(row.direction) && (!row.automated || thread.partyId != null)
+                        && row.sentAt.isAfter(now.minus(PUSH_WINDOW)) && (fresh == null || row.sentAt.isAfter(fresh.sentAt))) {
+                    fresh = row;
+                }
+            }
+            if (fresh != null) newMail.fire(new InboxPush.NewMail(thread.id, fresh.id));
+        }
         if (isNew || bodiesChanged || !added.isEmpty() || !Objects.equals(before, fingerprint(thread))) {
             thread.updatedAt = now;
         }
@@ -350,6 +371,14 @@ public class ThreadStore {
             }
         }
         if (match == null) {
+            /* Nobody we know by address: a sales document named in the subject still says whose mail it is. */
+            Long customer = documentCustomer(thread.subject);
+            if (customer != null && directory.party(InboxDirectory.CUSTOMER, customer) != null) {
+                thread.partyType = InboxDirectory.CUSTOMER;
+                thread.partyId = customer;
+                thread.linkSource = InboxThreadEntity.LINK_DOCUMENT;
+                return;
+            }
             thread.partyType = null;
             thread.partyId = null;
             thread.linkSource = null;
@@ -358,6 +387,41 @@ public class ThreadStore {
             thread.partyId = match.party().id();
             thread.linkSource = match.source();
         }
+    }
+
+    /** The customer of the first sales document a subject names ("Re: Offerte ENR-2026-0002 van Enrosed"), or null. */
+    private Long documentCustomer(String subject) {
+        if (subject == null || subject.isBlank()) return null;
+        java.util.regex.Matcher matcher = InboxMoments.NUMBER.matcher(subject);
+        int tried = 0;
+        while (matcher.find() && tried++ < 3) {
+            List<?> found = em.createNativeQuery("select customerid from sales_order where number = :number and deleted_at is null")
+                    .setParameter("number", matcher.group()).setMaxResults(1).getResultList();
+            if (!found.isEmpty() && found.get(0) instanceof Number id) return id.longValue();
+        }
+        return null;
+    }
+
+    /**
+     * What the newest mail from outside (our own newest when nothing came in) says about itself: language, topic,
+     * haste (InboxInsights). Automatic mail says nothing.
+     */
+    void applyInsights(InboxThreadEntity thread, List<InboxMessageEntity> all, Instant now) {
+        thread.insightAt = now;
+        if (!InboxThreadEntity.CONVERSATION.equals(thread.kind) || all.isEmpty()) {
+            thread.language = null;
+            thread.topic = null;
+            thread.urgent = false;
+            return;
+        }
+        InboxMessageEntity source = null;
+        for (InboxMessageEntity row : all) if (InboxMessageEntity.IN.equals(row.direction) && !row.automated) source = row;
+        if (source == null) source = all.get(all.size() - 1);
+        String text = source.bodyText != null && !source.bodyText.isBlank() ? source.bodyText : source.snippet;
+        InboxInsights.Reading reading = InboxInsights.read(thread.subject, text);
+        thread.language = reading.language();
+        thread.topic = reading.topic();
+        thread.urgent = InboxMessageEntity.IN.equals(source.direction) && reading.urgent();
     }
 
     private String kind(InboxThreadEntity thread, List<InboxMessageEntity> all) {
@@ -412,6 +476,9 @@ public class ThreadStore {
     public static void deleteThread(Long threadId) {
         InboxAttachmentEntity.delete("messageId in (select m.id from InboxMessageEntity m where m.threadId = ?1)", threadId);
         InboxMessageEntity.delete("threadId", threadId);
+        InboxNoteEntity.delete("partyId is null and threadId = ?1", threadId);
+        InboxNoteEntity.update("threadId = null where threadId = ?1", threadId);
+        InboxTaskEntity.update("threadId = null where threadId = ?1", threadId);
         InboxThreadEntity.delete("id", threadId);
     }
 
@@ -435,7 +502,8 @@ public class ThreadStore {
                 String.valueOf(thread.messageCount), String.valueOf(thread.unread), String.valueOf(thread.starred),
                 String.valueOf(thread.hasAttachments), thread.kind, thread.state, String.valueOf(thread.followUpOn),
                 String.valueOf(thread.partyType), String.valueOf(thread.partyId), String.valueOf(thread.linkSource),
-                thread.counterpartName, thread.counterpartEmail, thread.participants);
+                thread.counterpartName, thread.counterpartEmail, thread.participants, String.valueOf(thread.language),
+                String.valueOf(thread.topic), String.valueOf(thread.urgent));
     }
 
     static String labels(List<String> labels) {

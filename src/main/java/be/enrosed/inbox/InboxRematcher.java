@@ -48,6 +48,23 @@ public class InboxRematcher {
         }
     }
 
+    /** Conversations stored before the smart reading existed (language, topic, haste) are read once, a few hundred a round. */
+    public void readInsights() {
+        try {
+            QuarkusTransaction.requiringNew().run(() -> {
+                Instant now = Instant.now();
+                for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>find(
+                        "insightAt is null order by lastMessageAt desc").page(0, 200).list()) {
+                    String before = thread.language + "|" + thread.topic + "|" + thread.urgent;
+                    store.applyInsights(thread, InboxMessageEntity.list("threadId = ?1 order by sentAt, id", thread.id), now);
+                    if (!before.equals(thread.language + "|" + thread.topic + "|" + thread.urgent)) thread.updatedAt = now;
+                }
+            });
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: onderwerp en taal niet gelezen (%s)", failure.getClass().getSimpleName());
+        }
+    }
+
     private int rematch() {
         record Candidate(long id, Instant at) {}
         List<Candidate> candidates = QuarkusTransaction.requiringNew().call(() -> {

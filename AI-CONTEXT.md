@@ -4466,6 +4466,63 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   a restart, and answers an ERP-started conversation in the language of our own mail. Migration lines appended to
   `docs/migrations/2026-12-07/inbox-postgresql.sql`. Production is unchanged until someone connects a real mailbox
   there and switches it on; then the ERP's mail leaves from that address via Gmail instead of `SMTP_FROM` via Brevo.
+- **Round 5 (same day): the CRM.** Emre: "het moet echt een CRM systeem worden … als aparte web app op android en
+  ios, met meldingen voor mail … slimme functionaliteiten per email, automatisch aan klant koppelen". Contract with
+  the frontend: `core/api/crm-api.ts` (+ new fields in `inbox-api.ts`). Endpoints in `InboxCrmResource` (admin role):
+  `GET relations` (type, segment ALL|ACTIVE|OPEN|FOLLOWUP|QUIET|NEW, q, sort RECENT|NAME, offset cursor),
+  `GET relations/{type}/{id}` (card), `GET relations/{type}/{id}/timeline?before&limit`, `POST|PATCH|DELETE notes`,
+  `GET|POST|PATCH|DELETE tasks`, `GET followups`, `POST followups/dismiss`, `GET|POST|PATCH|DELETE templates`,
+  `POST push/test`.
+  - **Relations** (`InboxRelations`): nothing about a party is copied or changed; the list is the directory joined in
+    memory with four grouped reads (conversations in visible mailboxes, open tasks, newest note, documents per
+    customer). `InboxDirectory` now also keeps `Extra` (status, telephone, since, language, website, country) and
+    normalised names. The card's figures are priced by `SalesOrderService` as documents are: quotes waiting on the
+    customer (VERZONDEN, BEKEKEN, WIJZIGING_GEVRAAGD; total excl. VAT), invoiced in twelve months excl. VAT
+    (`PartnerFinancingService.issued`; credit notes taken off; an advance invoice counts on its own date, the final
+    invoice carries the negative lines), unpaid = total incl. VAT minus `sales_payment` rows that are not voided. A
+    customer's status is changed where it always was (the customer's sheet), never here.
+  - **Notes and tasks** (`inbox_note`, `inbox_task`; `InboxNotes`, `InboxTasks`): the CRM's own data. A note hangs
+    on a party and/or a conversation (kind NOTE|CALL|MEETING; only the writer changes or removes it); a task has a
+    day, maybe an hour ("HH:mm"), an assignee (a staff username), and may hang on a party, a conversation and a
+    sales document. The whole team sees them (a conversation the caller may not see gives neither subject nor
+    link; a note written in a private mailbox's conversation is still on the party's timeline). `PATCH tasks/{id}`
+    takes a map: only named fields change. Removing a mailbox or a thread keeps the notes and tasks of a party (the
+    thread reference is cleared) and deletes the party-less notes.
+  - **Proposals** (`InboxFollowUps`): read every time from `sales_order`/`quote_event`: QUOTE_QUIET (sent >= 4 days,
+    no reaction), QUOTE_SEEN (looked at >= 3 days ago), REQUEST_OPEN (a website request >= 1 day without a quote);
+    gone when the customer mailed after it, when a task hangs on the document, after 60 days, or when someone waved
+    it away (`inbox_dismissal`, key = kind:document:moment, so a resend proposes again).
+  - **The smart reading** (`InboxInsights`, plain rules, no outside service): language (word lists for the nine ERP
+    languages, Greek by script), topic (QUOTE, ORDER, INVOICE, DELIVERY, COMPLAINT, SAMPLE; a fresh subject counts
+    twice, an answer's once), haste; stored on the thread by `ThreadStore.applyInsights` (`language`, `topic`,
+    `urgent`, `insight_at`; older threads are read once by `InboxRematcher.readInsights`). On opening a conversation:
+    what the newest sender's signature gives away (`found`: telephones, websites, VAT number, person, company) and,
+    without a party, `suggestions` (`InboxDirectory.similar`: ADDRESS, COMPANY, CONTACT, NAME, DOMAIN, SIGNATURE).
+    New link source `DOCUMENT`: a conversation nobody knows by address whose subject names a sales document gets
+    that document's customer (which also makes an automatic mail about our document a conversation).
+  - **Templates** (`inbox_template`; `InboxTemplates`): a starting set (six answers in nl/fr/en/de, the formal voice
+    of the ERP's own mails; topic `REMINDER` is the follow-up's) is written once (`inbox_setting.templates_seeded`,
+    own transaction, one caller at a time); after that the list is the team's.
+  - **Notifications** (`InboxPush`): new mail from outside in a conversation (`ThreadStore` fires `NewMail` inside its
+    transaction for `Origin.INCREMENTAL` and mail younger than 15 minutes; heard `AFTER_SUCCESS`, sent off-thread)
+    and a task at its hour (job `inbox-task-reminders` every minute; 09:00 without an hour). Only to
+    `push_subscription` rows with `app = 'MAIL'` (the mail app's own service worker) **and `environment` equal to
+    this environment's name**, filtered by the phone's `prefs` (mail|known, tasks) and by who may see the mailbox
+    (team: everyone; private: the owner; an assigned conversation: the assignee). `WebPushNotifier.notifyDevices`
+    is **not** held back by `enrosed.push.enabled`: that switch keeps test (a copy of production's rows) from
+    ringing production's phones, and these rows asked for notifications on this very environment, so a phone that
+    subscribes on test can be rung from test. `enrosed.inbox.push.enabled=false` turns the mail app's own off.
+    `notifyAll` (the ERP's news) skips MAIL rows. `Origin.SEED`: the example mailbox's starting conversations ring
+    nobody.
+  - **Change token**: also tasks, notes and dismissals, so open CRM screens follow a colleague's work.
+  - **Migration**: appended to `docs/migrations/2026-12-07/inbox-postgresql.sql` (new tables `inbox_note`,
+    `inbox_task`, `inbox_template`, `inbox_dismissal`, `inbox_setting`; columns on `inbox_thread` and
+    `push_subscription`); ran twice locally.
+  - **Checked locally** (packaged jar, prod profile, copy of test): every endpoint above by hand
+    (`work/mail-crm/harness` and scratch calls), 409s with Dutch messages for wrong input, the insights on sample
+    mails in nine languages, and the three notifications end to end against a local stand-in that decrypts what the
+    backend sends (`harness/push-check.mjs`: test banner, a new example mail, a task at its hour). **Not run:** the
+    dev profile on H2 with the new native reads, a real phone's push service.
 - **Checked** (2026-12-07, packaged jar, prod profile, local PostgreSQL 17 copy of test, `DB_SCHEMA_STRATEGY=validate`;
   the migration ran twice): demo mailbox, summary, lists with every filter, search incl. party name, keyset paging,
   three threads, attachment download headers, read/star/state/follow-up/assign, link with remember=ADDRESS and unlink,

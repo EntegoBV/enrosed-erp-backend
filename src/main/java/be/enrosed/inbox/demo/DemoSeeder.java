@@ -81,7 +81,7 @@ public class DemoSeeder {
                 default -> invented(conversation.role(), conversation.language(), conversationIndex);
             };
             RemoteMail.Thread thread = thread(conversation, person, now, conversationIndex);
-            ThreadStore.Stored stored = store.store(mailbox, thread, ThreadStore.Origin.INCREMENTAL);
+            ThreadStore.Stored stored = store.store(mailbox, thread, ThreadStore.Origin.SEED);
             InboxThreadEntity row = InboxThreadEntity.findById(stored.threadId());
             if (row == null) continue;
             row.state = conversation.state();
