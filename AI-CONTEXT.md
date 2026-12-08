@@ -1875,6 +1875,34 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   soft-link display of older lines. Migration
   `docs/migrations/2026-10-12/bank-links-postgresql.sql`, the last script of
   the runner.
+- **Bankkoppeling met Claude** (2026-12-08, package
+  `be.enrosed.finance.matching`): for an open bank line the rules cannot
+  place, Kosten & bank sends the 1 to 25 candidates it built from fresh data
+  (`{key, kind, title, party, number, amountEur, date, earlier}`) to
+  `POST /api/bank-ai/lines/{lineId}` and Claude (`claude-haiku-5-5`, effort
+  low, 2,048 tokens, structured `{candidate, confidence, signal}`, no
+  fallbacks, no temperature) names at most one. `BankAiPrompt` builds all
+  that leaves: the direction, booking day, counterparty and bank text (IBAN
+  and long numbers masked, BIC removed, cut before the card number), and per
+  candidate its kind, title, party, number, date, the amount only as the
+  word equal/lower/higher (`BankAmountMatch.MAX_DIFFERENCE`) and the count of
+  earlier links; never an amount, our account or another line. The answer is
+  re-checked (a number outside the list is 0, the key comes from the request,
+  only HIGH or MEDIUM picks, a refusal is REFUSED and never asked again) and
+  kept in `bank_ai_match`, one row per line (offered keys, pick, confidence,
+  signal, outcome, model, tokens, who, "Niet juist"; no bank text, no foreign
+  key), valid while the sha-256 of amount|booked_at|account|reference|
+  counterparty is unchanged. `GET /api/bank-ai` lists those answers
+  (`available: false` without the key or when off); `POST
+  /api/bank-ai/lines/{lineId}/dismiss` is "Niet juist". It links nothing:
+  the service counts a line's links in JPQL, calls no banking, cost, sourcing
+  or sales service and writes only its own table; accepting a pick is the
+  transaction's own Koppelen, by a click. Keys `enrosed.finance.ai.*`:
+  `api-key` (the mail app's `ANTHROPIC_API_KEY`), `enabled`, `model`,
+  `effort`, `base-url` (Anthropic or this machine only), `per-hour` (60) and
+  `per-day` (300), counted in memory; one question at a time server-wide.
+  Migration `docs/migrations/2026-12-08/bank-ai-match-postgresql.sql`, in the
+  Dockerfile and the runner.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 

@@ -137,6 +137,7 @@ COPY docs/migrations/2026-10-20/purchase-payment-origin-postgresql.sql ./migrati
 COPY docs/migrations/2026-10-25/product-supplier-postgresql.sql ./migrations/
 COPY docs/migrations/2026-10-25/stock-batches-postgresql.sql ./migrations/
 COPY docs/migrations/2026-10-25/odoo-document-mark-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-08/bank-ai-match-postgresql.sql ./migrations/
 COPY docs/migrations/2026-10-26/container-tracking-postgresql.sql ./migrations/
 COPY docs/migrations/2026-10-26/container-vessel-link-postgresql.sql ./migrations/
 COPY docs/migrations/2026-10-26/container-arrival-reminders-postgresql.sql ./migrations/
