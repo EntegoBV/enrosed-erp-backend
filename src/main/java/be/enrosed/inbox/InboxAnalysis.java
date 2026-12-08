@@ -46,8 +46,11 @@ import static be.enrosed.inbox.CrmDtos.AiSettingsInput;
  * What it changes: its own columns (inbox_message.ai_summary, ai_at and translation_nl; inbox_thread.ai_*) and one
  * thing more: a relation the model chose with HIGH confidence among those the server offered is linked, with
  * link_source AI, to the sender's conversations in team mailboxes that have no relation and were never linked or
- * unlinked by hand. Nothing else: no mail is sent, no state moves. Every column is written by name, so nothing a sync
- * round or a click changed on the same row in the meantime is undone.
+ * unlinked by hand, but only when the sender's address itself ties them to that relation (tie()). A name, a
+ * signature or a look-alike domain can be copied by anyone, and a stranger linked into a customer's chat would get
+ * the answers meant for the customer; such a reading keeps its line and leaves the link to a person. Nothing else:
+ * no mail is sent, no state moves. Every column is written by name, so nothing a sync round or a click changed on the
+ * same row in the meantime is undone.
  *
  * Bounds: `auto-per-tick` mails a round and `auto-daily-max` a day (the day's count stands in inbox_setting). A mail
  * is claimed before it is read, so a refusal, a failure or a restart never gets it read twice. When the service or
@@ -249,8 +252,8 @@ public class InboxAnalysis {
 
     /* ------------------------------------------------------------ the question */
 
-    /** A relation the server offers for an unknown sender, and why. */
-    private record Offer(InboxDirectory.Party party, String why) {}
+    /** A relation the server offers for an unknown sender, why, and what ties the sender's address to it (null: nothing). */
+    private record Offer(InboxDirectory.Party party, String why, String tie) {}
 
     /**
      * What was asked about one mail: the question, the relations offered in the order of their numbers, the sender's
@@ -312,9 +315,10 @@ public class InboxAnalysis {
     /**
      * The relations an unknown sender may belong to, at most eight: the one earlier mail from this very address was
      * linked to (by a colleague, else by a reading), the single owner of the sender's mail domain, and the
-     * look-alikes of InboxDirectory. None when the conversation has a relation, when its own link was made or
-     * removed by hand, or when a colleague took the relation off this sender's newest hand-linked mail: what a
-     * person decided is not second-guessed. None either for a mail that brings up a bank account (BANK_WORDS).
+     * look-alikes of InboxDirectory, each with what ties the sender's address to it, if anything. None when the
+     * conversation has a relation, when its own link was made or removed by hand, or when a colleague took the
+     * relation off this sender's newest hand-linked mail: what a person decided is not second-guessed. None either for
+     * a mail that brings up a bank account (BANK_WORDS).
      */
     private List<Offer> offers(InboxThreadEntity thread, InboxMessageEntity mail, String address) {
         if (thread.partyId != null || InboxThreadEntity.LINK_MANUAL.equals(thread.linkSource) || address.isEmpty()) return List.of();
@@ -324,17 +328,24 @@ public class InboxAnalysis {
         if (byHand != null && byHand.partyId == null) return List.of();
         Map<InboxDirectory.PartyKey, Offer> found = new LinkedHashMap<>();
         InboxDirectory.Party chosen = byHand == null ? null : directory.party(byHand.partyType, byHand.partyId);
-        if (chosen != null) found.put(chosen.key(), new Offer(chosen, "a colleague linked earlier mail from this very address to them"));
+        if (chosen != null) {
+            found.put(chosen.key(), new Offer(chosen, "a colleague linked earlier mail from this very address to them", null));
+        }
         InboxThreadEntity read = newestOf(address, InboxThreadEntity.LINK_AI);
         InboxDirectory.Party before = read == null ? null : directory.party(read.partyType, read.partyId);
-        if (before != null) found.putIfAbsent(before.key(), new Offer(before, "earlier mail from this very address was linked to them"));
+        if (before != null) {
+            found.putIfAbsent(before.key(), new Offer(before,
+                    "an earlier automatic reading, not a person, linked mail from this very address to them", null));
+        }
         InboxDirectory.Match domain = directory.lookupDomain(address);
         InboxDirectory.Party owner = domain == null ? null : directory.party(domain.party().type(), domain.party().id());
-        if (owner != null) found.putIfAbsent(owner.key(), new Offer(owner, "the sender's mail domain is theirs alone"));
+        if (owner != null) found.putIfAbsent(owner.key(), new Offer(owner, "the sender's mail domain is theirs alone", null));
         for (InboxDirectory.Hit hit : directory.similar(mail.fromName, address, mail.bodyText, MAX_CANDIDATES)) {
-            found.putIfAbsent(hit.party().key(), new Offer(hit.party(), WHY.getOrDefault(hit.reason(), "they resemble the sender")));
+            found.putIfAbsent(hit.party().key(),
+                    new Offer(hit.party(), WHY.getOrDefault(hit.reason(), "they resemble the sender"), null));
         }
-        return found.values().stream().limit(MAX_CANDIDATES).toList();
+        return found.values().stream().limit(MAX_CANDIDATES)
+                .map(offer -> new Offer(offer.party(), offer.why(), tie(address, offer.party().key(), byHand))).toList();
     }
 
     /** The newest conversation with this counterpart address whose link has the given source; null without one. */
@@ -343,19 +354,42 @@ public class InboxAnalysis {
                 "lower(counterpartEmail) = ?1 and linkSource = ?2 order by lastMessageAt desc, id desc", address, linkSource).firstResult();
     }
 
-    /** A colleague took the relation off this sender's mail (the newest conversation of the address that was linked by hand has none). */
-    private static boolean unlinkedByHand(String address) {
-        InboxThreadEntity byHand = newestOf(address, InboxThreadEntity.LINK_MANUAL);
-        return byHand != null && byHand.partyId == null;
+    /**
+     * What ties the sender's address itself to a relation, in the model's words; null when nothing does. Only what a
+     * stranger cannot write into a mail counts: the address is the relation's (on its record, or remembered for it by
+     * a colleague), its mail domain is the relation's (no public mail provider, and the relation has an address there
+     * or the domain was remembered for it), or a colleague linked mail from this very address to them by hand (byHand:
+     * the address's newest conversation linked by hand). A name, a contact person, a signature, an earlier automatic
+     * reading or a domain that only reads like their name ("bloemenjanssens-bv.com") never ties anyone.
+     */
+    private String tie(String address, InboxDirectory.PartyKey party, InboxThreadEntity byHand) {
+        if (address.isEmpty()) return null;
+        List<String> known = directory.addressesOf(party);
+        if (known.contains(address)) return "this very address is theirs";
+        String domain = InboxDirectory.domainOf(address);
+        if (domain != null && !InboxDirectory.isPublicDomain(domain)) {
+            InboxDirectory.Match owner = directory.lookupDomain(address);
+            if (owner != null && owner.party().equals(party)) return "the sender's mail domain is theirs";
+            for (String own : known) if (domain.equals(InboxDirectory.domainOf(own))) return "the sender's mail domain is theirs";
+        }
+        if (byHand != null && byHand.partyId != null && byHand.partyId == party.id() && party.type().equals(byHand.partyType)) {
+            return "a colleague linked earlier mail from this very address to them";
+        }
+        return null;
     }
 
-    /** "Bloemen Janssens (customer; Gent, BE; contact person: Jan Janssens); listed because their contact person has the sender's name". */
+    /**
+     * "Bloemen Janssens (customer; Gent, BE; contact person: Jan Janssens); listed because their contact person has the
+     * sender's name; the sender's address does not tie them to this relation".
+     */
     private static String words(Offer offer) {
         InboxDirectory.Party party = offer.party();
         StringBuilder text = new StringBuilder(oneLine(party.name(), 200)).append(" (").append(party.type().toLowerCase(Locale.ROOT));
         if (party.meta() != null && !party.meta().isBlank()) text.append("; ").append(oneLine(party.meta(), 120));
         if (party.contact() != null && !party.contact().isBlank()) text.append("; contact person: ").append(oneLine(party.contact(), 120));
-        return text.append("); listed because ").append(offer.why()).toString();
+        text.append("); listed because ").append(offer.why());
+        return text.append(offer.tie() == null ? "; the sender's address does not tie them to this relation"
+                : "; the sender's address ties them to this relation: " + offer.tie()).toString();
     }
 
     private static String oneLine(String value, int max) {
@@ -394,8 +428,10 @@ public class InboxAnalysis {
     /**
      * A HIGH choice among the offered relations links the sender's conversations that are still without a relation:
      * this one and, so one correspondent stays one chat, the others in team mailboxes whose counterpart is the same
-     * address. A link made or removed by hand is never touched. An automatic sender's conversation that gets a
-     * relation counts as a conversation from then on, as with every other way of linking.
+     * address. Only when the sender's address ties them to that relation, checked here again whatever the model said
+     * (the answer is data): otherwise the reading keeps its line and the chat its "Lijkt op" for a person to decide.
+     * A link made or removed by hand is never touched. An automatic sender's conversation that gets a relation counts
+     * as a conversation from then on, as with every other way of linking.
      */
     private void link(Asked asked, InboxAi.Reading reading, long threadId, Instant now) {
         int number = reading.candidate();
@@ -404,7 +440,15 @@ public class InboxAnalysis {
         InboxDirectory.PartyKey chosen = asked.offered().get(number - 1);
         InboxDirectory.Party party = directory.party(chosen.type(), chosen.id());
         List<Long> boxes = teamMailboxes();
-        if (party == null || boxes.isEmpty() || asked.address().isEmpty() || unlinkedByHand(asked.address())) return;
+        if (party == null || boxes.isEmpty() || asked.address().isEmpty()) return;
+        InboxThreadEntity byHand = newestOf(asked.address(), InboxThreadEntity.LINK_MANUAL);
+        /* A colleague took the relation off this sender's mail. */
+        if (byHand != null && byHand.partyId == null) return;
+        if (tie(asked.address(), party.key(), byHand) == null) {
+            LOG.infof("Inbox AI: the reading of mail %d chose %s %d, which the sender's address does not tie them to; not linked",
+                    asked.ask().messageId(), party.type().toLowerCase(Locale.ROOT), party.id());
+            return;
+        }
 
         String theirs = " t.partyId is null and (t.linkSource is null or t.linkSource <> :manual) and t.mailboxId in :boxes"
                 + " and (t.id = :thread or lower(t.counterpartEmail) = :address)";
