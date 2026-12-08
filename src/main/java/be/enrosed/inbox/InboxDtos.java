@@ -87,10 +87,15 @@ public final class InboxDtos {
                           /* The server has a key for Claude: concept answers, translations and summaries are offered. */
                           boolean aiAvailable) {}
 
-    /** erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute). */
+    /**
+     * erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute).
+     * sendAs: the addresses it can send from, its own first (InboxSenders; each {email, name, primary, isDefault}).
+     * syncProblem: one Dutch sentence once reading new mail failed three times in a row; null while it works.
+     */
     public record Mailbox(long id, String email, String displayName, String provider, String status, String statusDetail,
                           String owner, String ownerName, String visibility, boolean mine, Instant lastSyncAt,
-                          boolean backfillDone, long threadCount, String signature, boolean erpSender) {}
+                          boolean backfillDone, long threadCount, String signature, boolean erpSender,
+                          List<InboxSenders.Sender> sendAs, String syncProblem) {}
 
     public record Mailboxes(boolean googleConfigured, String redirectUri, boolean demoAvailable, List<Mailbox> items) {}
 

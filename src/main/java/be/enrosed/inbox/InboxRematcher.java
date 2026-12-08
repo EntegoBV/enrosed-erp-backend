@@ -69,10 +69,12 @@ public class InboxRematcher {
         record Candidate(long id, Instant at) {}
         List<Candidate> candidates = QuarkusTransaction.requiringNew().call(() -> {
             List<Candidate> found = new ArrayList<>();
+            /* A link the automatic reading made (AI) is left alone while its party exists, like every link that still
+               points somewhere; once that party is gone it is looked up again (ThreadStore.applyParty lets go of it). */
             @SuppressWarnings("unchecked")
             List<Object[]> rows = InboxThreadEntity.getEntityManager().createQuery(
                     "select t.id, t.lastMessageAt, t.partyType, t.partyId from InboxThreadEntity t"
-                            + " where (t.linkSource is null or t.linkSource not in ('MANUAL', 'AI'))").getResultList();
+                            + " where (t.linkSource is null or t.linkSource <> 'MANUAL')").getResultList();
             for (Object[] row : rows) {
                 String type = (String) row[2];
                 Long partyId = (Long) row[3];

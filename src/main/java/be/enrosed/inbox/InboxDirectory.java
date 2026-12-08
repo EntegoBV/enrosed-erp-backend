@@ -3,11 +3,15 @@ package be.enrosed.inbox;
 import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.EntityManager;
+import jakarta.transaction.Status;
+import jakarta.transaction.Synchronization;
+import jakarta.transaction.TransactionSynchronizationRegistry;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -15,9 +19,10 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Who is who: every customer, website login, supplier and prospect address, plus the links staff asked to remember.
- * Read with plain SQL over the other packages' tables (portable between H2 and PostgreSQL), kept for a minute and
- * dropped at once when the inbox itself writes a link. Names are always read from here, never stored on a thread.
+ * Who is who: every customer, website login, supplier, contact and prospect address, plus the links staff asked to
+ * remember. Read with plain SQL over the other packages' tables (portable between H2 and PostgreSQL), kept for a
+ * minute and dropped at once when the inbox itself writes a link or the ERP changes a contact. Names are always read
+ * from here, never stored on a thread.
  */
 @ApplicationScoped
 public class InboxDirectory {
@@ -27,6 +32,8 @@ public class InboxDirectory {
     /** Someone who is no customer, supplier or prospect (the accountant, a carrier): table business_contact. */
     public static final String CONTACT = "CONTACT";
     private static final long TTL_MILLIS = 60_000;
+    /** Marks a transaction that already waits to forget the snapshot when it ends. */
+    private static final String FORGET_PENDING = InboxDirectory.class.getName() + ".forget";
     private static final Pattern SEPARATORS = Pattern.compile("[;,\\s]+");
     private static final Pattern ADDRESS = Pattern.compile("^[^@\\s<>\"]+@[^@\\s<>\"]+\\.[^@\\s<>\"]+$");
 
@@ -67,22 +74,85 @@ public class InboxDirectory {
 
     private record Snapshot(long loadedAt, Map<PartyKey, Party> parties, List<Party> ordered,
                             Map<String, PartyKey> byAddress, Map<String, PartyKey> byDomain, String fingerprint,
-                            Map<PartyKey, Extra> extras, List<Norm> norms) {}
+                            Map<PartyKey, Extra> extras, List<Norm> norms, Map<PartyKey, List<String>> addresses) {}
 
     private final EntityManager em;
+    private final TransactionSynchronizationRegistry transactions;
+    private final Object lock = new Object();
     private volatile Snapshot snapshot;
+    /** Counts the times the snapshot was dropped or replaced: a read that began before the last one keeps nothing. */
+    private volatile long changes;
 
-    public InboxDirectory(EntityManager em) {
+    public InboxDirectory(EntityManager em, TransactionSynchronizationRegistry transactions) {
         this.em = em;
+        this.transactions = transactions;
     }
 
+    /**
+     * Drops what was read; the next question reads again. Asked inside a transaction that is still writing, it drops
+     * once more when that transaction is over: whoever read in between would otherwise keep the picture of before
+     * the change for a minute.
+     */
     public void invalidate() {
-        snapshot = null;
+        forget();
+        forgetAfterTransaction();
     }
 
-    /** Every customer, supplier and prospect, in the order they were read (customers first). */
+    /**
+     * Reads again now, inside the caller's transaction, so what that transaction just wrote (and flushed) counts for
+     * the lookups it still does; dropped once more when the transaction is over, whichever way it ends.
+     */
+    public void refresh() {
+        long mine = forget();
+        Snapshot loaded = read();
+        synchronized (lock) {
+            /* Dropped again meanwhile: that change is newer than this reading, so the next question reads again.
+               Otherwise this reading is kept, and one that someone outside this transaction began meanwhile is
+               not kept over it. */
+            if (changes == mine) {
+                changes++;
+                snapshot = loaded;
+            }
+        }
+        forgetAfterTransaction();
+    }
+
+    /** Drops the snapshot; answers the count of changes it left behind. */
+    private long forget() {
+        synchronized (lock) {
+            snapshot = null;
+            return ++changes;
+        }
+    }
+
+    private Snapshot read() {
+        return QuarkusTransaction.isActive() ? load() : QuarkusTransaction.requiringNew().call(this::load);
+    }
+
+    private void forgetAfterTransaction() {
+        try {
+            if (transactions.getTransactionStatus() != Status.STATUS_ACTIVE || transactions.getResource(FORGET_PENDING) != null) return;
+            transactions.registerInterposedSynchronization(new Synchronization() {
+                @Override public void beforeCompletion() {}
+                @Override public void afterCompletion(int ignored) { forget(); }
+            });
+            transactions.putResource(FORGET_PENDING, Boolean.TRUE);
+        } catch (RuntimeException ending) {
+            /* A transaction that is already on its way out takes no new listener; the minute's limit covers it. */
+        }
+    }
+
+    /** Every customer, supplier, contact and prospect, in the order they were read (customers first). */
     public List<Party> all() {
         return current().ordered();
+    }
+
+    /**
+     * Every address a party is known by, lower case: the ones in its own record (a customer's website logins too,
+     * Party.email first), then the ones staff asked to remember for it.
+     */
+    public List<String> addressesOf(PartyKey key) {
+        return key == null ? List.of() : current().addresses().getOrDefault(key, List.of());
     }
 
     public Extra extra(PartyKey key) {
@@ -164,7 +234,7 @@ public class InboxDirectory {
             Party party = reason == null ? null : current.parties().get(norm.key());
             if (party != null) found.add(new Ranked(party, reason, rank));
         }
-        List<String> types = List.of(CUSTOMER, PROSPECT, SUPPLIER);
+        List<String> types = List.of(CUSTOMER, PROSPECT, SUPPLIER, CONTACT);
         found.sort(java.util.Comparator.<Ranked>comparingInt(Ranked::rank)
                 .thenComparingInt(hit -> types.indexOf(hit.party().type()))
                 .thenComparing(hit -> hit.party().name(), String.CASE_INSENSITIVE_ORDER));
@@ -198,13 +268,15 @@ public class InboxDirectory {
         return owner == null ? null : new Match(owner, InboxThreadEntity.LINK_DOMAIN);
     }
 
-    /** Up to limit parties whose name, contact or address contains the text; customers first. */
+    /** Up to limit parties whose name, contact or one of their addresses contains the text; customers first. */
     public List<Party> search(String text, int limit) {
         String needle = text == null ? "" : text.strip().toLowerCase(Locale.ROOT);
         List<Party> found = new ArrayList<>();
         if (needle.length() < 2) return found;
-        for (Party party : current().ordered()) {
-            if (contains(party.name(), needle) || contains(party.contact(), needle) || contains(party.email(), needle)) {
+        Snapshot current = current();
+        for (Party party : current.ordered()) {
+            if (contains(party.name(), needle) || contains(party.contact(), needle)
+                    || anyContains(current.addresses().get(party.key()), needle)) {
                 found.add(party);
                 if (found.size() >= limit) break;
             }
@@ -235,6 +307,12 @@ public class InboxDirectory {
         return value != null && value.toLowerCase(Locale.ROOT).contains(needle);
     }
 
+    private static boolean anyContains(List<String> values, String needle) {
+        if (values == null) return false;
+        for (String value : values) if (value.contains(needle)) return true;
+        return false;
+    }
+
     public static String domainOf(String email) {
         if (email == null) return null;
         int at = email.lastIndexOf('@');
@@ -253,35 +331,56 @@ public class InboxDirectory {
     /** Every address in a free-text field ("a@b.be; c@d.be"), lower case. */
     public static List<String> addresses(String field) {
         List<String> found = new ArrayList<>();
-        if (field == null || field.isBlank()) return found;
-        String bounded = field.length() > 5_000 ? field.substring(0, 5_000) : field;
-        for (String piece : SEPARATORS.split(bounded.strip())) {
-            if (piece.length() > 254) continue;
-            String candidate = piece.strip().toLowerCase(Locale.ROOT);
-            if (candidate.startsWith("<") && candidate.endsWith(">")) candidate = candidate.substring(1, candidate.length() - 1);
-            if (candidate.startsWith("mailto:")) candidate = candidate.substring(7);
-            if (ADDRESS.matcher(candidate).matches() && !found.contains(candidate)) found.add(candidate);
+        for (String piece : pieces(field)) {
+            String address = address(piece);
+            if (address != null && !found.contains(address)) found.add(address);
         }
         return found;
     }
 
+    /** Such a field in the pieces it is read by, as they were typed: a form checks them one by one with address(). */
+    public static List<String> pieces(String field) {
+        List<String> pieces = new ArrayList<>();
+        if (field == null || field.isBlank()) return pieces;
+        String bounded = field.length() > 5_000 ? field.substring(0, 5_000) : field;
+        for (String piece : SEPARATORS.split(bounded.strip())) if (!piece.isEmpty()) pieces.add(piece);
+        return pieces;
+    }
+
+    /** One piece as the address it is (lower case, without <> or mailto:), or null when it is no address. */
+    public static String address(String piece) {
+        if (piece == null || piece.length() > 254) return null;
+        String candidate = piece.strip().toLowerCase(Locale.ROOT);
+        if (candidate.startsWith("<") && candidate.endsWith(">")) candidate = candidate.substring(1, candidate.length() - 1);
+        if (candidate.startsWith("mailto:")) candidate = candidate.substring(7);
+        return ADDRESS.matcher(candidate).matches() ? candidate : null;
+    }
+
     private Snapshot current() {
+        /* Read before the snapshot: a change that lands in between is then seen below, never missed. */
+        long seen = changes;
         Snapshot cached = snapshot;
         if (cached != null && System.currentTimeMillis() - cached.loadedAt() < TTL_MILLIS) return cached;
-        Snapshot loaded = QuarkusTransaction.isActive() ? load() : QuarkusTransaction.requiringNew().call(this::load);
-        snapshot = loaded;
+        Snapshot loaded = read();
+        synchronized (lock) {
+            /* Dropped or replaced while this was being read: answer what was read, keep what is newer. */
+            if (changes == seen) snapshot = loaded;
+        }
         return loaded;
     }
 
     @SuppressWarnings("unchecked")
     private Snapshot load() {
         Map<PartyKey, Party> parties = new LinkedHashMap<>();
-        /* Address to party per source, so the priority (remembered links, customers, suppliers, prospects) is applied
-           once at the end. */
+        /* Address to party per source, so the priority (remembered links, customers, suppliers, contacts, prospects)
+           is applied once at the end. */
         Map<String, PartyKey> customerAddresses = new HashMap<>();
         Map<String, PartyKey> supplierAddresses = new HashMap<>();
+        Map<String, PartyKey> contactAddresses = new HashMap<>();
         Map<String, PartyKey> prospectAddresses = new HashMap<>();
         Map<PartyKey, Extra> extras = new HashMap<>();
+        /* Every address of a party, its own first: a search by a second address finds it too. */
+        Map<PartyKey, Set<String>> known = new HashMap<>();
 
         for (Object[] row : (List<Object[]>) em.createNativeQuery(
                 "select id, company, contact, email, city, countryCode, crm_status, phone, createdAt, language from customer order by id")
@@ -292,6 +391,7 @@ public class InboxDirectory {
             parties.put(key, new Party(CUSTOMER, id, nameOr((String) row[1], "Klant " + id),
                     mails.isEmpty() ? null : mails.get(0), meta((String) row[4], (String) row[5]), (String) row[2]));
             for (String mail : mails) customerAddresses.putIfAbsent(mail, key);
+            known.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).addAll(mails);
             extras.put(key, new Extra(blankToNull((String) row[6]), blankToNull((String) row[7]), date(row[8]),
                     blankToNull((String) row[9]), null, blankToNull((String) row[5])));
         }
@@ -300,7 +400,9 @@ public class InboxDirectory {
             if (row[0] == null) continue;
             PartyKey key = new PartyKey(CUSTOMER, ((Number) row[0]).longValue());
             if (!parties.containsKey(key)) continue;
-            for (String mail : addresses((String) row[1])) customerAddresses.putIfAbsent(mail, key);
+            List<String> mails = addresses((String) row[1]);
+            for (String mail : mails) customerAddresses.putIfAbsent(mail, key);
+            known.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).addAll(mails);
         }
         for (Object[] row : (List<Object[]>) em.createNativeQuery(
                 "select id, name, contact, email, city, country, phone from supplier order by id").getResultList()) {
@@ -310,7 +412,23 @@ public class InboxDirectory {
             parties.put(key, new Party(SUPPLIER, id, nameOr((String) row[1], "Leverancier " + id),
                     mails.isEmpty() ? null : mails.get(0), meta((String) row[4], (String) row[5]), (String) row[2]));
             for (String mail : mails) supplierAddresses.putIfAbsent(mail, key);
+            known.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).addAll(mails);
             extras.put(key, new Extra(null, blankToNull((String) row[6]), null, null, null, null));
+        }
+        /* The ERP's contacts (the accountant, a carrier): the role stands where the others have their place. Read
+           before the prospects, so a search that fills up shows someone the team added before a lead. */
+        for (Object[] row : (List<Object[]>) em.createNativeQuery(
+                "select id, name, person, email, role, phone, language, created_at from business_contact order by id")
+                .getResultList()) {
+            long id = ((Number) row[0]).longValue();
+            List<String> mails = addresses((String) row[3]);
+            PartyKey key = new PartyKey(CONTACT, id);
+            parties.put(key, new Party(CONTACT, id, nameOr((String) row[1], "Contact " + id),
+                    mails.isEmpty() ? null : mails.get(0), blankToNull((String) row[4]), (String) row[2]));
+            for (String mail : mails) contactAddresses.putIfAbsent(mail, key);
+            known.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).addAll(mails);
+            extras.put(key, new Extra(null, blankToNull((String) row[5]), date(row[7]), blankToNull((String) row[6]),
+                    null, null));
         }
         for (Object[] row : (List<Object[]>) em.createNativeQuery(
                 "select id, business_name, email, country_code, status, created_at, language, website from prospect order by id")
@@ -321,6 +439,7 @@ public class InboxDirectory {
             parties.put(key, new Party(PROSPECT, id, nameOr((String) row[1], "Prospect " + id),
                     mails.isEmpty() ? null : mails.get(0), meta(null, (String) row[3]), null));
             for (String mail : mails) prospectAddresses.putIfAbsent(mail, key);
+            known.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).addAll(mails);
             extras.put(key, new Extra(row[4] == null ? null : String.valueOf(row[4]), null, date(row[5]),
                     blankToNull((String) row[6]), blankToNull((String) row[7]), blankToNull((String) row[3])));
         }
@@ -330,10 +449,14 @@ public class InboxDirectory {
         for (InboxContactEntity contact : InboxContactEntity.<InboxContactEntity>listAll()) {
             PartyKey key = new PartyKey(contact.partyType, contact.partyId);
             if (!parties.containsKey(key) || contact.email == null) continue;
-            if (contact.email.startsWith("@")) rememberedDomains.put(contact.email.substring(1), key);
-            else byAddress.put(contact.email, key);
+            if (contact.email.startsWith("@")) {
+                rememberedDomains.put(contact.email.substring(1), key);
+            } else {
+                byAddress.put(contact.email, key);
+                known.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(contact.email);
+            }
         }
-        for (Map<String, PartyKey> source : List.of(customerAddresses, supplierAddresses, prospectAddresses)) {
+        for (Map<String, PartyKey> source : List.of(customerAddresses, supplierAddresses, contactAddresses, prospectAddresses)) {
             for (Map.Entry<String, PartyKey> entry : source.entrySet()) byAddress.putIfAbsent(entry.getKey(), entry.getValue());
         }
         /* A company domain counts only when exactly one party has addresses there. */
@@ -351,9 +474,11 @@ public class InboxDirectory {
         List<Party> ordered = new ArrayList<>(parties.values());
         List<Norm> norms = new ArrayList<>(ordered.size());
         for (Party party : ordered) norms.add(new Norm(party.key(), compact(party.name()), compact(party.contact())));
+        Map<PartyKey, List<String>> addressesByParty = new HashMap<>();
+        known.forEach((key, mails) -> addressesByParty.put(key, List.copyOf(mails)));
         return new Snapshot(System.currentTimeMillis(), Map.copyOf(parties), List.copyOf(ordered),
                 Map.copyOf(byAddress), Map.copyOf(byDomain), fingerprint(parties.keySet(), byAddress, byDomain),
-                Map.copyOf(extras), List.copyOf(norms));
+                Map.copyOf(extras), List.copyOf(norms), Map.copyOf(addressesByParty));
     }
 
     /** A hash of who exists and which address or domain points where; names do not count (they are read live). */

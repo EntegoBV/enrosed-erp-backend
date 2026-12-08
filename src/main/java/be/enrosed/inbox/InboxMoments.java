@@ -114,7 +114,9 @@ public class InboxMoments {
                     found.putIfAbsent(moment.key(), moment);
                 }
             }
-            if (thread.partyType != null && thread.partyId != null) {
+            /* A contact (the accountant, a carrier) has no documents and no place in the website's forms: only the
+               documents the conversation names stand among its mails. */
+            if (thread.partyType != null && thread.partyId != null && !InboxDirectory.CONTACT.equals(thread.partyType)) {
                 Instant from = first.minus(LEAD);
                 Instant to = newest(thread) ? Instant.now().plusSeconds(60) : last.plus(TRAIL);
                 if (InboxDirectory.CUSTOMER.equals(thread.partyType)) {
@@ -169,18 +171,26 @@ public class InboxMoments {
 
     /* ------------------------------------------------------------ a party */
 
-    /** A party's moments, newest first, a page at a time (before: the nextCursor of the page before). */
+    /**
+     * A party's moments, newest first, a page at a time (before: the nextCursor of the page before). A contact has
+     * none: the answer is an empty page that still names it.
+     */
     @Transactional
     public MomentPage forParty(String partyType, Long partyId, String before, Integer limit) {
         String type = partyType == null ? "" : partyType.strip().toUpperCase(Locale.ROOT);
-        if (!Set.of(InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER, InboxDirectory.PROSPECT).contains(type) || partyId == null) {
-            throw new BadRequestException("Kies een klant, leverancier of prospect.");
+        if (!Set.of(InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER, InboxDirectory.PROSPECT, InboxDirectory.CONTACT).contains(type)
+                || partyId == null) {
+            throw new BadRequestException("Kies een klant, leverancier, prospect of contact.");
         }
         Instant to;
         try {
             to = before == null || before.isBlank() ? Instant.now().plusSeconds(60) : Instant.parse(before.strip());
         } catch (DateTimeParseException unreadable) {
             throw new BadRequestException("Onbekend vertrekpunt.");
+        }
+        if (InboxDirectory.CONTACT.equals(type)) {
+            InboxDirectory.Party contact = directory.party(type, partyId);
+            return new MomentPage(List.of(), null, contact == null ? null : contact.name());
         }
         int size = limit == null ? PAGE_LIMIT : Math.max(1, Math.min(MAX_PAGE, limit));
         List<Moment> merged = new ArrayList<>();

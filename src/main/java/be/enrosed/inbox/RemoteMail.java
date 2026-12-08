@@ -53,4 +53,17 @@ public final class RemoteMail {
     public record Address(String name, String email) {}
 
     public record File(String fileName, String mimeType, byte[] bytes) {}
+
+    /**
+     * The addresses a mailbox can send from, as its provider lists them now. identities: the ones a mail may leave
+     * from (Gmail: the primary address and every verified "send mail as" address), each with the name the mailbox gave
+     * it. aliases: every address of the list, lower case, verified or not: what counts as our own when the direction
+     * of a mail is decided (ThreadStore.own), as it always did.
+     */
+    public record SendAs(List<InboxSenders.Sender> identities, List<String> aliases) {
+        public SendAs {
+            identities = identities == null ? List.of() : List.copyOf(identities);
+            aliases = aliases == null ? List.of() : List.copyOf(aliases);
+        }
+    }
 }
