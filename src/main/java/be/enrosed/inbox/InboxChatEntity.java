@@ -14,7 +14,8 @@ import java.time.Instant;
  * here; a row appears when someone marks the chat Afgehandeld or asks to always translate it.
  *
  * chatKey: the party type in lower case with its id ("customer-12", "supplier-3", "prospect-9", "contact-4"), or
- * "e-" + the lower-case address ("e-rick@esta.nl"). archivedAt: the chat is Afgehandeld until a mail comes in after it.
+ * "e-" + the lower-case address ("e-rick@esta.nl"). archivedAt: the newest incoming mail (else the newest mail) the chat held when someone marked it
+ * Afgehandeld; the chat stays Afgehandeld until a mail comes in that is newer than that.
  */
 @Entity
 @Table(name = "inbox_chat")

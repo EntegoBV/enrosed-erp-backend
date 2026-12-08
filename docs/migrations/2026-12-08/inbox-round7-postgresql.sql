@@ -6,7 +6,8 @@
 -- inbox_chat: what a chat (all conversations with one correspondent) carries of its own. chat_key is the party in
 --   lower case with its id ("customer-12", "supplier-3", "prospect-9", "contact-4") or "e-" + the address of someone
 --   nobody linked yet ("e-rick@esta.nl"). A chat without a row here is simply not handled and not auto-translated.
---   archived_at: when someone marked it Afgehandeld; a mail that comes in after that moment brings the chat back.
+--   archived_at: the newest incoming mail (else the newest mail) the chat held when someone marked it Afgehandeld;
+--   a mail that comes in later than that brings the chat back.
 -- inbox_message.translation_nl / translation_at: the Dutch reading of a mail, kept so it is made once.
 -- inbox_message.ai_summary / ai_at and inbox_thread.ai_*: what the automatic reading of a new incoming mail found
 --   (language, kind of mail, one Dutch line, whether it asks for an answer). ai_at is also set when the reading found
