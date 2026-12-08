@@ -911,15 +911,17 @@ public class InboxService {
     /**
      * An answer in a conversation: its subject, In-Reply-To, References and the mailbox's own thread. Without a choice
      * of sender this is the old endpoint: the recipients as given, the mailbox's own address. A chat (choice set) may
-     * leave the recipients out for the conversation's own, and sends as one of the mailbox's identities.
+     * leave the recipients out for the conversation's own, and sends as one of the mailbox's identities. Whoever names
+     * the To gets exactly the copies named with it: the conversation's own copies only go along when nobody chose.
      */
     Outcome answer(long id, List<String> toTyped, List<String> ccTyped, String bodyTyped, List<Upload> uploads,
                    String stateTyped, LocalDate followUpOn, SenderChoice choice) {
         String me = me();
         ActorRef who = actor.current();
         boolean chat = choice != null;
-        List<RemoteMail.Address> to = chat && (toTyped == null || toTyped.isEmpty()) ? null : recipients(toTyped, true);
-        List<RemoteMail.Address> cc = chat && ccTyped == null ? null : recipients(ccTyped, false);
+        boolean usualTo = chat && (toTyped == null || toTyped.isEmpty());
+        List<RemoteMail.Address> to = usualTo ? null : recipients(toTyped, true);
+        List<RemoteMail.Address> cc = usualTo && (ccTyped == null || ccTyped.isEmpty()) ? null : recipients(ccTyped, false);
         List<RemoteMail.File> files = files(uploads);
         String body = body(bodyTyped, files);
         String requested = stateTyped == null ? InboxThreadEntity.WAITING : state(stateTyped);
@@ -931,13 +933,13 @@ public class InboxService {
                     "threadId = ?1 order by sentAt desc, id desc", id).firstResult();
             List<RemoteMail.Address> sendTo = to;
             List<RemoteMail.Address> sendCc = cc;
-            if (sendTo == null || sendCc == null) {
+            if (sendTo == null) {
                 Recipients usual = replyRecipients(thread, newest == null ? null : MailHead.of(newest), store.own());
-                if (sendTo == null) sendTo = sendable(usual.to(), Set.of());
+                sendTo = sendable(usual.to(), Set.of());
                 if (sendTo.isEmpty()) throw new BusinessRuleException("Kies eerst een adres.");
-                if (sendCc == null) {
-                    sendCc = sendable(usual.cc(), sendTo.stream().map(RemoteMail.Address::email).collect(Collectors.toSet()));
-                }
+                Set<String> taken = sendTo.stream().map(RemoteMail.Address::email).collect(Collectors.toSet());
+                sendCc = sendCc == null ? sendable(usual.cc(), taken)
+                        : sendCc.stream().filter(address -> !taken.contains(address.email())).toList();
             }
             From from = !chat ? new From(mailbox.email, fromName(mailbox, who))
                     : sender(mailbox, choice.address() == null || choice.address().isBlank()
