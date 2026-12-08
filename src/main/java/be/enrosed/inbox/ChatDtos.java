@@ -1,0 +1,99 @@
+package be.enrosed.inbox;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * The shapes of the chats (/api/inbox/chats, /api/inbox/chat...): field for field what the frontend contract reads
+ * (core/api/chat-api.ts). Lists are never null; what the contract marks "| null" may be null.
+ */
+public final class ChatDtos {
+    private ChatDtos() {}
+
+    /**
+     * One chat in a list. The newest conversation of the chat gives the person, kind, subject, snippet, direction,
+     * language, topic, haste and assignee; unread, threads, starred and reminderOn are over all its conversations.
+     */
+    public record ChatRow(String key, String name, InboxDtos.Party party, String counterpartName, String counterpartEmail,
+                          String kind, Instant lastMessageAt, String lastDirection, String subject, String snippet,
+                          String summary, long unread, int threads, boolean toAnswer, boolean archived, boolean starred,
+                          boolean hasAttachments, LocalDate reminderOn, String assignee, String assigneeName,
+                          String language, boolean urgent, String topic) {}
+
+    /** A mail found by its text. */
+    public record ChatHit(long messageId, String chatKey, String chatName, String subject, String excerpt,
+                          Instant sentAt, String direction) {}
+
+    public record ChatPage(List<ChatRow> items, String nextCursor, List<ChatHit> hits) {}
+
+    /**
+     * One mail in a chat. A shell (bodyLoaded false) carries no body and no attachments; bodyReady false says the
+     * mailbox could not give the body, so the snippet is all there is.
+     */
+    public record ChatMessage(long id, long threadId, String subject, long mailboxId, String mailbox, String direction,
+                              InboxDtos.Address from, List<InboxDtos.Address> to, List<InboxDtos.Address> cc,
+                              Instant sentAt, String snippet, boolean unread, boolean bodyLoaded, boolean bodyReady,
+                              String bodyHtml, String bodyText, String quotedText, boolean hasQuote,
+                              boolean hasAttachments, List<InboxDtos.Attachment> attachments, String sentBy,
+                              Long erpDocumentId, String erpDocumentNumber, String translation, String summary) {}
+
+    /** An address the caller may send from, with the mailbox it belongs to. */
+    public record ChatSender(long mailboxId, String email, String name) {}
+
+    /** A conversation of the chat an answer can go into, with who it goes to and our address they wrote to. */
+    public record ChatSubject(long threadId, String subject, Instant lastMessageAt, long mailboxId,
+                              List<InboxDtos.Address> to, List<InboxDtos.Address> cc, String from) {}
+
+    public record ChatDetail(ChatRow chat, List<ChatMessage> messages, String olderCursor, List<InboxDtos.Moment> moments,
+                             List<CrmDtos.Note> notes, List<CrmDtos.Task> tasks, List<InboxDtos.Address> emails,
+                             InboxDtos.Insight insight, String linkSource, String partyContact, boolean canSend,
+                             List<ChatSender> senders, String defaultFrom, List<ChatSubject> subjects,
+                             boolean autoTranslate) {}
+
+    public record ChatSendResult(ChatRow chat, long threadId, List<ChatMessage> messages) {}
+
+    /** What "Afgehandeld" changed in one conversation, to put back with "Ongedaan maken". */
+    public record ChatUndo(long threadId, String state, LocalDate followUpOn) {}
+
+    public record ChatArchived(ChatRow chat, List<ChatUndo> undo) {}
+
+    /** Someone a new chat can start with. */
+    public record ChatRecipient(String key, String name, String email, InboxDtos.Party party, String meta,
+                                Instant lastMessageAt) {}
+
+    public record ChatBodies(List<ChatMessage> items) {}
+
+    public record ChatKeyAnswer(String key) {}
+
+    /** The chat a conversation belongs to, with that conversation's newest mail (null for one without mail). */
+    public record ChatOfThread(String key, Long messageId) {}
+
+    public record ChatAutoTranslate(boolean autoTranslate) {}
+
+    /* ---- inputs ---- */
+
+    public record ChatReadInput(String key, Boolean read) {}
+
+    public record ChatArchiveInput(String key, Boolean archived, List<ChatUndo> restore) {}
+
+    public record ChatStarInput(String key, Boolean starred) {}
+
+    /** on: the day the chat comes back; null takes the reminder away. */
+    public record ChatReminderInput(String key, LocalDate on) {}
+
+    public record ChatAssigneeInput(String key, String username) {}
+
+    public record ChatPartyInput(String key, String type, Long id, String remember) {}
+
+    /** onlyAi: "Klopt niet" under "Automatisch gekoppeld": only what the automatic reading linked loses the relation. */
+    public record ChatUnlinkInput(String key, Boolean onlyAi) {}
+
+    public record ChatTranslateInput(String key, Boolean on) {}
+
+    public record ChatBodiesInput(List<Long> ids) {}
+
+    /** threadId: answer in that conversation; without it a new one. What is absent falls back as chat-api.ts says. */
+    public record ChatSendInput(String key, String body, Long threadId, String subject, List<String> to, List<String> cc,
+                                String from, Long mailboxId) {}
+}

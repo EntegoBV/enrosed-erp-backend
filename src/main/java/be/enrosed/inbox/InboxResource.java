@@ -26,7 +26,11 @@ import java.util.List;
 
 import static be.enrosed.inbox.InboxDtos.*;
 
-/** The Inbox for staff: conversations, their state and party, replies and new mail, attachments. */
+/**
+ * The Inbox for staff: conversations, their state and party, replies and new mail, attachments. Since round 7 the mail
+ * app itself works with chats (InboxChatResource); these conversation endpoints stay for the CRM screens, the ERP and
+ * old links, and behave as they did.
+ */
 @Path("/api/inbox")
 @RolesAllowed(AdminIdentityProvider.ADMIN_ROLE)
 @Produces(MediaType.APPLICATION_JSON)
@@ -35,11 +39,13 @@ public class InboxResource {
     private static final long MAX_UPLOAD_BYTES = 25L * 1024 * 1024;
 
     private final InboxService inbox;
+    private final InboxChats chats;
     private final InboxMoments moments;
     private final ObjectMapper json;
 
-    public InboxResource(InboxService inbox, InboxMoments moments, ObjectMapper json) {
+    public InboxResource(InboxService inbox, InboxChats chats, InboxMoments moments, ObjectMapper json) {
         this.inbox = inbox;
+        this.chats = chats;
         this.moments = moments;
         this.json = json;
     }
@@ -65,6 +71,13 @@ public class InboxResource {
     @Path("/threads/{id}")
     public Response thread(@PathParam("id") long id) {
         return noStore(inbox.detail(id));
+    }
+
+    /** The chat a conversation belongs to, with its newest mail: where a link to /mail/<id> lands since round 7. */
+    @GET
+    @Path("/threads/{id}/chat")
+    public Response chat(@PathParam("id") long id) {
+        return noStore(chats.ofThread(id));
     }
 
     @POST
@@ -108,7 +121,7 @@ public class InboxResource {
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     public ThreadDetail reply(@PathParam("id") long id, @RestForm("payload") String payload,
                               @RestForm("files") List<FileUpload> files) throws IOException {
-        return inbox.reply(id, parse(payload, ReplyInput.class), uploads(files));
+        return inbox.reply(id, parse(json, payload, ReplyInput.class), uploads(files));
     }
 
     @POST
@@ -116,7 +129,7 @@ public class InboxResource {
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     public ThreadDetail compose(@RestForm("payload") String payload, @RestForm("files") List<FileUpload> files)
             throws IOException {
-        return inbox.compose(parse(payload, ComposeInput.class), uploads(files));
+        return inbox.compose(parse(json, payload, ComposeInput.class), uploads(files));
     }
 
     @GET
@@ -147,7 +160,8 @@ public class InboxResource {
         return noStore(moments.forParty(partyType, partyId, before, limit));
     }
 
-    private <T> T parse(String payload, Class<T> type) {
+    /** The JSON part ("payload") of a multipart mail. */
+    static <T> T parse(ObjectMapper json, String payload, Class<T> type) {
         if (payload == null || payload.isBlank()) throw new BadRequestException("Er ontbreekt een bericht.");
         try {
             return json.readValue(payload, type);
@@ -156,7 +170,8 @@ public class InboxResource {
         }
     }
 
-    private static List<Upload> uploads(List<FileUpload> files) throws IOException {
+    /** The files of a multipart mail, 25 MB in all. */
+    static List<Upload> uploads(List<FileUpload> files) throws IOException {
         List<Upload> uploads = new ArrayList<>();
         if (files == null) return uploads;
         long total = 0;
