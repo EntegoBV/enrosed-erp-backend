@@ -359,6 +359,12 @@ public class InboxAi {
             return new MailText(thread.id, null, null, cut, false, mail.translationNl, language);
         }
         if (text == null || text.isBlank()) throw new BusinessRuleException("Deze mail heeft geen tekst om te vertalen.");
+        /* A mail that reads as Dutch (its own words, else the automatic reading of this very mail) is not sent to the
+           model: nothing to translate, and a Dutch "translation" kept with it would show as a copy of the mail. */
+        String own = InboxInsights.language(text);
+        if ("nl".equals(own) || (own == null && "nl".equals(thread.aiLanguage) && Objects.equals(thread.aiMessageId, mail.id))) {
+            throw new BusinessRuleException("Deze mail is al in het Nederlands.");
+        }
         String sent = ThreadStore.safe(cut ? text.substring(0, MAX_TRANSLATE_CHARS) : text).strip();
         /* Only a translation of the stored body is kept: one made from the first words of a mail that is not read in
            yet would stand in the way of the whole translation later. */
