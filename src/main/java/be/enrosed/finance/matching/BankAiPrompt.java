@@ -16,10 +16,10 @@ import java.util.regex.Pattern;
 /**
  * The words of one bank matching question, and the shape of Claude's answer. Pure: no database, no network, nothing
  * injected. What leaves the building is built here only: of the bank line the direction, the booking day, the
- * counterparty and the bank text with account numbers, BIC codes and long numbers masked and cut before the card
- * number (the cardholder's name follows it); of each candidate its kind, title, party, number, date, how its amount
- * compares as a word, and how often this counterparty was linked to that party before. Never an amount, never our own
- * account, never another line.
+ * counterparty and the bank text with account numbers, BIC codes, long numbers and the amounts a payer typed masked and
+ * cut before the card number (the cardholder's name follows it); of each candidate its kind, title, party, number,
+ * date, how its amount compares as a word, and how often this counterparty was linked to that party before. Never an
+ * amount, never our own account, never another line.
  */
 public final class BankAiPrompt {
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -89,6 +89,32 @@ public final class BankAiPrompt {
     private static final Pattern BIC = Pattern.compile("\\bBIC(?::\\s*|\\s+)[A-Z0-9]{8,11}\\b", Pattern.CASE_INSENSITIVE);
     /* Thirteen digits or more, single spaces allowed between them: account and card numbers that are no IBAN. */
     private static final Pattern LONG_NUMBER = Pattern.compile("\\b\\d(?: ?\\d){12,}\\b");
+    /*
+     * The amounts a payer types ('bedrag 1.480,50 EUR rest 3.200 euro'): the screen promises that Claude gets no amounts.
+     * A figure stands alone only when nothing glues it to a code: no letter, digit or separator right before it, no
+     * letter or digit with a - or / before that (the 77 of 2026-77, the 0010 of VF-2026-0010, the 88123 of 247-88123),
+     * and after it no digit, nor a separator that goes on with one (05.10.2026 is one date, never 05.10 and 2026).
+     */
+    private static final String ALONE = "(?<![\\p{L}\\p{N}])(?<![\\p{N}][.,'])(?<![\\p{L}\\p{N}][-/])";
+    private static final String ENDS = "(?![\\p{N}]|[.,'/-]\\p{N})";
+    /* Groups of three behind a dot, comma or apostrophe (3.200, 1,480, 1'480); a leading zero (0123.456.789) is no amount. */
+    private static final String THOUSANDS = "[1-9]\\d{0,2}(?:[.,']\\d{3})+";
+    /* Groups of three behind a space (1 480): an amount only with cents or beside a currency, else just two figures. */
+    private static final String SPACED_THOUSANDS = "[1-9]\\d{0,2}(?: \\d{3})+";
+    private static final String CURRENCY = "(?:eur(?:os?)?|€)";
+    /* Any figure beside a currency, with its groups, its cents or the Dutch ',-'. */
+    private static final String FIGURE = "(?:" + SPACED_THOUSANDS + "|" + THOUSANDS + "|\\d+)(?:[.,]\\d{1,2}|,-)?";
+    /* A clock time is no amount: KBC writes 'om 15.43 uur', people write '9.05u' or '15.39h'. */
+    private static final String CLOCK = "(?:[01]?\\d|2[0-3])[.,][0-5]\\d ?(?:uur|u|h)(?![\\p{L}\\p{N}])";
+    /* 'EUR 1480', '€150', 'EUR: 2.000': the currency stays, the figure goes. */
+    private static final Pattern CURRENCY_AMOUNT = Pattern.compile("(?<![\\p{L}\\p{N}])(" + CURRENCY + ")([ :]{0,3})" + FIGURE + ENDS,
+            Pattern.CASE_INSENSITIVE);
+    /* '75 eur', '3.200 euro', '1480€'. */
+    private static final Pattern AMOUNT_CURRENCY = Pattern.compile(ALONE + FIGURE + "([ :]{0,3})(" + CURRENCY + ")(?!\\p{L})",
+            Pattern.CASE_INSENSITIVE);
+    /* Without a currency: two decimals (1480,50, 95.58, 1 480,50), groups of three (3.200, 1,480.50) or ',-' (25,-). */
+    private static final Pattern AMOUNT = Pattern.compile(ALONE + "(?:" + SPACED_THOUSANDS + "[.,]\\d{2}|" + THOUSANDS + "(?:[.,]\\d{2}|,-)?|(?!"
+            + CLOCK + ")(?:0|[1-9]\\d*)(?:[.,]\\d{2}|,-))" + ENDS, Pattern.CASE_INSENSITIVE);
     /* Control, format and line-separator characters: a value can never start a line of its own in the prompt. */
     private static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]");
     private static final Pattern SPACES = Pattern.compile("[\\s\\p{Z}]+");
@@ -97,8 +123,9 @@ public final class BankAiPrompt {
 
     /**
      * The bank text as it may leave: cut at the first masked card number, every IBAN as [rekening], the BIC removed,
-     * every number of thirteen digits or more as [nummer], angle brackets and control characters as a space, spaces
-     * collapsed, at most 400 characters.
+     * every number of thirteen digits or more as [nummer], every amount a payer typed (beside EUR, € or euro, with two
+     * decimals, with groups of three or as 25,-) as [bedrag] while references, document numbers, dates and clock times
+     * stay, angle brackets and control characters as a space, spaces collapsed, at most 400 characters.
      */
     public static String mask(String reference) {
         if (reference == null) return "";
@@ -108,6 +135,9 @@ public final class BankAiPrompt {
         text = IBAN.matcher(text).replaceAll("[rekening]");
         text = BIC.matcher(text).replaceAll(" ");
         text = LONG_NUMBER.matcher(text).replaceAll("[nummer]");
+        text = CURRENCY_AMOUNT.matcher(text).replaceAll("$1$2[bedrag]");
+        text = AMOUNT_CURRENCY.matcher(text).replaceAll("[bedrag]$1$2");
+        text = AMOUNT.matcher(text).replaceAll("[bedrag]");
         return safe(text, MAX_TEXT, false);
     }
 

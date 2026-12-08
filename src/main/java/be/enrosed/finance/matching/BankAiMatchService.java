@@ -85,7 +85,7 @@ public class BankAiMatchService {
     private record LineState(String fingerprint, BigDecimal amountEur, LocalDate booked, String counterparty,
                              String reference, String storedFingerprint, BankAiResource.Answer stored) {}
 
-    /** The answer after the re-checks: only an outcome PICKED carries a key, and that key is from our own list. */
+    /** The answer after the re-checks: only an outcome PICKED carries a key (from our own list), a confidence and a known signal. */
     private record Verdict(String outcome, String pickKey, String confidence, String signal) {}
 
     /* ------------------------------------------------------------------ the overview */
@@ -226,6 +226,7 @@ public class BankAiMatchService {
     /**
      * A refusal is kept as REFUSED and never asked again for this content. A number outside the list counts as 0 and
      * the key always comes from our own copy of the list, never from the model's text. Only HIGH or MEDIUM makes a pick.
+     * Confidence and signal describe a pick, so NONE keeps neither: counts per confidence read real picks only.
      */
     private static Verdict verdict(BankAiClient.Reply reply, List<Offer> offers) {
         if (reply.refused()) return new Verdict(REFUSED, null, null, null);
@@ -238,7 +239,7 @@ public class BankAiMatchService {
         int chosen = pick.candidate();
         boolean listed = chosen >= 1 && chosen <= offers.size();
         boolean sure = "HIGH".equals(confidence) || "MEDIUM".equals(confidence);
-        if (!listed || !sure) return new Verdict(NONE, null, confidence, signal);
+        if (!listed || !sure) return new Verdict(NONE, null, null, null);
         return new Verdict(PICKED, offers.get(chosen - 1).key(), confidence, signal);
     }
 

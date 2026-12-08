@@ -38,8 +38,8 @@ public class BankAiResource {
     public record AskRequest(List<Candidate> candidates) {}
 
     /**
-     * What Claude answered for one line. `pickKey` is one of `candidateKeys` and set only when `outcome` is PICKED;
-     * `confidence` is HIGH, MEDIUM, LOW or null; `signal` is NAME, NUMBER, TEXT, HISTORY or null.
+     * What Claude answered for one line. `pickKey` is one of `candidateKeys` and set only when `outcome` is PICKED, as
+     * are `confidence` (HIGH or MEDIUM) and `signal` (NAME, NUMBER, TEXT, HISTORY, or null when the model named none).
      */
     public record Answer(long lineId, List<String> candidateKeys, String pickKey, String confidence, String signal,
                          String outcome, boolean dismissed, Instant askedAt) {}

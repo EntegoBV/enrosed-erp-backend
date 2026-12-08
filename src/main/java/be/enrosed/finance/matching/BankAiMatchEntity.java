@@ -23,9 +23,9 @@ public class BankAiMatchEntity {
     @Column(name = "candidate_keys", length = 2000) public String candidateKeys;
     /** Set only when the outcome is PICKED; always one of candidateKeys. */
     @Column(name = "pick_key", length = 80) public String pickKey;
-    /** HIGH, MEDIUM or LOW; plain text, no enum annotation. */
+    /** HIGH or MEDIUM, only with a pick (null for NONE and REFUSED); plain text, no enum annotation. */
     @Column(name = "confidence", length = 8) public String confidence;
-    /** NAME, NUMBER, TEXT or HISTORY. */
+    /** NAME, NUMBER, TEXT or HISTORY, only with a pick (null there too when the model named none of them). */
     @Column(name = "pick_signal", length = 12) public String pickSignal;
     /** PICKED, NONE or REFUSED. */
     @Column(name = "outcome", length = 12) public String outcome;
