@@ -24,6 +24,12 @@ public interface MailProvider {
 
     void modifyLabels(InboxMailboxEntity mailbox, String threadRemoteId, List<String> add, List<String> remove);
 
+    /**
+     * The labels of these mails only, never of the rest of their conversations (a mail that came in after a person
+     * read the others keeps its own). Any number of mails; the provider splits them as its API needs.
+     */
+    void modifyMessageLabels(InboxMailboxEntity mailbox, List<String> messageRemoteIds, List<String> add, List<String> remove);
+
     /** The addresses this mailbox can send from, as the provider has them at this moment (InboxSendAs keeps them). */
     RemoteMail.SendAs sendAs(InboxMailboxEntity mailbox);
 

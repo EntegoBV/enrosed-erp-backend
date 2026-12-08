@@ -83,6 +83,17 @@ public class InboxChats {
     private static final int MAX_WORDS = 5;
     /** How many relations one searched word may name (customers come first in the directory). */
     private static final int MAX_NAMED = 1_500;
+    /** Of the mails that hold a searched word, how many one search takes, the newest first (mails()). */
+    private static final int MAX_SCANNED = 2_000;
+    /** A searched word this long or longer is also looked for in the stored text of the mails. */
+    private static final int TEXT_WORD = 3;
+    /** How long, and for how many searches at most, what a search found in the mails is kept. */
+    private static final long FOUND_MILLIS = 60_000;
+    private static final int FOUND_KEPT = 16;
+    /** How well a name or an address holds what was typed (fit()): from the start of a word, inside one, not at all. */
+    private static final int FIT_WORD = 0;
+    private static final int FIT_INSIDE = 1;
+    private static final int FIT_NONE = 2;
     private static final int EXCERPT_CHARS = 120;
     private static final int SUBJECT_CHARS = 70;
     private static final int MAX_RECIPIENTS = 20;
@@ -127,6 +138,9 @@ public class InboxChats {
     @Inject ObjectMapper json;
     @Inject EntityManager em;
 
+    /** What searches found in the mails, per mailboxes, scope and words (mails()). */
+    private final Map<MailMatchKey, MailMatch> searched = new java.util.concurrent.ConcurrentHashMap<>();
+
     /* ---------------------------------------------------------------- the key */
 
     /**
@@ -137,12 +151,16 @@ public class InboxChats {
         static final String NO_ADDRESS = "onbekend";
         private static final Pattern PARTY = Pattern.compile("^(customer|supplier|prospect|contact)-(\\d{1,18})$");
 
+        /**
+         * Every key a list or an old link hands out opens: after "e-" stands the conversation's counterpart as it was
+         * stored, and a broken From stores what it says ("rick @esta.nl", "@shop.nl"). The address is only ever a
+         * value compared with the stored one, so it needs no other shape than that.
+         */
         static Key parse(String raw) {
             String value = raw == null ? "" : raw.strip();
             if (value.startsWith("e-") && value.length() > 2 && value.length() <= 300) {
                 String email = value.substring(2).toLowerCase(Locale.ROOT);
-                if (NO_ADDRESS.equals(email)) return new Key(null, null, "");
-                if (email.indexOf('@') > 0 && email.indexOf(' ') < 0) return new Key(null, null, email);
+                return new Key(null, null, NO_ADDRESS.equals(email) ? "" : email);
             }
             Matcher party = PARTY.matcher(value);
             if (party.matches()) return new Key(party.group(1).toUpperCase(Locale.ROOT), Long.parseLong(party.group(2)), null);
@@ -150,8 +168,13 @@ public class InboxChats {
         }
 
         static Key of(InboxThreadEntity thread) {
-            if (thread.partyType != null && thread.partyId != null) return new Key(thread.partyType, thread.partyId, null);
-            return new Key(null, null, thread.counterpartEmail == null ? "" : thread.counterpartEmail.toLowerCase(Locale.ROOT));
+            return of(thread.partyType, thread.partyId, thread.counterpartEmail);
+        }
+
+        /** The chat of a conversation with this party (when linked) and this counterpart address. */
+        static Key of(String partyType, Long partyId, String counterpartEmail) {
+            if (partyType != null && partyId != null) return new Key(partyType, partyId, null);
+            return new Key(null, null, counterpartEmail == null ? "" : counterpartEmail.toLowerCase(Locale.ROOT));
         }
 
         static Key of(InboxDirectory.Party party) {
@@ -333,20 +356,85 @@ public class InboxChats {
 
     /* ---------------------------------------------------------------- rows */
 
-    /** The rows of grouped chats, in their order: one read for the newest conversations, one for their readings. */
-    private List<ChatRow> rows(List<Agg> aggs) {
+    /**
+     * The rows of grouped chats, in their order: one read for the newest conversations, one for their readings, one
+     * for the names their people go by (boxes: the mailboxes the caller may see).
+     */
+    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes) {
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return List.of();
         Map<Long, InboxThreadEntity> newest = new HashMap<>();
         for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", ids)) newest.put(thread.id, thread);
         Set<Long> summarised = summarised(newest.values());
+        Map<Who, String> known = knownNames(newest.values(), boxes);
         List<ChatRow> rows = new ArrayList<>(aggs.size());
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
             /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
-            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id)));
+            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known));
         }
         return rows;
+    }
+
+    /** A person in a chat: the chat's key and the address (lower case). */
+    private record Who(String key, String email) {}
+
+    /** A person's name as a conversation has it: blank, the bare address or "(onbekend)" is no name. */
+    private static boolean named(String name, String email) {
+        if (name == null || name.isBlank()) return false;
+        String value = name.strip();
+        return !value.equalsIgnoreCase(email == null ? "" : email.strip()) && !"(onbekend)".equals(value);
+    }
+
+    /**
+     * For the conversations among these that have only an address for their person (a new subject we started
+     * without a name in To, a From without one), the name of the newest conversation of the same chat with the same
+     * address that has one, in the mailboxes the caller may see. A chat so keeps the name it knows for someone,
+     * whoever wrote last.
+     */
+    private Map<Who, String> knownNames(Collection<InboxThreadEntity> threads, List<Long> boxes) {
+        Map<Who, String> found = new HashMap<>();
+        Set<Who> wanted = new HashSet<>();
+        Set<String> addresses = new HashSet<>();
+        for (InboxThreadEntity thread : threads) {
+            String email = thread.counterpartEmail == null ? "" : thread.counterpartEmail.toLowerCase(Locale.ROOT);
+            if (email.isEmpty() || named(thread.counterpartName, email)) continue;
+            wanted.add(new Who(Key.of(thread).text(), email));
+            addresses.add(email);
+        }
+        if (wanted.isEmpty() || boxes.isEmpty()) return found;
+        Map<Who, Instant> when = new HashMap<>();
+        for (Object[] row : em.createQuery("select t.partyType, t.partyId, t.counterpartEmail, t.counterpartName, max(t.lastMessageAt)"
+                        + " from InboxThreadEntity t where t.mailboxId in :boxes and lower(t.counterpartEmail) in :addresses"
+                        + " group by t.partyType, t.partyId, t.counterpartEmail, t.counterpartName", Object[].class)
+                .setParameter("boxes", boxes).setParameter("addresses", List.copyOf(addresses)).getResultList()) {
+            String email = ((String) row[2]).toLowerCase(Locale.ROOT);
+            String name = (String) row[3];
+            Who who = new Who(Key.of((String) row[0], (Long) row[1], email).text(), email);
+            Instant at = (Instant) row[4];
+            if (!wanted.contains(who) || !named(name, email)) continue;
+            Instant before = when.get(who);
+            if (before == null || at.isAfter(before)) {
+                when.put(who, at);
+                found.put(who, name.strip());
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Who a chat's newest conversation is with: its person's name; when it gives only an address, the name the chat
+     * knows for that address (knownNames()), else for the relation's own address its contact person, else the address.
+     */
+    private static String person(InboxThreadEntity newest, InboxDirectory.Party party, Map<Who, String> known) {
+        String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
+        if (named(newest.counterpartName, email)) return newest.counterpartName;
+        String name = known.get(new Who(Key.of(newest).text(), email.toLowerCase(Locale.ROOT)));
+        if (name != null) return name;
+        if (party != null && party.contact() != null && !party.contact().isBlank() && email.equalsIgnoreCase(party.email())) {
+            return party.contact().strip();
+        }
+        return email.isBlank() ? "(onbekend)" : email;
     }
 
     /**
@@ -372,12 +460,11 @@ public class InboxChats {
         return found;
     }
 
-    private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised) {
+    private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known) {
         InboxDirectory.Party found = newest.partyType == null || newest.partyId == null ? null
                 : directory.party(newest.partyType, newest.partyId);
         String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
-        String person = newest.counterpartName == null || newest.counterpartName.isBlank() ? email : newest.counterpartName;
-        if (person.isBlank()) person = "(onbekend)";
+        String person = person(newest, found, known);
         boolean archived = agg.archived();
         return new ChatRow(agg.key(), found != null ? found.name() : person,
                 found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()), person, email, newest.kind,
@@ -428,7 +515,7 @@ public class InboxChats {
         Agg others = one(key, boxes, NOTIFICATIONS, today);
         Agg shown = people == null ? others : others == null ? people : people.with(others);
         if (shown == null) return emptyRow(key);
-        List<ChatRow> rows = rows(List.of(shown));
+        List<ChatRow> rows = rows(List.of(shown), boxes);
         return rows.isEmpty() ? emptyRow(key) : rows.get(0);
     }
 
@@ -480,6 +567,7 @@ public class InboxChats {
         if (mailboxId != null) boxes = boxes.stream().filter(mailboxId::equals).toList();
         if (boxes.isEmpty()) return new ChatPage(List.of(), null, List.of());
         Search search = Search.of(q);
+        MailMatch inMails = search == null ? null : mails(boxes, kinds, partyKind, search);
 
         Map<String, Object> params = new LinkedHashMap<>();
         StringBuilder filters = new StringBuilder();
@@ -499,14 +587,14 @@ public class InboxChats {
             params.put("cursorAt", position.at());
             params.put("cursorKey", position.tie());
         }
-        String grouped = grouped(params, boxes, kinds, partyKind, null, search == null ? null : searchSql(search, params),
+        String grouped = grouped(params, boxes, kinds, partyKind, null, search == null ? null : searchSql(search, inMails, params),
                 LocalDate.now(InboxService.ZONE), true);
         List<Agg> aggs = aggs(listSql(grouped, filters.toString()), params, size + 1);
         boolean more = aggs.size() > size;
         if (more) aggs = aggs.subList(0, size);
         String next = more ? new Position(aggs.get(aggs.size() - 1).lastAt(), aggs.get(aggs.size() - 1).key()).encode() : null;
-        List<ChatHit> hits = search != null && position == null ? hits(boxes, kinds, partyKind, search) : List.of();
-        return new ChatPage(rows(aggs), next, hits);
+        List<ChatHit> hits = search != null && position == null ? hits(inMails.hits(), boxes, search) : List.of();
+        return new ChatPage(rows(aggs, boxes), next, hits);
     }
 
     private static List<String> scope(String value) {
@@ -572,29 +660,101 @@ public class InboxChats {
         return column + " like :" + parameter + " escape '!'";
     }
 
-    /** A mail (alias m) holds word number index: in its subject, its first words or its stored text. Binds the patterns. */
+    /**
+     * A mail (alias m) holds word number index: in its subject, its first words or, for a word of three characters
+     * or more, its stored text (a shorter one stands in the text of nearly every mail). Binds the patterns.
+     */
     private static String mailSql(Search search, int index, Map<String, Object> params) {
-        params.put("w" + index, "%" + InboxService.likeEscape(search.words().get(index)) + "%");
+        boolean text = search.words().get(index).length() >= TEXT_WORD;
+        bindWord(search, index, params);
         StringBuilder sql = new StringBuilder(like("lower(m.subject)", "w" + index)).append(" or ")
-                .append(like("lower(m.snippet)", "w" + index)).append(" or ").append(like("lower(m.body_text)", "w" + index));
+                .append(like("lower(m.snippet)", "w" + index));
+        if (text) sql.append(" or ").append(like("lower(m.body_text)", "w" + index));
         if (search.cased(index)) {
-            params.put("c" + index, "%" + InboxService.likeEscape(search.typed().get(index)) + "%");
-            sql.append(" or ").append(like("m.subject", "c" + index)).append(" or ").append(like("m.snippet", "c" + index))
-                    .append(" or ").append(like("m.body_text", "c" + index));
+            sql.append(" or ").append(like("m.subject", "c" + index)).append(" or ").append(like("m.snippet", "c" + index));
+            if (text) sql.append(" or ").append(like("m.body_text", "c" + index));
         }
         return sql.toString();
     }
 
+    /** The patterns of word number index: w lower case, c as typed when that differs. */
+    private static void bindWord(Search search, int index, Map<String, Object> params) {
+        params.put("w" + index, "%" + InboxService.likeEscape(search.words().get(index)) + "%");
+        if (search.cased(index)) params.put("c" + index, "%" + InboxService.likeEscape(search.typed().get(index)) + "%");
+    }
+
+    /**
+     * What a search found in the mails themselves. threads: per word, the conversations of which a mail holds it;
+     * hits: up to twenty mails that hold every word, the newest first; at: when it was read.
+     */
+    private record MailMatch(List<long[]> threads, List<Long> hits, long at) {}
+
+    private record MailMatchKey(List<Long> boxes, List<String> kinds, String partyKind, List<String> typed) {}
+
+    /**
+     * What a search finds in the mails, read once for it: one pass over the stored mails of the scope gives both
+     * the conversations each word stands in and the mails found, of the newest MAX_SCANNED mails that hold any of
+     * the words (older ones are still found by their conversation's own subject, people and relation). Kept a minute
+     * for the same words in the same mailboxes: the list asks again for every page and on every change while a
+     * search stays open, and none of those reads every mail again. A mail that came in meanwhile is found once
+     * that minute is over.
+     */
+    @SuppressWarnings("unchecked")
+    private MailMatch mails(List<Long> boxes, List<String> kinds, String partyKind, Search search) {
+        MailMatchKey key = new MailMatchKey(boxes.stream().sorted().toList(), kinds, partyKind, search.typed());
+        long now = System.currentTimeMillis();
+        MailMatch kept = searched.get(key);
+        if (kept != null && now - kept.at() < FOUND_MILLIS) return kept;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("boxes", boxes);
+        params.put("kinds", kinds);
+        int words = search.words().size();
+        StringBuilder columns = new StringBuilder();
+        StringBuilder flags = new StringBuilder();
+        StringBuilder any = new StringBuilder();
+        for (int index = 0; index < words; index++) {
+            columns.append(", x.f").append(index);
+            flags.append(", case when ").append(mailSql(search, index, params)).append(" then 1 else 0 end as f").append(index);
+            any.append(index == 0 ? "" : " or ").append("x.f").append(index).append(" = 1");
+        }
+        /* Each word is tested once per mail, in the inner query; "offset 0 rows" keeps PostgreSQL from folding it
+           into the outer one, which would test the words of every mail found a second time. */
+        String sql = "select x.id, x.thread_id" + columns + " from (select m.id as id, m.thread_id as thread_id,"
+                + " m.sent_at as sent_at" + flags + " from inbox_message m join inbox_thread t on t.id = m.thread_id"
+                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds)" + kindSql(partyKind, params) + " offset 0 rows) x"
+                + " where " + any + " order by x.sent_at desc, x.id desc";
+        List<Set<Long>> threads = new ArrayList<>();
+        for (int index = 0; index < words; index++) threads.add(new LinkedHashSet<>());
+        List<Long> hits = new ArrayList<>();
+        for (Object[] row : (List<Object[]>) query(sql, params).setMaxResults(MAX_SCANNED).getResultList()) {
+            boolean every = true;
+            for (int index = 0; index < words; index++) {
+                if (number(row[2 + index]) == 1) threads.get(index).add(number(row[1]));
+                else every = false;
+            }
+            if (every && hits.size() < MAX_HITS) hits.add(number(row[0]));
+        }
+        MailMatch found = new MailMatch(threads.stream().map(set -> set.stream().mapToLong(Long::longValue).toArray()).toList(),
+                List.copyOf(hits), now);
+        if (searched.size() >= FOUND_KEPT) searched.values().removeIf(old -> now - old.at() >= FOUND_MILLIS);
+        if (searched.size() >= FOUND_KEPT) {
+            searched.entrySet().stream().min(Comparator.comparingLong(entry -> entry.getValue().at()))
+                    .ifPresent(oldest -> searched.remove(oldest.getKey()));
+        }
+        searched.put(key, found);
+        return found;
+    }
+
     /**
      * A conversation (alias t) holds every word: in its subject or first words, in the person or an address that
-     * takes part, in the name, person or address of its relation, or in one of its mails.
+     * takes part, in the name, person or address of its relation, or in one of its mails (inMails: what mails() found).
      */
-    private String searchSql(Search search, Map<String, Object> params) {
+    private String searchSql(Search search, MailMatch inMails, Map<String, Object> params) {
         List<InboxDirectory.Party> parties = directory.all();
         StringBuilder all = new StringBuilder();
         for (int index = 0; index < search.words().size(); index++) {
             String word = search.words().get(index);
-            String mail = mailSql(search, index, params);
+            bindWord(search, index, params);
             StringBuilder one = new StringBuilder(like("lower(t.subject)", "w" + index)).append(" or ")
                     .append(like("lower(t.snippet)", "w" + index)).append(" or ").append(like("lower(t.counterpart_name)", "w" + index))
                     .append(" or ").append(like("lower(t.counterpart_email)", "w" + index)).append(" or ")
@@ -608,7 +768,7 @@ public class InboxChats {
             for (InboxDirectory.Party party : parties) {
                 /* A word half the address book carries says nothing; the list stays within what one statement takes. */
                 if (relations >= MAX_NAMED) break;
-                if (holds(party.name(), word) || holds(party.contact(), word) || addressHolding(party, word) != null) {
+                if (holds(party.name(), word) || holds(party.contact(), word) || addressFitting(party, word) != null) {
                     named.computeIfAbsent(party.type(), ignored -> new ArrayList<>()).add(party.id());
                     relations++;
                 }
@@ -621,7 +781,11 @@ public class InboxChats {
                 params.put(type, entry.getKey());
                 params.put(ids, entry.getValue());
             }
-            one.append(" or exists (select 1 from inbox_message m where m.thread_id = t.id and (").append(mail).append("))");
+            long[] threads = inMails.threads().get(index);
+            if (threads.length > 0) {
+                one.append(" or t.id in (:m").append(index).append(')');
+                params.put("m" + index, java.util.Arrays.stream(threads).boxed().toList());
+            }
             if (index > 0) all.append(" and ");
             all.append('(').append(one).append(')');
         }
@@ -633,57 +797,71 @@ public class InboxChats {
     }
 
     /**
-     * The address of a party that holds a word (lower case): the very address when it is one of them, else the first
-     * that holds it; null when none does. Every address counts, a customer's website logins and the remembered ones too.
+     * Of a party's addresses (lower case) that hold a word, the one that fits it best: the very address, else one a
+     * part of which starts with it, else the first that holds it; null when none does. Every address counts, a
+     * customer's website logins and the remembered ones too.
      */
-    private String addressHolding(InboxDirectory.Party party, String word) {
+    private String addressFitting(InboxDirectory.Party party, String word) {
         List<String> addresses = directory.addressesOf(party.key());
         if (addresses.contains(word)) return word;
-        for (String address : addresses) if (address.contains(word)) return address;
-        return null;
+        String best = null;
+        int bestFit = FIT_NONE;
+        for (String address : addresses) {
+            int fits = fit(address, word);
+            if (fits < bestFit) {
+                best = address;
+                bestFit = fits;
+            }
+        }
+        return best;
     }
 
-    /** Up to twenty mails that hold the words themselves, the newest first, with the words around the first match. */
-    @SuppressWarnings("unchecked")
-    private List<ChatHit> hits(List<Long> boxes, List<String> kinds, String partyKind, Search search) {
-        Map<String, Object> params = new LinkedHashMap<>();
-        params.put("boxes", boxes);
-        params.put("kinds", kinds);
-        StringBuilder sql = new StringBuilder("select m.id, ").append(KEY_SQL).append(" as chat_k from inbox_message m"
-                + " join inbox_thread t on t.id = m.thread_id where t.mailbox_id in (:boxes) and t.kind in (:kinds)")
-                .append(kindSql(partyKind, params));
-        for (int index = 0; index < search.words().size(); index++) {
-            sql.append(" and (").append(mailSql(search, index, params)).append(')');
+    /**
+     * FIT_WORD when the text starts with the typed text or one of its words does ("ines" in "Ines De Backer" and in
+     * "ines@bloemen.be"), FIT_INSIDE when it holds it only inside a word ("ines" in "business"), else FIT_NONE.
+     */
+    private static int fit(String value, String typed) {
+        if (value == null || typed.isEmpty()) return FIT_NONE;
+        String text = value.toLowerCase(Locale.ROOT);
+        int at = text.indexOf(typed);
+        if (at < 0) return FIT_NONE;
+        if (!Character.isLetterOrDigit(typed.charAt(0))) return FIT_WORD;
+        for (; at >= 0; at = text.indexOf(typed, at + 1)) {
+            if (at == 0 || !Character.isLetterOrDigit(text.charAt(at - 1))) return FIT_WORD;
         }
-        sql.append(" order by m.sent_at desc, m.id desc");
-        Map<Long, String> keys = new LinkedHashMap<>();
-        for (Object[] row : (List<Object[]>) query(sql.toString(), params).setMaxResults(MAX_HITS).getResultList()) {
-            keys.put(number(row[0]), (String) row[1]);
-        }
-        if (keys.isEmpty()) return List.of();
+        return FIT_INSIDE;
+    }
+
+    /** The mails a search found (mails()), as the list shows them under the chats, with the words around the first match. */
+    private List<ChatHit> hits(List<Long> ids, List<Long> boxes, Search search) {
+        if (ids.isEmpty()) return List.of();
         /* The text itself is read through the entity's own mapping: a text column is not the same thing on both databases. */
         Map<Long, Object[]> mails = new HashMap<>();
         Set<Long> threadIds = new HashSet<>();
         for (Object[] row : em.createQuery("select m.id, m.threadId, m.subject, m.snippet, m.bodyText, m.sentAt, m.direction"
-                + " from InboxMessageEntity m where m.id in :ids", Object[].class).setParameter("ids", List.copyOf(keys.keySet())).getResultList()) {
+                        + " from InboxMessageEntity m where m.id in :ids and m.mailboxId in :boxes", Object[].class)
+                .setParameter("ids", ids).setParameter("boxes", boxes).getResultList()) {
             mails.put((Long) row[0], row);
             threadIds.add((Long) row[1]);
         }
+        if (threadIds.isEmpty()) return List.of();
         Map<Long, InboxThreadEntity> threadsById = new HashMap<>();
         for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", List.copyOf(threadIds))) {
             threadsById.put(thread.id, thread);
         }
+        Map<Who, String> known = knownNames(threadsById.values(), boxes);
         List<ChatHit> hits = new ArrayList<>();
-        for (Map.Entry<Long, String> entry : keys.entrySet()) {
-            Object[] mail = mails.get(entry.getKey());
+        for (Long id : ids) {
+            Object[] mail = mails.get(id);
             InboxThreadEntity thread = mail == null ? null : threadsById.get((Long) mail[1]);
+            /* Gone since the search read it (a sync removed it): simply not shown. */
             if (thread == null) continue;
             InboxDirectory.Party party = thread.partyType == null || thread.partyId == null ? null
                     : directory.party(thread.partyType, thread.partyId);
-            String name = party != null ? party.name() : thread.counterpartName == null || thread.counterpartName.isBlank()
-                    ? thread.counterpartEmail : thread.counterpartName;
+            /* The chat as it is now: its key and its name follow a link made since the search read the mails. */
+            String name = party != null ? party.name() : person(thread, null, known);
             String subject = mail[2] == null || ((String) mail[2]).isBlank() ? thread.subject : ((String) mail[2]).strip();
-            hits.add(new ChatHit(entry.getKey(), entry.getValue(), name == null || name.isBlank() ? "(onbekend)" : name, subject,
+            hits.add(new ChatHit(id, Key.of(thread).text(), name, subject,
                     excerpt((String) mail[4], (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6]));
         }
         return hits;
@@ -808,8 +986,10 @@ public class InboxChats {
         List<ChatSubject> subjects = subjects(ordered, boxById, own);
         List<InboxMailboxEntity> connected = visible.stream().filter(box -> InboxMailboxEntity.CONNECTED.equals(box.status)).toList();
         InboxMailboxEntity answerBox = newest == null ? null : boxById.get(newest.mailboxId);
+        /* A chat without mail (or whose mailbox cannot send now) has no mailbox of its own: its first mail leaves
+           from where "Mijn afzender" can be sent from. */
         InboxMailboxEntity sendBox = answerBox != null && connected.contains(answerBox) ? answerBox
-                : connected.isEmpty() ? null : connected.get(0);
+                : inbox.firstMailbox(connected, me);
         /* The contract: no writing where no mailbox of the chat can send, nor in a chat of automatic mail only. */
         boolean canSend = shape.threads() == 0 ? !connected.isEmpty()
                 : shape.people() && connected.stream().anyMatch(box -> shape.mailboxes().contains(box.id));
@@ -1551,9 +1731,9 @@ public class InboxChats {
     }
 
     /**
-     * The subject of a mail that got none: its first line, cut on a word at about seventy characters. A greeting
-     * alone on the first line ("Beste Rick,") is passed over when more follows. A mail without text is "Bericht van"
-     * the company.
+     * The subject of a mail that got none: its first line, at most about seventy characters of it. A greeting alone
+     * on the first line ("Beste Rick,") is passed over when more follows. A mail without text is "Bericht van" the
+     * company.
      */
     private String subjectOf(String body) {
         List<String> lines = new ArrayList<>();
@@ -1567,14 +1747,57 @@ public class InboxChats {
         if (lines.isEmpty()) return "Bericht van " + companyName();
         String first = lines.get(0);
         boolean greeting = first.endsWith(",") && first.length() <= 40 && first.split(" ").length <= 5;
-        String text = greeting && lines.size() > 1 ? lines.get(1) : first;
-        if (text.length() > SUBJECT_CHARS) {
-            int space = text.lastIndexOf(' ', SUBJECT_CHARS);
-            text = text.substring(0, space >= SUBJECT_CHARS / 2 ? space : SUBJECT_CHARS);
-        }
-        /* No comma or colon left hanging at the end ("Hallo Rick,"). */
-        String subject = text.replaceAll("[,;:\\s]+$", "");
+        String subject = subjectCut(greeting && lines.size() > 1 ? lines.get(1) : first);
         return subject.isEmpty() ? "Bericht van " + companyName() : subject;
+    }
+
+    /** Where a sentence ends: a full stop before a capital, or a question or exclamation mark before a space. */
+    private static final Pattern SENTENCE_END = Pattern.compile("\\.(?=\\s+\\p{Lu})|[!?](?=\\s)");
+    /** Where a sentence pauses: a comma, semicolon or colon before a space, or a dash between spaces. */
+    private static final Pattern CLAUSE_END = Pattern.compile("[,;:](?=\\s)|\\s[-–—](?=\\s)");
+    /** What may not stand at the end of a subject: punctuation and brackets or quotes that open. */
+    private static final Pattern LOOSE_END = Pattern.compile("[\\s,;:.…\\-–—/(\\[{\"'«„“‘]+$");
+    /** A word cut leaves no little word hanging ("... zoals beloofd op de"): one or two of at most two letters. */
+    private static final Pattern HANGING = Pattern.compile("(?:\\s+\\p{Ll}{1,2}){1,2}$");
+
+    /**
+     * A line as a subject: whole when it fits in seventy characters, else cut where the line itself pauses within
+     * them: the end of a sentence (from a third on), else a comma, semicolon, colon or dash (from half on), else the
+     * last whole word; inside a word only when that one word would take more than half of it (a link). Nothing is
+     * left hanging at the end: no punctuation, no little word after a word cut. A question keeps its question mark.
+     */
+    static String subjectCut(String line) {
+        String text = line.strip();
+        boolean wordCut = false;
+        if (text.length() > SUBJECT_CHARS) {
+            int at = lastPause(SENTENCE_END, text, SUBJECT_CHARS / 3);
+            if (at >= 0 && text.charAt(at) != '.') at++;
+            if (at < 0) at = lastPause(CLAUSE_END, text, SUBJECT_CHARS / 2);
+            if (at < 0) {
+                int space = text.lastIndexOf(' ', SUBJECT_CHARS);
+                wordCut = space >= SUBJECT_CHARS / 2;
+                at = wordCut ? space : SUBJECT_CHARS;
+            }
+            text = text.substring(0, at);
+        }
+        text = LOOSE_END.matcher(text).replaceAll("");
+        if (wordCut) {
+            Matcher hanging = HANGING.matcher(text);
+            if (hanging.find() && hanging.start() >= SUBJECT_CHARS / 2) {
+                text = LOOSE_END.matcher(text.substring(0, hanging.start())).replaceAll("");
+            }
+        }
+        return text;
+    }
+
+    /** Where the last pause of this kind starts that leaves a subject of from..SUBJECT_CHARS characters; -1 without one. */
+    private static int lastPause(Pattern pause, String text, int from) {
+        int last = -1;
+        Matcher matcher = pause.matcher(text);
+        while (matcher.find() && matcher.start() < SUBJECT_CHARS) {
+            if (matcher.start() >= from) last = matcher.start();
+        }
+        return last;
     }
 
     private String companyName() {
@@ -1590,8 +1813,11 @@ public class InboxChats {
 
     /**
      * People a new chat can start with. Without text: the twelve newest chats with people. With text (2+ characters):
-     * the relations of all kinds whose name, person or an address holds it, then the addresses seen in mail that are
-     * no relation's, newest first; twenty at most, of which a few places stay for those addresses.
+     * the relations of all kinds whose name, person or an address holds it and the addresses seen in mail that are no
+     * relation's; twenty at most, of which a few places stay for those addresses. The best match comes first (Enter
+     * takes it): a name or an address with a word that starts with the text before one that holds it only inside a
+     * word ("ines" finds Ines De Backer before a "business" address), then relations before addresses, then whoever
+     * wrote last.
      */
     @Transactional
     public List<ChatRecipient> recipients(String q) {
@@ -1601,7 +1827,8 @@ public class InboxChats {
         if (needle.length() > 100) needle = needle.substring(0, 100);
         if (needle.length() < 2) return recent(boxes);
 
-        record Found(InboxDirectory.Party party, String name, String email, Instant last) {}
+        /* fit: how well the best of its names and addresses holds the text (fit()). */
+        record Found(InboxDirectory.Party party, String name, String email, Instant last, int fit) {}
         Map<InboxDirectory.PartyKey, Found> relations = new LinkedHashMap<>();
         Map<String, Found> addresses = new LinkedHashMap<>();
         if (!boxes.isEmpty()) {
@@ -1614,6 +1841,8 @@ public class InboxChats {
                     .setParameter("boxes", boxes).setParameter("q", pattern).setMaxResults(1000).getResultList()) {
                 String email = row[3] == null ? "" : ((String) row[3]).toLowerCase(Locale.ROOT);
                 if (email.isBlank()) continue;
+                String person = (String) row[2];
+                int fit = Math.min(fit(person, needle), fit(email, needle));
                 InboxDirectory.Party party;
                 if (row[0] != null && row[1] != null) {
                     party = directory.party((String) row[0], (Long) row[1]);
@@ -1624,22 +1853,34 @@ public class InboxChats {
                     party = known == null ? null : directory.party(known.party().type(), known.party().id());
                 }
                 if (party != null) {
-                    relations.putIfAbsent(party.key(), new Found(party, party.name(), email, (Instant) row[4]));
+                    Found before = relations.get(party.key());
+                    relations.put(party.key(), before == null ? new Found(party, party.name(), email, (Instant) row[4], fit)
+                            : new Found(party, party.name(), before.email(), before.last(), Math.min(fit, before.fit())));
                 } else {
-                    String name = row[2] == null || ((String) row[2]).isBlank() ? email : (String) row[2];
-                    addresses.putIfAbsent(email, new Found(null, name, email, (Instant) row[4]));
+                    /* The newest conversation gives the moment; the name is the newest one that is a name (a new
+                       subject we started without one gives only the address). */
+                    Found before = addresses.get(email);
+                    String name = before != null && named(before.name(), email) ? before.name()
+                            : named(person, email) ? person.strip() : email;
+                    addresses.put(email, new Found(null, name, email, before == null ? (Instant) row[4] : before.last(),
+                            before == null ? fit : Math.min(fit, before.fit())));
                 }
             }
         }
         for (InboxDirectory.Party party : directory.all()) {
-            if (relations.containsKey(party.key())) continue;
             /* Found by one of its addresses: that is the one to write to. */
-            String address = addressHolding(party, needle);
-            if (address == null && !holds(party.name(), needle) && !holds(party.contact(), needle)) continue;
+            String address = addressFitting(party, needle);
+            int fit = Math.min(Math.min(fit(party.name(), needle), fit(party.contact(), needle)), fit(address, needle));
+            if (fit == FIT_NONE) continue;
+            Found before = relations.get(party.key());
+            if (before != null) {
+                if (fit < before.fit()) relations.put(party.key(), new Found(party, before.name(), before.email(), before.last(), fit));
+                continue;
+            }
             /* A prospect that became a customer is that customer now (as in Relaties). */
             InboxDirectory.Extra extra = directory.extra(party.key());
             if (InboxDirectory.PROSPECT.equals(party.type()) && extra != null && "CUSTOMER".equals(extra.status())) continue;
-            relations.put(party.key(), new Found(party, party.name(), address != null ? address : party.email(), null));
+            relations.put(party.key(), new Found(party, party.name(), address != null ? address : party.email(), null, fit));
         }
         /* A whole address typed: the relation its mail goes to comes first, with that very address to write to, so the
            chat a first mail lands in is the one that opens. */
@@ -1647,34 +1888,41 @@ public class InboxChats {
         InboxDirectory.Party owner = exact == null ? null : directory.party(exact.party().type(), exact.party().id());
         if (owner != null) {
             Found before = relations.get(owner.key());
-            relations.put(owner.key(), new Found(owner, owner.name(), needle, before == null ? null : before.last()));
+            relations.put(owner.key(), new Found(owner, owner.name(), needle, before == null ? null : before.last(), FIT_WORD));
         }
         Map<InboxDirectory.PartyKey, Instant> lastMail = relations.isEmpty() ? Map.of() : lastMail(boxes);
-        List<Found> known = new ArrayList<>();
+        List<Found> ranked = new ArrayList<>();
         for (Found found : relations.values()) {
-            known.add(new Found(found.party(), found.name(), found.email(), lastMail.getOrDefault(found.party().key(), found.last())));
+            ranked.add(new Found(found.party(), found.name(), found.email(),
+                    lastMail.getOrDefault(found.party().key(), found.last()), found.fit()));
         }
-        known.sort(Comparator.comparing(Found::last, Comparator.nullsLast(Comparator.reverseOrder()))
+        ranked.addAll(addresses.values());
+        ranked.sort(Comparator.comparingInt(Found::fit)
+                .thenComparing(found -> found.party() == null)
+                .thenComparing(Found::last, Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(Found::name, String.CASE_INSENSITIVE_ORDER));
         if (owner != null) {
-            for (int index = 1; index < known.size(); index++) {
-                if (known.get(index).party().key().equals(owner.key())) {
-                    known.add(0, known.remove(index));
+            for (int index = 1; index < ranked.size(); index++) {
+                if (ranked.get(index).party() != null && ranked.get(index).party().key().equals(owner.key())) {
+                    ranked.add(0, ranked.remove(index));
                     break;
                 }
             }
         }
         List<ChatRecipient> result = new ArrayList<>();
         int forRelations = MAX_RECIPIENTS - Math.min(addresses.size(), ADDRESS_PLACES);
-        for (Found found : known) {
-            if (result.size() >= forRelations) break;
-            InboxDirectory.Party party = found.party();
-            result.add(new ChatRecipient(Key.of(party).text(), party.name(), found.email(),
-                    new InboxDtos.Party(party.type(), party.id(), party.name()), party.meta(), found.last()));
-        }
-        for (Found found : addresses.values()) {
+        int relationsTaken = 0;
+        for (Found found : ranked) {
             if (result.size() >= MAX_RECIPIENTS) break;
-            result.add(new ChatRecipient(new Key(null, null, found.email()).text(), found.name(), found.email(), null, null, found.last()));
+            InboxDirectory.Party party = found.party();
+            if (party == null) {
+                result.add(new ChatRecipient(new Key(null, null, found.email()).text(), found.name(), found.email(), null, null,
+                        found.last()));
+            } else if (relationsTaken < forRelations) {
+                relationsTaken++;
+                result.add(new ChatRecipient(Key.of(party).text(), party.name(), found.email(),
+                        new InboxDtos.Party(party.type(), party.id(), party.name()), party.meta(), found.last()));
+            }
         }
         return result;
     }
@@ -1697,7 +1945,7 @@ public class InboxChats {
         Map<String, Object> params = new LinkedHashMap<>();
         String grouped = grouped(params, boxes, PEOPLE, null, null, null, LocalDate.now(InboxService.ZONE), true);
         List<ChatRecipient> recent = new ArrayList<>();
-        for (ChatRow row : rows(aggs(listSql(grouped, ""), params, RECENT_CHATS))) {
+        for (ChatRow row : rows(aggs(listSql(grouped, ""), params, RECENT_CHATS), boxes)) {
             InboxDirectory.Party party = row.party() == null ? null : directory.party(row.party().type(), row.party().id());
             recent.add(new ChatRecipient(row.key(), row.name(), row.counterpartEmail().isBlank() ? null : row.counterpartEmail(),
                     row.party(), party == null ? null : party.meta(), row.lastMessageAt()));

@@ -51,6 +51,8 @@ public class GmailProvider implements MailProvider {
     private static final Logger LOG = Logger.getLogger(GmailProvider.class);
     private static final ZoneId ZONE = ZoneId.of("Europe/Brussels");
     private static final int MAX_THREADS_PER_TICK = 300;
+    /** How many mails one users.messages.batchModify takes. */
+    private static final int BATCH_MODIFY = 1_000;
     private static final int RAW_LIMIT = 4 * 1024 * 1024;
     private static final List<String> HISTORY_CHANGES = List.of("messagesAdded", "messagesDeleted", "labelsAdded",
             "labelsRemoved");
@@ -665,6 +667,18 @@ public class GmailProvider implements MailProvider {
         body.put("removeLabelIds", remove);
         client.postRepeatable(mailbox, "/gmail/v1/users/me/threads/" + GmailClient.enc(threadRemoteId) + "/modify", body,
                 GmailClient.Caller.PERSON);
+    }
+
+    /** users.messages.batchModify, a thousand mails a call (Gmail's limit); like the labels of a thread, safe to repeat. */
+    @Override
+    public void modifyMessageLabels(InboxMailboxEntity mailbox, List<String> messageRemoteIds, List<String> add, List<String> remove) {
+        for (int start = 0; start < messageRemoteIds.size(); start += BATCH_MODIFY) {
+            Map<String, Object> body = new HashMap<>();
+            body.put("ids", messageRemoteIds.subList(start, Math.min(messageRemoteIds.size(), start + BATCH_MODIFY)));
+            body.put("addLabelIds", add);
+            body.put("removeLabelIds", remove);
+            client.postRepeatable(mailbox, "/gmail/v1/users/me/messages/batchModify", body, GmailClient.Caller.PERSON);
+        }
     }
 
     /**

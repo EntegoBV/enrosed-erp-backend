@@ -579,8 +579,11 @@ public class InboxService {
         });
     }
 
-    /** What a mailbox still has to hear about one conversation after a change made here. */
-    record Echo(InboxMailboxEntity mailbox, String remoteId) {}
+    /**
+     * What a mailbox still has to hear after a conversation was read here: the mailbox's names of the conversation
+     * (remoteId) and of the mails that were read (messages), and its newest mail from the other side at that moment.
+     */
+    record Echo(InboxMailboxEntity mailbox, String remoteId, List<String> messages, Instant inboundAt) {}
 
     /**
      * Every given conversation is read from now on: the rule of setRead for many conversations in one go (a chat of
@@ -593,11 +596,13 @@ public class InboxService {
         List<Long> ids = threads.stream().map(thread -> thread.id).toList();
         /* Mails that carry the same labels change in one statement; a newsletter's mails all carry the same ones. */
         Map<String, List<Long>> byLabels = new LinkedHashMap<>();
+        Map<Long, List<String>> readOf = new HashMap<>();
         for (int start = 0; start < ids.size(); start += CHUNK) {
-            for (Object[] row : em.createQuery(
-                            "select m.id, m.labels from InboxMessageEntity m where m.threadId in :ids and m.unread = true", Object[].class)
+            for (Object[] row : em.createQuery("select m.id, m.labels, m.threadId, m.remoteId from InboxMessageEntity m"
+                            + " where m.threadId in :ids and m.unread = true", Object[].class)
                     .setParameter("ids", ids.subList(start, Math.min(ids.size(), start + CHUNK))).getResultList()) {
                 byLabels.computeIfAbsent((String) row[1], ignored -> new ArrayList<>()).add((Long) row[0]);
+                readOf.computeIfAbsent((Long) row[2], ignored -> new ArrayList<>()).add((String) row[3]);
             }
         }
         for (Map.Entry<String, List<Long>> entry : byLabels.entrySet()) {
@@ -618,28 +623,64 @@ public class InboxService {
                 mailbox = InboxMailboxEntity.findById(thread.mailboxId);
                 if (mailbox != null) boxes.put(mailbox.id, mailbox);
             }
-            if (mailbox != null) echoes.add(new Echo(mailbox, thread.remoteId));
+            List<String> read = readOf.get(thread.id);
+            if (mailbox != null && read != null) echoes.add(new Echo(mailbox, thread.remoteId, read, thread.lastInboundAt));
         }
         return echoes;
     }
 
     /**
-     * The mailboxes hear that these conversations were read: one conversation after another, off the request. A
-     * mailbox that cannot be reached is left alone for the rest of its conversations; nothing here is undone for it.
+     * The mailboxes hear that these mails were read, off the request: exactly these mails, never their whole
+     * conversations, so a mail that came in after the read keeps its mark however long the echo waited behind
+     * others (one call per mailbox and thousand mails, which also keeps that wait short). Should Gmail refuse such a
+     * list for a reason of its own (a mail it no longer has, say), each conversation is told as a whole, as before,
+     * but only while nothing came in after the read. A mailbox that cannot be reached is left alone; nothing here is
+     * undone for it.
      */
     void echoRead(List<Echo> echoes) {
         if (echoes.isEmpty() || echo == null) return;
-        List<Echo> work = List.copyOf(echoes);
+        Map<Long, List<Echo>> byMailbox = new LinkedHashMap<>();
+        for (Echo item : echoes) {
+            if (!item.messages().isEmpty()) byMailbox.computeIfAbsent(item.mailbox().id, ignored -> new ArrayList<>()).add(item);
+        }
+        if (byMailbox.isEmpty()) return;
         try {
-            echo.execute(() -> {
-                Set<Long> silent = new HashSet<>();
-                for (Echo item : work) {
-                    if (silent.contains(item.mailbox().id)) continue;
-                    if (!labelsBestEffort(item.mailbox(), item.remoteId(), "UNREAD", false)) silent.add(item.mailbox().id);
-                }
-            });
+            echo.execute(() -> byMailbox.values().forEach(this::echoReadIn));
         } catch (java.util.concurrent.RejectedExecutionException stopping) {
             /* The server is going down; the mailbox keeps its unread marks, as after any failed echo. */
+        }
+    }
+
+    /** echoRead for the conversations of one mailbox. */
+    private void echoReadIn(List<Echo> items) {
+        InboxMailboxEntity mailbox = items.get(0).mailbox();
+        if (!InboxMailboxEntity.CONNECTED.equals(mailbox.status)) return;
+        List<String> messages = items.stream().flatMap(item -> item.messages().stream()).distinct().toList();
+        try {
+            providers.of(mailbox).modifyMessageLabels(mailbox, messages, List.of(), List.of("UNREAD"));
+            return;
+        } catch (GmailException failure) {
+            if (failure.needsReconnect()) providers.failed(mailbox.id, failure);
+            LOG.warnf("Inbox: gelezen mails in mailbox %d niet doorgegeven (%s)", mailbox.id, failure.describe());
+            if (failure.stopsTick()) return;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: gelezen mails in mailbox %d niet doorgegeven (%s)", mailbox.id, failure.getClass().getSimpleName());
+        }
+        for (Echo item : items) {
+            if (asRead(item) && !labelsBestEffort(mailbox, item.remoteId(), "UNREAD", false)) return;
+        }
+    }
+
+    /** The conversation is still as it was read here: nothing unread in it, nothing come in from the other side since. */
+    private static boolean asRead(Echo item) {
+        try {
+            return QuarkusTransaction.requiringNew().call(() -> {
+                InboxThreadEntity thread = InboxThreadEntity.<InboxThreadEntity>find("mailboxId = ?1 and remoteId = ?2",
+                        item.mailbox().id, item.remoteId()).firstResult();
+                return thread != null && !thread.unread && java.util.Objects.equals(thread.lastInboundAt, item.inboundAt());
+            });
+        } catch (RuntimeException unreadable) {
+            return false;
         }
     }
 
@@ -784,6 +825,8 @@ public class InboxService {
         if (address == null || address.isBlank()) return;
         String domain = InboxDirectory.domainOf(address);
         String key = wholeDomain && domain != null && !InboxDirectory.isPublicDomain(domain) ? "@" + domain : address;
+        /* What a broken From stored ("rick @esta.nl") can be linked by hand, but it is no address to remember. */
+        if (!key.startsWith("@") && InboxDirectory.address(key) == null) return;
         rememberContact(key, party, me, sourceMailboxId);
         relink(key);
     }
@@ -890,9 +933,9 @@ public class InboxService {
 
     /**
      * What a send left behind: the conversation, the mails it added there (the sent one, and any that came in
-     * meanwhile) and, when the answer read mail that was unread, the mailbox's name for the conversation.
+     * meanwhile) and, when the answer read mail that was unread, what the mailbox has to hear of that (else null).
      */
-    record Outcome(long threadId, List<Long> messageIds, String readRemoteId) {}
+    record Outcome(long threadId, List<Long> messageIds, Echo read) {}
 
     public ThreadDetail reply(long id, ReplyInput input, List<Upload> uploads) {
         if (input == null) throw new BadRequestException("Er ontbreekt een bericht.");
@@ -953,7 +996,7 @@ public class InboxService {
                 afterSend(prepared.mailbox(), sent, id, requested, followUpOn, null, me, prepared.subject())));
         /* Answering reads the conversation here. From a chat the mailbox hears it too: its next sync would bring the
            unread marks back, and with them the chat's unread count (the old endpoint stays as it was). */
-        if (chat && outcome.readRemoteId() != null) echoRead(List.of(new Echo(prepared.mailbox(), outcome.readRemoteId())));
+        if (chat && outcome.read() != null) echoRead(List.of(outcome.read()));
         return outcome;
     }
 
@@ -1022,7 +1065,8 @@ public class InboxService {
 
     /**
      * The mailbox a chat's new conversation leaves from when none was named: the one that can send as the chosen
-     * address (the chat's own first), else the chat's own, else the caller's first that is connected.
+     * address (the chat's own first), else the chat's own, else the first that can send as the caller's "Mijn
+     * afzender" (firstMailbox).
      */
     private InboxMailboxEntity mailboxFor(Long chatMailboxId, String from, String me) {
         List<InboxMailboxEntity> visible = visibleMailboxes(me);
@@ -1033,10 +1077,30 @@ public class InboxService {
                     : "Deze mailbox moet opnieuw gekoppeld worden voor er mail kan vertrekken.");
         }
         InboxMailboxEntity ofChat = connected.stream().filter(box -> box.id.equals(chatMailboxId)).findFirst().orElse(null);
-        if (from == null) return ofChat != null ? ofChat : connected.get(0);
+        if (from == null) return ofChat != null ? ofChat : firstMailbox(connected, me);
         if (ofChat != null && InboxSenders.find(ofChat, json, from) != null) return ofChat;
         for (InboxMailboxEntity box : connected) if (InboxSenders.find(box, json, from) != null) return box;
         throw new BusinessRuleException("Vanaf dit adres kan deze mailbox niet versturen.");
+    }
+
+    /**
+     * The mailbox mail leaves from when nothing ties it to one (a chat without mail): the first of these connected
+     * mailboxes that can send as the caller's "Mijn afzender", else the first; null when there is none. So the first
+     * mail to someone new leaves from the address the staff member chose, whichever of their mailboxes has it.
+     */
+    InboxMailboxEntity firstMailbox(List<InboxMailboxEntity> connected, String me) {
+        if (connected.isEmpty()) return null;
+        String preferred = preferredSender(me);
+        if (preferred != null) {
+            for (InboxMailboxEntity box : connected) if (InboxSenders.find(box, json, preferred) != null) return box;
+        }
+        return connected.get(0);
+    }
+
+    /** The caller's "Mijn afzender" as InboxSendAs keeps it; null when they chose none. */
+    private static String preferredSender(String me) {
+        InboxSettingEntity mine = InboxSettingEntity.findById(InboxSendAs.preferredKey(me));
+        return mine == null || mine.value == null || mine.value.isBlank() ? null : mine.value.strip().toLowerCase(Locale.ROOT);
     }
 
     /** A new conversation leaves; party: tied to it at once, as a link made by hand. */
@@ -1082,8 +1146,7 @@ public class InboxService {
         List<InboxSenders.Sender> senders = InboxSenders.of(mailbox, json);
         String usual = identityOf(senders, wroteTo);
         if (usual != null) return usual;
-        InboxSettingEntity mine = InboxSettingEntity.findById(InboxSendAs.preferredKey(me));
-        String chosen = mine == null ? null : identityOf(senders, mine.value);
+        String chosen = identityOf(senders, preferredSender(me));
         if (chosen != null) return chosen;
         for (InboxSenders.Sender sender : senders) if (sender.isDefault()) return sender.email();
         return senders.isEmpty() ? mailbox.email : senders.get(0).email();
@@ -1342,10 +1405,11 @@ public class InboxService {
         }
         applyState(thread, state, followUpOn, me);
         if (thread.assignee == null) thread.assignee = me;
-        boolean hadUnread = thread.unread;
+        List<String> read = new ArrayList<>();
         for (InboxMessageEntity row : InboxMessageEntity.<InboxMessageEntity>list("threadId = ?1 and unread = true", threadId)) {
             row.unread = false;
             row.labels = ThreadStore.withLabel(row.labels, "UNREAD", false);
+            read.add(row.remoteId);
         }
         thread.unread = false;
         if (party != null) {
@@ -1359,7 +1423,7 @@ public class InboxService {
             String label = InboxMailboxEntity.OWNER.equals(mailbox.visibility) ? "Privé-mailbox" : ThreadStore.cut(subject, 255);
             activity.get().record("MAIL_SENT", ENTITY, String.valueOf(threadId), label, "Mail verstuurd");
         }
-        return new Outcome(threadId, added, hadUnread ? thread.remoteId : null);
+        return new Outcome(threadId, added, read.isEmpty() ? null : new Echo(mailbox, thread.remoteId, read, thread.lastInboundAt));
     }
 
     private List<RemoteMail.Address> recipients(List<String> typed, boolean required) {

@@ -146,6 +146,11 @@ public class DemoProvider implements MailProvider {
         /* The rows were already changed; there is no mailbox behind them. */
     }
 
+    @Override
+    public void modifyMessageLabels(InboxMailboxEntity mailbox, List<String> messageRemoteIds, List<String> add, List<String> remove) {
+        /* The rows were already changed; there is no mailbox behind them. */
+    }
+
     /** The example mailbox writes from its own address only. No name of its own: the mailbox name or the staff member's stands. */
     @Override
     public RemoteMail.SendAs sendAs(InboxMailboxEntity mailbox) {
