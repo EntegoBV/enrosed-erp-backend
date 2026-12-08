@@ -5,7 +5,9 @@ do that after a one-time setup in the Google Cloud console of the Enrosed Worksp
 setup, step by step. Until it is done, the mail settings screen says Google is not configured; the example mailbox
 ("Voorbeeldmailbox") works without it locally only (dev profile, or `INBOX_DEMO=true`). Since 2026-12-07 it is no
 longer offered on the Railway test environment, and where it is not offered an example mailbox made earlier is removed
-at start-up.
+at start-up. Sections 8 to 11 (2026-12-08) are for running it afterwards: sending from other addresses of a mailbox,
+what Claude reads by itself and how to switch that off, what happens when Gmail asks to wait, and why test and
+production never sync the same account.
 
 ## 1. A Cloud project inside the Workspace organisation
 
@@ -58,7 +60,7 @@ manager. Changing it later makes every stored connection unreadable: each mailbo
 environment (`RAILWAY_ENVIRONMENT_NAME`): a copy of the production database on test can never read the production
 tokens, so test never acts on the real mailboxes. A mailbox copied along with the database shows "Opnieuw koppelen"
 on test ("De opgeslagen koppeling hoort bij een andere omgeving of sleutel") and nothing is sent to Google for it, not
-even a revoke; connect it again there only if test really should read it.
+even a revoke. Leave it so: test and production must never both sync the same Gmail account (section 11).
 The names are listed in `.railway/railway.ts`; values are never written in the repository. Redeploy (or restart) the
 backend afterwards.
 
@@ -76,6 +78,81 @@ conversations per minute. Older conversations open with their text read from Gma
 
 The staff member who connects a mailbox owns it in the ERP: only they can change its visibility (whole team or only
 themselves), its signature and name, or remove it.
+
+## 8. Sending from another address of the mailbox (Gmail "Send mail as")
+
+An answer or a new message can leave from another address of the same mailbox, for example emre@enrosed.com or
+berat@enrosed.com beside the mailbox's own address. The mail app only offers addresses Gmail itself lets that mailbox
+send from, because Gmail silently puts the mailbox's own address in place of any other From.
+
+1. Open Gmail signed in as that mailbox › Settings (gear) › **See all settings** › **Accounts** (on a personal Google
+   account: Accounts and Import) › **Send mail as** › **Add another email address**. The name given there is the name
+   that stands beside the address in the From.
+2. Confirm the address when Google asks for it (it sends a link or a code to that address). An address that is not
+   confirmed does not count: the app takes the mailbox's own address and the confirmed ones only.
+3. In the mail app: Instellingen › the mailbox's card › **Nu bijwerken**. That reads the list again at once. Without
+   it the app reads the list by itself after a sync round once its copy is 12 hours old
+   (`INBOX_GMAIL_SEND_AS_REFRESH_HOURS`), and at every new connection.
+
+The addresses then stand on the mailbox card under **Mijn afzender**: each staff member presses the one their new
+messages leave from (Gmail's default until they choose). An answer leaves from the address the other side wrote to,
+when the mailbox can send as it. An address removed in Gmail leaves the app at the next read.
+
+## 9. Claude reads new mail (the automatic reading)
+
+With `ANTHROPIC_API_KEY` set on the backend (only the owner sets it), each new mail a person sends to a **team**
+mailbox is read once by Claude's fast model (`claude-haiku-5-5`): its language, what it is about, one Dutch line for
+the chat list, whether it asks for an answer, the Dutch text of a short foreign mail, and, when Claude is sure, which
+customer, supplier, prospect or contact it belongs to. Such a link shows as "Automatisch gekoppeld" in the chat;
+"Klopt niet" takes it off. Nothing is sent, answered or closed by itself.
+
+What leaves the building for one mail: the sender's name and address, the subject, the mail's own text without the
+earlier mail quoted under it (at most 8,000 characters), the company name, and up to 8 relations from the address book
+the sender may belong to (name, kind, place or role, contact person). Never attachments. Never read: private
+mailboxes, automatic mail (newsletters, notifications), mail older than 3 days, the old mail of a mailbox that was
+just connected. At most 6 mails a minute and 300 a day; the settings show how many were read today. Apart from this,
+Claude only gets what a person clicks for (Vertaal, Concept van Claude, Samenvatten): the mail or the text at hand.
+
+To switch it off:
+
+- For the whole team: Mail › Instellingen › Claude › **Nieuwe mail laten lezen door Claude**. Any staff member can
+  turn it off or on again; the change stands in the Logboek.
+- On the server: `INBOX_AI_AUTO=false` on the backend service; the switch in the app can then not be turned on.
+  Without `ANTHROPIC_API_KEY` there is no AI help at all.
+- The bounds have their own variables: `INBOX_AI_AUTO_PER_TICK` (6), `INBOX_AI_AUTO_DAILY_MAX` (300),
+  `INBOX_AI_AUTO_DAYS` (3).
+
+None of the variables named in sections 8 to 10 (`INBOX_AI_*`, `INBOX_GMAIL_*`) is listed in `.railway/railway.ts`.
+Add the name there before the next `railway config apply`, or the plan will want to delete the variable again.
+
+## 10. When Gmail asks to wait (rate limits and the sync warning)
+
+Gmail limits how much one account may ask at the same time and per minute. The app keeps at most 3 calls to Google
+per mailbox at once (the sync and the screens together, `INBOX_GMAIL_MAX_CONCURRENT`), pauses briefly between the
+conversations of a sync round, and tries a refused read again after the wait Google names, else after 1, 2 and 4
+seconds. A send is never tried twice: when it is unclear whether a mail left, the app says "De mail is mogelijk toch
+vertrokken. Kijk in Verzonden voor je opnieuw verstuurt."
+
+A sync round that fails makes that mailbox wait 1, 2, 4, 8, then 15 minutes before its next round; a round that works
+ends the wait. Only after three failed rounds in a row does the mailbox card show one quiet line, for example "Gmail
+vroeg om even te wachten; de volgende poging volgt vanzelf." It goes away after the next good round, and the mail
+already read stays usable meanwhile. "Nu bijwerken" during such a wait answers "Het bijwerken mislukte; de volgende
+poging volgt vanzelf rond HH:mm. Druk nog eens om het nu te proberen."; a second press tries at once.
+
+Nothing needs doing for a short warning. If it stays for hours: check that no other environment or tool syncs the
+same account (section 11), and look in the backend log for lines like "Inbox: synchroniseren van mailbox 3 mislukt
+(RATE_LIMITED, status 429, reden rateLimitExceeded, Retry-After 30 s); 4 keer op rij, de volgende poging na ...". A
+`Retry-After` of hours is a daily quota: it passes by itself. "Opnieuw koppelen" on the card instead of the quiet
+line means the connection itself is gone (below).
+
+## 11. One Gmail account, one environment
+
+Test and production must never both sync the same Gmail account. Gmail's limits are per account, so two environments
+reading one mailbox share them and push each other into the warning above; read and star marks set in one come back
+in the other; Claude would read each new mail twice (twice the cost, two daily budgets); and removing the mailbox on
+one side gives the access back to Google, which can end the other side's connection as well. A production mailbox
+copied to test with the database stays "Opnieuw koppelen" there (section 6): leave it so. If test should read Gmail,
+connect an account there that production does not sync.
 
 ## What breaks a connection, and how to repair it
 
