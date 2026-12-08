@@ -1875,6 +1875,34 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   soft-link display of older lines. Migration
   `docs/migrations/2026-10-12/bank-links-postgresql.sql`, the last script of
   the runner.
+- **Bankkoppeling met Claude** (2026-12-08, package
+  `be.enrosed.finance.matching`): for an open bank line the rules cannot
+  place, Kosten & bank sends the 1 to 25 candidates it built from fresh data
+  (`{key, kind, title, party, number, amountEur, date, earlier}`) to
+  `POST /api/bank-ai/lines/{lineId}` and Claude (`claude-haiku-5-5`, effort
+  low, 2,048 tokens, structured `{candidate, confidence, signal}`, no
+  fallbacks, no temperature) names at most one. `BankAiPrompt` builds all
+  that leaves: the direction, booking day, counterparty and bank text (IBAN
+  and long numbers masked, BIC removed, cut before the card number), and per
+  candidate its kind, title, party, number, date, the amount only as the
+  word equal/lower/higher (`BankAmountMatch.MAX_DIFFERENCE`) and the count of
+  earlier links; never an amount, our account or another line. The answer is
+  re-checked (a number outside the list is 0, the key comes from the request,
+  only HIGH or MEDIUM picks, a refusal is REFUSED and never asked again) and
+  kept in `bank_ai_match`, one row per line (offered keys, pick, confidence,
+  signal, outcome, model, tokens, who, "Niet juist"; no bank text, no foreign
+  key), valid while the sha-256 of amount|booked_at|account|reference|
+  counterparty is unchanged. `GET /api/bank-ai` lists those answers
+  (`available: false` without the key or when off); `POST
+  /api/bank-ai/lines/{lineId}/dismiss` is "Niet juist". It links nothing:
+  the service counts a line's links in JPQL, calls no banking, cost, sourcing
+  or sales service and writes only its own table; accepting a pick is the
+  transaction's own Koppelen, by a click. Keys `enrosed.finance.ai.*`:
+  `api-key` (the mail app's `ANTHROPIC_API_KEY`), `enabled`, `model`,
+  `effort`, `base-url` (Anthropic or this machine only), `per-hour` (60) and
+  `per-day` (300), counted in memory; one question at a time server-wide.
+  Migration `docs/migrations/2026-12-08/bank-ai-match-postgresql.sql`, in the
+  Dockerfile and the runner.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 
@@ -4320,27 +4348,38 @@ portrait in the family of the purchase order PDF v2 (`partner-pakbon.html`, `Cat
 
 ## Inbox: Gmail in het ERP (2026-12-07)
 
-The company's Gmail mailboxes read inside the ERP: conversations grouped per customer, supplier or prospect, a work
-state of our own per conversation, replies and new mail sent from the ERP. Package `be.enrosed.inbox` (sub-packages
-`gmail`, `demo`); REST under `/api/inbox`; contract with the frontend in `src/app/core/api/inbox-api.ts` (field names
-binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are unrelated and untouched.
+The company's Gmail mailboxes read inside the ERP: conversations grouped per customer, supplier, prospect or contact
+(the ERP's `business_contact`, since round 7), a work state of our own per conversation, replies and new mail sent
+from the ERP. Package `be.enrosed.inbox` (sub-packages `gmail`, `demo`); REST under `/api/inbox`; contract with the
+frontend in `src/app/core/api/inbox-api.ts`, `chat-api.ts` and `contacts-api.ts` (field names binding).
+`be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are unrelated and untouched.
+**Since round 7 (2026-12-08, the last section of this chapter) the mail app's screens work with chats, not with
+conversations:** a chat is every conversation with one correspondent, computed over `inbox_thread` and never stored;
+a conversation (one Gmail thread) stays what is stored and what an answer goes into. The `/threads` endpoints below
+stay for the CRM screens, the ERP and old links, and behave as described here.
 
 - **Data model** (migration `docs/migrations/2026-12-07/inbox-postgresql.sql`, five new tables, no foreign keys, codes as
   plain varchar without CHECK constraints): `inbox_mailbox` (provider GMAIL|DEMO, lower-case unique email, owner
   username, visibility TEAM|OWNER, status CONNECTED|NEEDS_RECONNECT + Dutch `status_detail`, `refresh_token_enc`,
-  aliases JSON, plain-text signature, Gmail `history_id`, backfill page token/done/after, last sync and error);
+  aliases JSON (every Gmail send-as address; round 7 adds `send_as`, the ones a mail may leave from), plain-text
+  signature, Gmail `history_id`, backfill page token/done/after, last sync and error);
   `inbox_thread` (one conversation in one mailbox; aggregates recomputed from the messages on every store; ours:
-  `state` OPEN|WAITING|DONE, `follow_up_on`, `assignee`, `party_type`/`party_id`/`link_source` ADDRESS|DOMAIN|MANUAL,
-  `kind` CONVERSATION|NOTIFICATION|INTERNAL; `participants` = lower-case external addresses each wrapped in spaces for
-  LIKE); `inbox_message` (headers, direction IN|OUT, labels, `automated`, sanitised `body_html`, `body_text` without
-  the quote, `quoted_text`, `body_fetched_at`, `sent_by`); `inbox_attachment` (part id, name, type, size, content id,
-  inline; the bytes stay in the mailbox); `inbox_contact` (links staff asked to remember: an address or `@domain`).
+  `state` OPEN|WAITING|DONE, `follow_up_on`, `assignee`, `party_type`/`party_id`/`link_source` ADDRESS|DOMAIN|MANUAL
+  (+ DOCUMENT since round 5, AI since round 7), `kind` CONVERSATION|NOTIFICATION|INTERNAL; `participants` =
+  lower-case external addresses each wrapped in spaces for LIKE); `inbox_message` (headers, direction IN|OUT, labels,
+  `automated`, sanitised `body_html`, `body_text` without the quote, `quoted_text`, `body_fetched_at`, `sent_by`);
+  `inbox_attachment` (part id, name, type, size, content id, inline; the bytes stay in the mailbox); `inbox_contact`
+  (links staff asked to remember: an address or `@domain`).
   Deleting a mailbox deletes attachments, messages, threads, mailbox in code, in that order (`InboxMailboxService.deleteRows`).
+  Round 7 adds `inbox_chat`, `business_contact` and columns for translations, the automatic reading, send-as and the
+  sync's backoff (`docs/migrations/2026-12-08/inbox-round7-postgresql.sql`, see there).
 - **Endpoints** (`InboxResource`, `InboxMailboxResource`: `@RolesAllowed(admin)`; lists `Cache-Control: no-store`):
   `GET summary` (counts over visible mailboxes, kind CONVERSATION; "mine" = assignee me, or unassigned in a mailbox I
-  connected; `changeToken` = hash of thread count + max thread updated_at + per mailbox what a screen shows of it (status,
-  visibility, backfill done, address/name/signature/last error) + today; never the mailbox's updated_at, which
-  every sync round moves), `GET threads`
+  connected; since round 7 also `unreadChats` and `toAnswer`, counted per chat; `changeToken` = hash of thread count +
+  max thread updated_at + `inbox_chat` count and max updated_at (round 7) + per mailbox what a screen shows of it
+  (status, visibility, backfill done, address/name/signature, `send_as` and the sync warning `SyncBackoff.problem`;
+  `last_sync_error` itself left the token in round 7, so a failed sync round no longer makes every open screen read
+  again) + today; never the mailbox's updated_at, which every sync round moves), `GET threads`
   (state/owner/filter/partyType+partyId/mailboxId/q, keyset paging on last_message_at desc, id desc with an opaque
   base64url cursor, limit 40, max 100; q also matches party names found in the directory first), `GET threads/{id}`
   (loads missing bodies from the provider first, answers with `bodyReady=false` when that fails), `POST
@@ -4351,7 +4390,8 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   (`InboxOAuthCallbackResource`, `@PermitAll`, always a 303 to `<portal>/mail/instellingen?koppeling=ok|geweigerd|fout`).
 - **Access**: every thread/message/attachment/mailbox read checks visibility (TEAM or owner = caller; otherwise 404).
   Changing a mailbox and removing it: the owner only (409 otherwise); anyone may remove the DEMO mailbox.
-- **Providers**: `MailProvider` (sync tick, load thread with bodies, attachment bytes, send, labels, disconnect);
+- **Providers**: `MailProvider` (sync tick, which since round 7 takes the round's start and answers whether it ran to
+  its end; load thread with bodies, attachment bytes, send, labels, the send-as list (round 7), disconnect);
   `GmailProvider` (REST over `GmailClient`, `java.net.http`, no redirects, never logs tokens/addresses/bodies/upstream
   answers; failures are `GmailException` with a stable code and a Dutch sentence), `DemoProvider` (rows only, no
   network call of any kind). `ThreadStore` is shared: filters SPAM/TRASH/DRAFT/CHAT, adds/updates messages, sanitises
@@ -4363,9 +4403,11 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   profile and stores `history_id` first, then the backfill runs one list page (50 threads, `after:` today minus
   `backfill-days`, `-in:chats`) per tick with metadata only; incremental ticks read `history` pages and refresh every
   changed thread (new threads at once with bodies), advancing `history_id` per finished page and starting no new page
-  after 300 threads; history 404 restarts the backfill from the profile's current id. `invalid_grant` or 403 without a
-  rate-limit reason makes the mailbox NEEDS_RECONNECT (sync skips it); 429/5xx/network keep `last_sync_error` and try
-  next tick. HTTP never runs inside a transaction; each thread is stored in its own short transaction.
+  after 300 threads; history 404 restarts the backfill from the profile's current id. `invalid_grant` or a 403 about
+  the grant itself makes the mailbox NEEDS_RECONNECT (sync skips it). Since round 7 a 429, a 403 about a limit, 5xx
+  and a broken connection are tried again inside the call, a failed tick makes the mailbox wait 1, 2, 4, 8, then 15
+  minutes (`SyncBackoff`), and `last_sync_error` is written from the third failed tick in a row (see round 7).
+  HTTP never runs inside a transaction; each thread is stored in its own short transaction.
 - **State rules**: a thread first seen in the backfill is OPEN only when it is a CONVERSATION whose newest message is
   IN, unread, in INBOX and younger than 14 days, else DONE. Otherwise, per new message in time order: IN (not automated,
   or the thread has a party) in a CONVERSATION makes it OPEN and clears the follow-up; OUT on an OPEN thread makes it
@@ -4376,12 +4418,14 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   SENT or From is own. `automated` = bulk category label, List-Unsubscribe/List-Id, Precedence bulk/junk/list,
   Auto-Submitted other than no, or a noreply-like local part. Kind INTERNAL without external participant,
   NOTIFICATION without party when every IN is automated and nothing went out, else CONVERSATION. Party (not when
-  `link_source = MANUAL`): exact address over counterpart then participants (`ADDRESS`), else a company domain owned by
-  exactly one party (`DOMAIN`, public mail providers excluded). `InboxDirectory` reads customers, website logins
-  (`customer_account`), suppliers, prospects and `inbox_contact` by plain SQL, caches 60 s, priority inbox_contact >
-  customer > supplier > prospect; names are resolved when answering (a gone party answers `party: null`).
+  `link_source = MANUAL`, nor `AI` while its party exists): exact address over counterpart then participants
+  (`ADDRESS`), else a company domain owned by exactly one party (`DOMAIN`, public mail providers excluded).
+  `InboxDirectory` reads customers, website logins (`customer_account`), suppliers, contacts (`business_contact`,
+  round 7), prospects and `inbox_contact` by plain SQL, caches 60 s, priority inbox_contact > customer > supplier >
+  contact > prospect; names are resolved when answering (a gone party answers `party: null`).
 - **Sending**: Angus Mail builds multipart/alternative (text + HTML) inside multipart/mixed with files (max 25 MB in
-  all, 409); From `"<mailbox display name or staff name>" <mailbox>`; reply subject `Re: ` unless a reply prefix is
+  all, 409); From `"<mailbox display name or staff name>" <mailbox>` (the old endpoints; since round 7 a chat may send
+  as one of the mailbox's Gmail send-as identities); reply subject `Re: ` unless a reply prefix is
   there, In-Reply-To/References from the newest message, text quote `Op wo 11 nov 2026 om 16:41 schreef …:` with `> `
   lines, HTML quote in `div.gmail_quote` + blockquote. Gmail: `messages/send` with raw under 4 MB, else the multipart
   upload endpoint; then the thread is loaded and stored. Afterwards `sent_by`, state (requested or WAITING), follow-up,
@@ -4402,7 +4446,8 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   (auto = dev profile only since 2026-12-07; Railway test no longer offers it, and where it is not offered
   `InboxMailboxService.removeExampleWhereNotOffered` removes an earlier example mailbox at start-up). Setup for the owner:
   `docs/operations/gmail-inbox.md`. Changing INBOX_TOKEN_KEY makes every stored token unreadable: each Gmail mailbox
-  then asks to be connected again.
+  then asks to be connected again. Round 7's settings (Gmail's limits, send-as refresh, the fast model, the automatic
+  reading) are listed in that section.
 - **Example mailbox** (`demo`): `voorbeeld@enrosed.test`, 14 conversations over ten days written as real directory
   customers (by language), a supplier, a prospect, two invented senders at `.example` domains and one notification;
   three WAITING, a 4-message thread with a quoted HTML reply, an HTML mail, a PDF and a PNG (made on request by
@@ -4496,7 +4541,8 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
     no reaction), QUOTE_SEEN (looked at >= 3 days ago), REQUEST_OPEN (a website request >= 1 day without a quote);
     gone when the customer mailed after it, when a task hangs on the document, after 60 days, or when someone waved
     it away (`inbox_dismissal`, key = kind:document:moment, so a resend proposes again).
-  - **The smart reading** (`InboxInsights`, plain rules, no outside service): language (word lists for the nine ERP
+  - **The smart reading** (`InboxInsights`, plain rules, no outside service; round 7 adds Claude's automatic reading,
+    `InboxAnalysis`, in its own `ai_*` columns, which these rules never write): language (word lists for the nine ERP
     languages, Greek by script), topic (QUOTE, ORDER, INVOICE, DELIVERY, COMPLAINT, SAMPLE; a fresh subject counts
     twice, an answer's once), haste; stored on the thread by `ThreadStore.applyInsights` (`language`, `topic`,
     `urgent`, `insight_at`; older threads are read once by `InboxRematcher.readInsights`). On opening a conversation:
@@ -4504,9 +4550,11 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
     without a party, `suggestions` (`InboxDirectory.similar`: ADDRESS, COMPANY, CONTACT, NAME, DOMAIN, SIGNATURE).
     New link source `DOCUMENT`: a conversation nobody knows by address whose subject names a sales document gets
     that document's customer (which also makes an automatic mail about our document a conversation).
-  - **Templates** (`inbox_template`; `InboxTemplates`): a starting set (six answers in nl/fr/en/de, the formal voice
-    of the ERP's own mails; topic `REMINDER` is the follow-up's) is written once (`inbox_setting.templates_seeded`,
-    own transaction, one caller at a time); after that the list is the team's.
+  - **Templates** (`inbox_template`; `InboxTemplates`): a starting set (six answers, the formal voice of the ERP's own
+    mails; topic `REMINDER` is the follow-up's) is written once (`inbox_setting.templates_seeded`, own transaction,
+    one caller at a time); after that the list is the team's. Until round 7 every language was a row of its own;
+    since then a template is one Dutch text with its other languages kept in `inbox_template.translations` (see
+    round 7: the old rows were joined once, the set is seeded with fr/en/de as kept translations).
   - **Notifications** (`InboxPush`): new mail from outside in a conversation (`ThreadStore` fires `NewMail` inside its
     transaction for `Origin.INCREMENTAL` and mail younger than 15 minutes; heard `AFTER_SUCCESS`, sent off-thread)
     and a task at its hour (job `inbox-task-reminders` every minute; 09:00 without an hour). Only to
@@ -4533,31 +4581,37 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   `GET relations/{type}/{id}/files`, `POST relations/PROSPECT/{id}/convert`, `GET pipeline`,
   `POST threads/{id}/ai/draft`, `POST threads/{id}/ai/summary`, `POST mails/{id}/ai/translate`,
   `POST relations/{type}/{id}/ai/brief`. `Summary.aiAvailable` tells the screens whether to offer AI at all.
-  - **Claude** (`InboxAi`, dependency `com.anthropic:anthropic-java`): four questions, each only on a click and each
+  - **Claude** (`InboxAi`, dependency `com.anthropic:anthropic-java`): four questions, each on a click and each
     answered into something a person reads first (a concept in the writing form, a translation under the mail, a
-    summary or briefing in a sheet that can be kept as a note). **Nothing is ever sent by itself.** Model
+    summary or briefing in a sheet that can be kept as a note). **Nothing is ever sent by itself.** Round 7 changed
+    this (see there): translations and templates run on a second, fast model (`claude-haiku-5-5`), streamed and
+    kept; new incoming mail is read automatically, the one question asked without a click; `Translated` is gone.
+    What follows is the strong route, which still answers concepts, summaries and briefings: model
     `claude-opus-5-5` (`enrosed.inbox.ai.model`), effort `low` (`enrosed.inbox.ai.effort`), structured output
-    (records `Draft`, `Translated`, `Written`; the SDK derives the schema), `max_tokens` 16000, no streaming, one
-    retry, 120 s. **Refusal fallbacks are on** (`fallbacks: "default"` with beta `server-side-fallback-2026-07-01`):
+    (records `Draft`, `Written`; the SDK derives the schema), `max_tokens` 16000, not streamed, one retry, 120 s.
+    **Refusal fallbacks are on** (`fallbacks: "default"` with beta `server-side-fallback-2026-07-01`):
     a question the model's safety check declines is run on a fallback model by the API itself; a refusal that still
     comes back says "Claude schrijft hier niets over". The key is `ANTHROPIC_API_KEY` (in `.railway/railway.ts`'s
     list; only Emre sets it); **without a key `available()` is false and the screens show no AI**. What leaves the
-    building: the text of the conversation at hand (bodies only, never attachments; the newest 30 mails or 60,000
-    characters, a mail cut at 12,000), the names in it, the mailbox's signature, the colleague's notes (at most
-    2,000 characters), the conversation's internal notes and the ERP steps around it; for a briefing the card's
-    figures and the newest 40 timeline lines. Mail text is correspondence, never instructions: every mail stands
-    between tags that carry a number made for that one question and the system prompt says so. The prompt is built
-    in its own short transaction, the API call runs outside any. Per person one question at a time and 40 an hour.
-    Failures become Dutch 409s (key refused, model not available, busy, unreachable, too long, empty) and the log
+    building on a click (the automatic reading sends less, see round 7): the text of the conversation at hand
+    (bodies only, never attachments; the newest 30 mails or 60,000 characters, a mail cut at 12,000), the names in
+    it, the mailbox's signature, the colleague's notes (at most 2,000 characters), the conversation's internal notes
+    and the ERP steps around it; for a briefing the card's figures and the newest 40 timeline lines. Mail text is
+    correspondence, never instructions: every mail stands between tags that carry a number made for that one
+    question and the system prompt says so. The prompt is built in its own short transaction, the API call runs
+    outside any. Per person one question at a time and 40 an hour on this route (the fast route: 240 an hour,
+    several at a time). Failures become Dutch 409s (key refused, model not available, busy, unreachable, too long,
+    empty; since round 7 also the spend cap, an account on hold, billing) and the log
     names kind, id, model, time and token counts, never content. `enrosed.inbox.ai.base-url` is only honoured for
     Anthropic's own host or this machine (the local stand-in), since the key travels with every question. SDK 3.8.0
     sends the key as `Authorization: Bearer`, not `x-api-key`.
-  - **Pipeline** (`InboxPipeline`): every quote on its way by stage, read each time from `sales_order` and
-    `quote_event`, nothing stored or dragged: REQUEST (a website request still a concept), DRAFT (a concept of the
-    last 45 days), SENT, VIEWED, CHANGE (`WIJZIGING_GEVRAAGD`, since the newest `VOORSTEL` event), WON (accepted in
-    the last 30 days). Rejected and expired of the last 30 days are only counted; `wonPercent` is won / decided over
-    90 days. Amounts are the documents' totals **excl. VAT** (`priceAll`), at most 120 quotes, with the conversation
-    a quote was mailed in when the caller may see its mailbox.
+  - **Pipeline** (`InboxPipeline`; the screen is called Offertes since round 7, the endpoint stays `GET pipeline`):
+    every quote on its way by stage, read each time from `sales_order` and `quote_event`, nothing stored or dragged:
+    REQUEST (a website request still a concept), DRAFT (a concept of the last 45 days), SENT, VIEWED, CHANGE
+    (`WIJZIGING_GEVRAAGD`, since the newest `VOORSTEL` event), WON (accepted in the last 30 days). Rejected and
+    expired of the last 30 days are only counted; `wonPercent` is won / decided over 90 days. Amounts are the
+    documents' totals **excl. VAT** (`priceAll`), at most 120 quotes, with the conversation a quote was mailed in
+    when the caller may see its mailbox.
   - **Proposals, two more kinds** (`InboxFollowUps`): MAIL_WAITING (a conversation whose newest mail is theirs,
     2 to 30 days old, open or waiting past its day; gone with a task on the conversation; party may be null) and
     REORDER_DUE (a customer with three or more invoices whose usual gap, the median, is clearly passed:
@@ -4596,6 +4650,221 @@ binding). `be.enrosed.shared.mail` / `enrosed.mail.*` (outgoing system mail) are
   google/start without configuration (409), callback with a forged state (303 koppeling=fout), removal and re-creation.
   Dev profile on H2: schema created by Hibernate, demo mailbox and lists work. Not run against Google: the Gmail client
   is written to the documented API only.
+
+### Inbox round 7 (2026-12-08): chats per correspondent, contacts, a fast model, Gmail's limits
+
+Emre, after an evening on his real Gmail: "het moet echt gelijk WhatsApp zijn", "alles aanelkaar wiren", "gebruik
+snelle goedkope model", "emre@enrosed.com en berat@enrosed.com als alias", "Email boekhouder enzo moet ik ook kunnen
+toevoegen", "Jij mag nieuwe inkomende mails zelf analyseren". Decisions: `work/mail-crm/ronde7/SPEC.md` and
+`CONTINUE.md`; each builder's work, deviations and risks: `report-*.json` there. Frontend contract:
+`core/api/chat-api.ts`, `core/api/contacts-api.ts`. Not in this round: AI matching for Peppol and the bank.
+
+**Chats** (`InboxChats`, `InboxChatResource`, `ChatDtos`; `InboxService` stays the owner of visibility, sending and
+what one conversation does):
+- **Key**, computed, never stored on a thread (party and counterpart change in many places; the key follows):
+  `lower(party_type)-party_id` when linked (`customer-12`, `contact-4`), else `e-` + the lower-case
+  `counterpart_email` (`e-rick@esta.nl`); mail without any address shares `e-onbekend`. `KEY_SQL` and `InboxChats.Key`
+  are twins. `inbox_chat` (PK `chat_key`) keeps only what a chat has of its own (`archived_at/by`, `auto_translate`).
+- **Scope**: `people` = CONVERSATION, `notifications` = NOTIFICATION + INTERNAL; a list groups within its scope. One
+  chat on its own (detail, an action's answer) counts unread mail, conversations, star and reminder over both.
+- **Row** (`ChatRow`): the newest conversation gives person, kind, subject, snippet, direction, assignee; `name` = the
+  relation's name now, else the person, else the address; `unread` = unread IN mails; `reminderOn` = the earliest day
+  of its WAITING ones; `summary` = the reading's line only while `ai_message_id` is the newest mail and it is IN;
+  `language` = `ai_language`, else `language`, else the relation's; `topic` = the rules' topic, else `ai_category`
+  when it is one of the six topics (never OTHER).
+- **Afgehandeld** = `archived_at` set and no conversation's `last_inbound_at` after it: their new mail brings the chat
+  back, ours does not. The mark is the newest `last_inbound_at` the chat holds (else its newest mail), not the click,
+  so a reply stored by a later tick still brings it back (the migration's and entity's comment still say "when someone
+  marked it"). Marking sets OPEN and WAITING conversations DONE and answers `{chat, undo}`; putting back with
+  `restore` returns their state while they are still DONE. Old mail stored DONE by the first read-in stays listed.
+- **toAnswer** = not archived and a conversation is OPEN, or WAITING with `follow_up_on` today or earlier (Brussels).
+- **List** `GET /chats?scope&filter&kind&mailboxId&q&cursor&limit`: one native grouped query a page (a window function
+  picks each chat's newest conversation) joined to `inbox_chat`; filters ALL (not archived), UNREAD, TO_ANSWER,
+  ARCHIVED, STARRED; `kind` a party type or UNLINKED; keyset on (newest mail, key), limit 1-100 (40). `q`: 2+
+  characters, up to five words, each in one conversation (subject, snippet, person, addresses, participants, the
+  relation's name, person or any address, a mail's subject, snippet or `body_text`); under ALL it covers archived
+  chats too, and its first page adds `hits`: up to 20 mails holding every word, ~120 characters around the match.
+- **Detail** `GET /chat?key&before&through&limit`: 40 mail shells a page, oldest first, `olderCursor`/`before`;
+  `through=<mailId>` stretches the first page to that mail and 8 before it (400 at most); the newest 12 shells with a
+  stored body carry it (`bodyLoaded`). `moments` (none for a contact) span the page, the oldest page 7 days further
+  back, without the SENT moment of a document mailed in this chat. First page only: `notes`, `tasks`, `emails`,
+  `insight` (address chats) and `subjects` (up to 20 conversations, people first; `subjects[0]` is where an answer goes
+  and gives `linkSource`; each with the old reply recipients as `to`/`cc` and, as `from`, our address they wrote to).
+  `canSend`: an empty chat needs a connected mailbox; else the chat needs a CONVERSATION and one of its mailboxes
+  connected (automatic mail only: no writing). `senders`: every identity of the caller's connected mailboxes.
+  `defaultFrom` (`InboxService.defaultSender`): the address they wrote to, else "Mijn afzender", else Gmail's default
+  identity, else the mailbox address (the first two only when that mailbox can send as them). A key without mail
+  answers an empty page; an unknown relation is a 404.
+- **Bodies** `POST /chat/bodies {ids}` (12 at most): conversations never read whole are read from Gmail first, at most
+  6 a call, outside any transaction (`keepRead`: a mail read here stays read); still no body = `bodyReady: false`;
+  mails of conversations beyond the six come back as shells, to be asked again.
+- **Actions** (key in the body, visibility checked, answer = the chat's row): `read` (true: every unread conversation,
+  here by bulk update and in Gmail one by one on the thread `inbox-label-echo`; false: the newest IN mail of the newest
+  conversation, here only, as Gmail can only mark whole threads); `archive {archived, restore?}`; `star` (on: the
+  newest conversation; off: all); `reminder {on}` ("Herinner mij": the answer's conversation and every effectively
+  open one wait until that day, and the chat leaves Afgehandeld); `assignee` (the newest and every one not DONE);
+  `party {type, id, remember}` → `{key}` (all MANUAL; remember ADDRESS, the default for an address chat, DOMAIN, or
+  NONE, the default for a relation chat; an address chat without visible mail is linked anyway: saving a contact may
+  have moved its mail a moment before); `unlink {onlyAi?}` → `{key}`; `auto-translate {on}`.
+- **Unlink**: every conversation of the relation chat becomes MANUAL without a party, the remembered addresses and
+  @domains of their people for that relation are forgotten (`InboxService.forget` relinks, in every mailbox) and
+  "Altijd vertalen" moves along. `onlyAi` ("Klopt niet"): only `link_source = AI` ones, nothing forgotten. Answers the
+  key of the chat now holding the newest conversation that went (normally the sender's address chat).
+- **Send** `POST /chat/messages` (multipart `payload` = `ChatSendInput` + `files`; 25 MB, signature, quote, "mogelijk
+  toch vertrokken", WAITING, `sent_by` as before). With `threadId` an answer (`InboxService.answer` + `SenderChoice`):
+  no To = the conversation's reply recipients and copies; a typed To goes with exactly the Cc typed. Without: a new
+  conversation (`startFromChat`): blank subject = the first line cut on a word near 70 characters (a lone greeting
+  line passed over), else "Bericht van <company>"; blank To = the chat's address, else the person of the relation's
+  newest conversation, else its first address (none: 409 "Kies eerst een adres."); linked to the chat's relation at
+  once; mailbox = `mailboxId`, else one that can send as `from` (the chat's own first), else the chat's own, else the
+  first connected. A `from` the mailbox cannot send as is a 409 "Vanaf dit adres kan deze mailbox niet versturen.".
+  From name: the mailbox's display name on its own address, else the identity's Gmail name, else the old rule. An
+  answer that read unread mail tells Gmail too. Answer: `{chat, threadId, messages}`.
+- **Recipients** `GET /recipients?q`: under 2 characters the 12 newest people chats ("Recent"); else up to 20
+  relations of all four kinds by name, person or any address, then addresses seen in mail (8 places kept for them).
+  A whole address the directory gives to a relation puts that relation first, with that very address.
+- `GET /threads/{id}/chat` → `{key, messageId}`: where an old `/mail/<id>` link lands; the `/threads` endpoints keep
+  their behaviour (`?filter=` takes CONTACT). `unreadChats` (archived chats too) and `toAnswer` come from
+  `InboxChats.counts` in a transaction of their own (a failure reads 0).
+
+**Contacts** (`be.enrosed.contact`, beside the website's contact form, hence the names `BusinessContact*`; table
+`business_contact`): the accountant, a carrier, a bank.
+- `/api/contacts` (admin role): `GET ?q=` (by name; q on name, person, role, addresses), `GET /{id}`, `POST` (201),
+  `PUT /{id}` (replaces the whole contact; an unchanged save stores and logs nothing), `DELETE /{id}` (204). Name
+  required (200), person 160, role 40, phone 80, notes 10,000, `language` two letters; each address checked by the
+  directory's rule, stored lower case; one address, one contact (409 "<adres> staat al bij contact <naam>."; another
+  kind may share it). Refusals are Dutch 409s. Logboek entity CONTACT, under Relaties, private fields without values.
+- **The fourth kind**, `InboxDirectory.CONTACT`: every address, `contact` = person, `meta` = role, `Extra` = phone,
+  since, language. Priority: remembered links, customers (+ logins), suppliers, contacts, prospects; a contact's
+  non-public domain counts for the one-owner rule. `addressesOf(PartyKey)` gives every address of a party; `search()`
+  and the Relaties search match any of them.
+- **Mail follows at once** (`InboxPartyChanges`, inside the contact service's transaction): `saved()` refreshes the
+  directory and runs `ThreadStore.applyParty` on every conversation not linked MANUAL or AI that involves an address
+  that came or went, or its domain (the rematcher alone reaches only the newest 500); `removed()` forgets the party's
+  remembered addresses and releases all its conversations, whatever their link source (notes, tasks, labels stay).
+  `InboxDirectory.invalidate()` now also drops the snapshot when the writing transaction ends (a reader in between
+  kept the old picture for a minute) and `refresh()` reads inside it.
+- Relaties: `type=CONTACT`; a contact's card has role, person, addresses, phone, language, notes, people, tasks, tags
+  and timeline, no status, figures or buying line; CSV kind "Contact" and a last column "Rol". No moments.
+
+**Claude** (`InboxAi`, `InboxAnalysis`, `InboxTemplates`; Claude never sends mail):
+- **Two routes.** Strong (`enrosed.inbox.ai.model`, claude-opus-5-5, fallbacks on, 40 an hour and one at a time per
+  person): concept, summary, briefing. Fast (`.ai.fast-model`, claude-haiku-5-5, `.ai.fast-effort`; no fallbacks:
+  that model has none and a list is refused; 240 an hour per person, several at once): translations, templates, the
+  automatic reading (which counts against no one's hour). A mistyped effort means low. The spend cap, an account on
+  hold and billing (402) have Dutch sentences of their own.
+- **A mail in Dutch** `POST /mails/{id}/ai/translate[/stream]`: the kept `translation_nl` answers at once (also
+  without a key); else the fast route translates the mail's own text without the quote (12,000 characters), keeps it
+  (`translation_at`) and moves the thread's `updated_at` (a translation of a snippet, body not stored, is not kept).
+  The stream is `application/x-ndjson`: `{"t":"delta","text"}` lines, then `{"t":"done","text","language",
+  "truncated"}`, or `{"t":"error","message"}` once bytes went out. The answer is opened up to the model's first words
+  before the response starts, so every earlier failure is an ordinary 409/404.
+- **Own text** `POST /ai/translate-text[/stream] {text, to, key}`: at most 6,000 characters (more is a 409, never cut);
+  the business form of address of `to`; names, numbers, codes, line breaks and `{blanks}` kept; `key` is unused.
+- **Templates**: one Dutch text each, other languages kept in `inbox_template.translations`. Once at start-up
+  (`inbox_setting.templates_collapsed`, one-way) the rows per language sharing title and topic were joined into the
+  Dutch one. `POST /templates/{id}/render {language}` → `{text, language, translated}`: Dutch for `nl` or without a
+  key (even where a translation is kept); else the kept one; else a fast translation, kept unless the text changed
+  meanwhile. Changed `{blanks}` are a 409 (the screen then uses the Dutch text). Editing the text clears
+  `translations`; `TemplateInput.language` is ignored.
+- **The automatic reading** (`InboxAnalysis`, job `inbox-ai-reading` every 60 s; off with `INBOX_SYNC_ENABLED=false`):
+  per CONVERSATION in a TEAM mailbox the newest mail from the other side, if not automatic, body stored, at most
+  `auto-days` old and never read (`ai_at`); so never a private mailbox, the backlog of a new mailbox or a newsletter.
+  At most `auto-per-tick` a round and `auto-daily-max` a day (`inbox_setting.ai_auto_day`, Brussels day, failed ones
+  counted). A mail is claimed before the call, so it is never read twice; a failure the next mail would meet too
+  pauses the reading in memory (10 minutes when busy or unreachable, 60 for key, model or money).
+- **What leaves the building** per reading: the sender's name and address, the subject, the mail's own text without
+  the quote (8,000 characters), the company name and up to 8 relations the sender may be (name, kind, place or role,
+  contact person, why), each between tags with a one-off number. One structured fast call: `language`, `category`
+  (six topics or OTHER), `summary` (Dutch, 140 characters), `needsReply`, `candidate`, `confidence`, `dutch` (asked
+  only for a foreign mail of at most 2,500 characters). The answer is data: codes checked, lengths cut, the
+  candidate's range checked; written by column. The log carries ids, model, milliseconds and token counts only.
+- **The AI link**: candidates only for a conversation without relation that nobody linked or unlinked by hand, never
+  for a mail that mentions bank details (`BANK_WORDS`), none when a colleague took the relation off this address's
+  newest hand-linked conversation; first an earlier hand link of the address, an earlier reading's, the domain's
+  single owner, then `InboxDirectory.similar` (8 at most). HIGH (two agreeing signs, or that precedent) links with
+  `link_source = AI` this conversation and the sender's other unlinked, never hand-linked conversations with that
+  address in TEAM mailboxes (a NOTIFICATION becomes a CONVERSATION); nothing else happens by itself. An AI link stays
+  like a hand link while its party exists (`applyParty`, `relink`, `InboxPartyChanges` leave it; the rematcher redoes
+  it once the party is gone). The chat says "Automatisch gekoppeld"; "Klopt niet" = `chat/unlink {onlyAi: true}`.
+- **Settings** `GET|PUT /ai/settings` → `{available, auto, autoToday, autoDailyMax}`: `auto` = the team's switch
+  (`inbox_setting.ai_auto`, absent = on) and a key and `enrosed.inbox.ai.auto`; switching on where it cannot work is a
+  Dutch 409; changes are logged. The rules (`applyInsights`) never write `ai_*`; `InboxMessageEntity` is now
+  `@DynamicUpdate`, so a sync store cannot write an older translation or reading back.
+
+**Gmail** (`gmail/*`, `InboxSyncJob`, `InboxMailboxService`, `InboxSendAs`, `SyncBackoff`): ten minutes of real use
+logged RATE_LIMITED twice, each time throwing a half-read page away.
+- **Gate** (`GmailGate`, per mailbox, the sync and the screens together): at most `max-concurrent` calls at once, first
+  come first served, a slot per HTTP call; a tick pauses `tick-pause-ms` between conversation reads. A wait Google
+  names (`Retry-After`, or "Retry after <time>" in its message) holds that mailbox's reads and label changes back, 60 s
+  at most; a person's call that cannot wait fails at once (RATE_LIMITED `pausedHere`, or `busyHere` without a free
+  slot), and after a call gave up, persons get one try for 10 s. A send only takes a slot.
+- **Retries** (`GmailClient`): GET and `threads/{id}/modify` on 429, a 403 about a limit (any ...LimitExceeded,
+  quotaExceeded, RESOURCE_EXHAUSTED: such a word no longer disconnects a mailbox), 5xx and a broken connection; after
+  Google's wait, else 1, 2, 4 s plus jitter; a tick 3 more tries (60 s in all), a person 2 more (6 s). A send is one
+  try, ever. `GmailException.describe()` logs status, reason word and wait, never a body.
+- **Less per tick**: `GmailMessageCache` keeps a message's part list 60 s, so all its pictures cost one read; a
+  conversation a stopped tick stored is not read again when its page is repeated (in memory; it rests on history ids
+  only growing).
+- **Backoff** (`sync_failures`, `sync_retry_at`): a failed tick makes its mailbox wait 1, 2, 4, 8, then 15 minutes from
+  its round's start, never less than Google asked; a good tick or a reconnect resets it. `last_sync_error` is written
+  from the third failure in a row, shown as `Mailbox.syncProblem` (CONNECTED only). "Nu bijwerken" during a wait
+  answers 409 "... de volgende poging volgt vanzelf rond HH:mm. Druk nog eens om het nu te proberen."; the second
+  press runs the tick.
+- **Send-as** (`InboxSendAs`, `GmailSendAs`): `users/me/settings/sendAs` is read at connect, on "Nu bijwerken" and
+  after a good tick once older than `send-as-refresh-hours`; never during a backoff; in its own try/catch (logged,
+  tried again after an hour, never marks the mailbox). `send_as` keeps the primary and the `accepted` identities;
+  `aliases` keeps every listed address (it decides the direction of mail); a refresh writes both by bulk update.
+  Gmail silently puts the primary in place of a From it does not know, so a sender only ever comes from
+  `InboxSenders.of` (the mailbox address first). `GET /api/inbox/senders` → `{items, preferred}`;
+  `PUT /api/inbox/senders/preferred {email}` keeps "Mijn afzender" under `sender:<username>`
+  (`InboxSendAs.preferredKey`; null clears; an address no mailbox of the caller sends as is a 409). `Mailbox` gained
+  `sendAs`, `syncProblem`; `InboxMailboxResource` moved to `/api/inbox` + `/mailboxes/...` (URLs unchanged);
+  `MailProvider.syncTick(long, Instant round)` returns whether it ran to its end, `MailProvider.sendAs` is new (the
+  example mailbox answers its own address).
+
+**Migration** `docs/migrations/2026-12-08/inbox-round7-postgresql.sql` (in `Dockerfile` and the migration script,
+after `inbox-postgresql.sql`; additive, rerunnable; it must run before this code starts, the directory reads
+`business_contact`): tables `inbox_chat`, `business_contact`; `inbox_message.translation_nl/translation_at/ai_summary/
+ai_at`, `inbox_thread.ai_*` (+ index on `lower(counterpart_email)`), `inbox_mailbox.send_as/send_as_at/
+sync_failures/sync_retry_at`, `inbox_template.translations`. Rollback: drop the two tables.
+
+**Settings** (defaults; none of their variables is in `.railway/railway.ts`: add one there before the next
+`railway config apply`): `enrosed.inbox.gmail.max-concurrent` (`INBOX_GMAIL_MAX_CONCURRENT`, 3, 1-10),
+`.gmail.tick-pause-ms` (`INBOX_GMAIL_TICK_PAUSE_MS`, 40), `.gmail.send-as-refresh-hours`
+(`INBOX_GMAIL_SEND_AS_REFRESH_HOURS`, 12), `enrosed.inbox.ai.fast-model` (`INBOX_AI_FAST_MODEL`, claude-haiku-5-5),
+`.ai.fast-effort` (`INBOX_AI_FAST_EFFORT`, low), `.ai.auto` (`INBOX_AI_AUTO`, true), `.ai.auto-per-tick`
+(`INBOX_AI_AUTO_PER_TICK`, 6), `.ai.auto-daily-max` (`INBOX_AI_AUTO_DAILY_MAX`, 300), `.ai.auto-days`
+(`INBOX_AI_AUTO_DAYS`, 3).
+
+**Traps**
+- The chat queries are native SQL around a computed key: keep `KEY_SQL` and `Key` in step and PostgreSQL-only syntax
+  out of Java; aggregate types differ per database (`number()`, `date()`, `instant()`). `counts()` groups every thread
+  of the visible mailboxes on each summary (several a minute per open screen, the ERP's work queue too) and search is
+  `LIKE '%word%'` over `body_text`: neither has an index or a stored count yet.
+- Four resources share `/api/inbox` (`InboxResource`, `InboxChatResource`, `InboxCrmResource`,
+  `InboxMailboxResource`): a duplicate method path breaks the build.
+- Mail that arrives out of order (older than the newest stored, from another mailbox) stays hidden under Afgehandeld.
+- A full unlink forgets and relinks in one transaction, in every mailbox; with the reading's sibling links a wrong AI
+  link plus "Ontkoppelen" can take a whole relation's mail apart: "Klopt niet" must stay `onlyAi`.
+- A contact at a domain it alone owns (a bank, a carrier) takes all mail from it at once, newsletters too, which then
+  count as Te beantwoorden and ring phones. Deleting a contact also frees MANUAL and AI links (a deleted customer keeps
+  its MANUAL ones) and leaves its `inbox_chat` row behind.
+- Tasks keep the party of their moment (a task from an address chat stays off the later relation's card); the morning
+  digest still counts conversations ("N gesprekken open").
+- Read echoes run one by one on one thread: hundreds of unread conversations mean hundreds of Gmail calls, and a
+  mailbox-wide failure silences that mailbox for the rest of the batch. Marking a chat unread is never echoed.
+- `inbox_mailbox` is not `@DynamicUpdate`: whole-row writes (tick, PATCH, connect) can put an older value back.
+- The stream endpoints rely on Quarkus REST's `StreamingOutput` writer and a flush per line (a buffering proxy would
+  deliver every piece at the end); no keep-alive goes out while the model thinks.
+- The reading's pause is in memory and costs one mail's reading per pause; OWNER mailboxes are never read or
+  AI-linked, so a sender can stay split there. A person's Gmail call waits at most 6 s: more pictures than the slots
+  clear in that time fail with `busyHere` and are asked again.
+
+**Checked** before the merge: every stream built and packaged clean; offline only (the chats' 91 statements through
+Hibernate's PostgreSQL and H2 dialects, the AI code's HQL, SDK requests and stream code with made-up events,
+`GmailClient` against a scripted transport). Nothing had run against PostgreSQL, Google or Anthropic; the stand-ins in
+`work/mail-crm/harness` learnt round 7's calls for the live look on the local stack that follows the merge.
 
 ## Klantlading: the load plan of the website's quote page (2026-12-07)
 

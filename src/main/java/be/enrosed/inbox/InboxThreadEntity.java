@@ -27,6 +27,8 @@ public class InboxThreadEntity extends PanacheEntityBase {
     public static final String LINK_ADDRESS = "ADDRESS";
     public static final String LINK_DOMAIN = "DOMAIN";
     public static final String LINK_MANUAL = "MANUAL";
+    /** Linked by the automatic reading (Claude chose among parties the server offered); stays until a person changes it. */
+    public static final String LINK_AI = "AI";
     /** Linked through a sales document its subject names (ENR-2026-0002): the document's customer. */
     public static final String LINK_DOCUMENT = "DOCUMENT";
 
@@ -61,6 +63,14 @@ public class InboxThreadEntity extends PanacheEntityBase {
     @Column(name = "topic", length = 24) public String topic;
     @Column(name = "urgent", nullable = false) public boolean urgent;
     @Column(name = "insight_at") public Instant insightAt;
+    /** The automatic reading (Claude) of the newest mail from outside: its own columns, the rules never touch them. */
+    @Column(name = "ai_language", length = 8) public String aiLanguage;
+    @Column(name = "ai_category", length = 24) public String aiCategory;
+    @Column(name = "ai_summary", length = 300) public String aiSummary;
+    @Column(name = "ai_needs_reply") public Boolean aiNeedsReply;
+    /** The mail that reading was made of; another newest mail asks for a new reading. */
+    @Column(name = "ai_message_id") public Long aiMessageId;
+    @Column(name = "ai_at") public Instant aiAt;
     @Column(name = "created_at", nullable = false) public Instant createdAt;
     @Column(name = "updated_at", nullable = false) public Instant updatedAt;
 }

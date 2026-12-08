@@ -26,9 +26,9 @@ import java.util.function.Predicate;
  *
  * Who hears what: a mailbox of the team rings everyone's phone, a private one only its owner's; a conversation given
  * to someone rings only theirs. Each phone says what it wants (prefs): "mail" for every conversation, "known" for
- * customers, suppliers and prospects only, "tasks" for reminders and tasks a colleague gives, "digest" for the
- * weekday morning overview. A conversation a colleague gives to someone rings that someone's phone. Newsletters and
- * other automatic mail never ring.
+ * the relations only (customers, suppliers, prospects and the ERP's contacts), "tasks" for reminders and tasks a
+ * colleague gives, "digest" for the weekday morning overview. A conversation a colleague gives to someone rings that
+ * someone's phone. Newsletters and other automatic mail never ring, unless they come from a relation.
  * Only phones that asked on this environment are rung (see WebPushNotifier.notifyDevices), and never a mail older
  * than a quarter of an hour: reading a mailbox in for the first time stays silent.
  */

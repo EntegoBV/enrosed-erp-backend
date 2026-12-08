@@ -26,8 +26,15 @@ public final class InboxInsights {
     public static final String DELIVERY = "DELIVERY";
     public static final String COMPLAINT = "COMPLAINT";
     public static final String SAMPLE = "SAMPLE";
+    /**
+     * Not a topic these rules ever give: what the automatic reading (InboxAnalysis) files a mail under that fits none
+     * of the six. It only ever stands in inbox_thread.ai_category, never in topic.
+     */
+    public static final String OTHER = "OTHER";
+    /** The six topics, for checking a code that came from outside. */
+    public static final Set<String> TOPIC_CODES = Set.of(QUOTE, ORDER, INVOICE, DELIVERY, COMPLAINT, SAMPLE);
 
-    /** language: a two-letter code of shared.Language or null; topic: one of the codes above or null. */
+    /** language: a two-letter code of shared.Language or null; topic: one of the six topic codes or null. */
     public record Reading(String language, String topic, boolean urgent) {}
 
     /** What the signature of a mail gives away; every field may be empty or null. */

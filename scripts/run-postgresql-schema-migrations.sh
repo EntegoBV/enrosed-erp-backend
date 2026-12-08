@@ -163,6 +163,7 @@ exec psql \
     --file=/app/migrations/product-supplier-postgresql.sql \
     --file=/app/migrations/stock-batches-postgresql.sql \
     --file=/app/migrations/odoo-document-mark-postgresql.sql \
+    --file=/app/migrations/bank-ai-match-postgresql.sql \
     --file=/app/migrations/container-tracking-postgresql.sql \
     --file=/app/migrations/container-vessel-link-postgresql.sql \
     --file=/app/migrations/container-arrival-reminders-postgresql.sql \
@@ -186,4 +187,5 @@ exec psql \
     --file=/app/migrations/sales-order-vat-choice-postgresql.sql \
     --file=/app/migrations/sales-order-pallet-spill-postgresql.sql \
     --file=/app/migrations/catalog-export-load-basis-postgresql.sql \
-    --file=/app/migrations/inbox-postgresql.sql
+    --file=/app/migrations/inbox-postgresql.sql \
+    --file=/app/migrations/inbox-round7-postgresql.sql

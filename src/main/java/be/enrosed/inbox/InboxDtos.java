@@ -77,16 +77,25 @@ public final class InboxDtos {
 
     public record Staff(String username, String displayName) {}
 
-    /** tasksDue: my follow-up tasks of today and earlier that are not done. */
+    /**
+     * tasksDue: my follow-up tasks of today and earlier that are not done. unreadChats, toAnswer: the chats with people
+     * (round 7, ChatDtos) that hold unread mail from the other side, and the ones that wait on us.
+     */
     public record Summary(long open, long waiting, long openMine, long waitingMine, long mailboxes, long needsReconnect,
                           boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff, long tasksDue,
+                          long unreadChats, long toAnswer,
                           /* The server has a key for Claude: concept answers, translations and summaries are offered. */
                           boolean aiAvailable) {}
 
-    /** erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute). */
+    /**
+     * erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute).
+     * sendAs: the addresses it can send from, its own first (InboxSenders; each {email, name, primary, isDefault}).
+     * syncProblem: one Dutch sentence once reading new mail failed three times in a row; null while it works.
+     */
     public record Mailbox(long id, String email, String displayName, String provider, String status, String statusDetail,
                           String owner, String ownerName, String visibility, boolean mine, Instant lastSyncAt,
-                          boolean backfillDone, long threadCount, String signature, boolean erpSender) {}
+                          boolean backfillDone, long threadCount, String signature, boolean erpSender,
+                          List<InboxSenders.Sender> sendAs, String syncProblem) {}
 
     public record Mailboxes(boolean googleConfigured, String redirectUri, boolean demoAvailable, List<Mailbox> items) {}
 

@@ -354,6 +354,9 @@ public class ThreadStore {
     /** Looks the party up again unless someone linked or unlinked it by hand. */
     public void applyParty(InboxThreadEntity thread) {
         if (InboxThreadEntity.LINK_MANUAL.equals(thread.linkSource)) return;
+        /* A link the automatic reading made stays for as long as that party exists; a person changes it by hand. */
+        if (InboxThreadEntity.LINK_AI.equals(thread.linkSource) && thread.partyId != null
+                && directory.party(thread.partyType, thread.partyId) != null) return;
         List<String> order = new ArrayList<>();
         if (thread.counterpartEmail != null && !thread.counterpartEmail.isBlank()) order.add(thread.counterpartEmail);
         for (String participant : thread.participants.strip().split(" ")) {
@@ -404,7 +407,9 @@ public class ThreadStore {
 
     /**
      * What the newest mail from outside (our own newest when nothing came in) says about itself: language, topic,
-     * haste (InboxInsights). Automatic mail says nothing.
+     * haste (InboxInsights). Automatic mail says nothing. These are the rules' own columns, rewritten on every store;
+     * what the automatic reading found (the ai_ columns, InboxAnalysis) is never written here or anywhere else in
+     * this class, so it survives every later store of the conversation.
      */
     void applyInsights(InboxThreadEntity thread, List<InboxMessageEntity> all, Instant now) {
         thread.insightAt = now;

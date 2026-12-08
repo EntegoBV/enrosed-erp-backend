@@ -13,6 +13,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.StreamingOutput;
 
 import java.util.Map;
 
@@ -27,13 +28,17 @@ import static be.enrosed.inbox.CrmDtos.TemplateInput;
 
 /**
  * The CRM side of the mail app, for staff: the relations with their card and timeline, internal notes, follow-up
- * tasks and proposals, answer templates, and the test of this phone's notifications.
+ * tasks and proposals, answer templates, Claude (concept answers, translations, the automatic reading's switch), and
+ * the test of this phone's notifications.
  */
 @Path("/api/inbox")
 @RolesAllowed(AdminIdentityProvider.ADMIN_ROLE)
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
 public class InboxCrmResource {
+    /** A streamed answer: one JSON object per line (ChatApi.stream in the frontend). */
+    private static final String JSON_LINES = "application/x-ndjson";
+
     private final InboxRelations relations;
     private final InboxNotes notes;
     private final InboxTasks tasks;
@@ -42,9 +47,11 @@ public class InboxCrmResource {
     private final InboxPush push;
     private final InboxPipeline pipeline;
     private final InboxAi ai;
+    private final InboxAnalysis analysis;
 
     public InboxCrmResource(InboxRelations relations, InboxNotes notes, InboxTasks tasks, InboxFollowUps followUps,
-                            InboxTemplates templates, InboxPush push, InboxPipeline pipeline, InboxAi ai) {
+                            InboxTemplates templates, InboxPush push, InboxPipeline pipeline, InboxAi ai,
+                            InboxAnalysis analysis) {
         this.relations = relations;
         this.notes = notes;
         this.tasks = tasks;
@@ -53,6 +60,7 @@ public class InboxCrmResource {
         this.push = push;
         this.pipeline = pipeline;
         this.ai = ai;
+        this.analysis = analysis;
     }
 
     /* ---- relations ---- */
@@ -125,15 +133,66 @@ public class InboxCrmResource {
     }
 
     @POST
+    @Path("/relations/{type}/{id}/ai/brief")
+    public CrmDtos.AiText brief(@PathParam("type") String type, @PathParam("id") long id) {
+        return ai.brief(type, id);
+    }
+
+    /* ---- Claude: translations, in one piece or as they are written ---- */
+
+    /** A mail in Dutch: the translation kept earlier, else a new one that is kept from now on. */
+    @POST
     @Path("/mails/{id}/ai/translate")
     public CrmDtos.AiTranslation translate(@PathParam("id") long id) {
         return ai.translate(id);
     }
 
     @POST
-    @Path("/relations/{type}/{id}/ai/brief")
-    public CrmDtos.AiText brief(@PathParam("type") String type, @PathParam("id") long id) {
-        return ai.brief(type, id);
+    @Path("/mails/{id}/ai/translate/stream")
+    @Produces(JSON_LINES)
+    public Response translateStream(@PathParam("id") long id) {
+        return lines(ai.translateStreamed(id));
+    }
+
+    /** The writer's own text in the other side's language, before it is sent. */
+    @POST
+    @Path("/ai/translate-text")
+    public CrmDtos.AiTranslation translateText(CrmDtos.AiTranslateTextInput input) {
+        return ai.translateText(input);
+    }
+
+    @POST
+    @Path("/ai/translate-text/stream")
+    @Produces(JSON_LINES)
+    public Response translateTextStream(CrmDtos.AiTranslateTextInput input) {
+        return lines(ai.translateTextStreamed(input));
+    }
+
+    /**
+     * The answer was opened before this point, so every refusal up to the model's first words left as an ordinary
+     * error. From here each line goes out as it is written; nothing on the way may hold it back or keep it.
+     */
+    private static Response lines(InboxAi.Lines lines) {
+        StreamingOutput body = lines::write;
+        return Response.ok(body).type(JSON_LINES)
+                .header("Cache-Control", "no-store, no-transform")
+                .header("X-Accel-Buffering", "no")
+                .header("X-Content-Type-Options", "nosniff")
+                .build();
+    }
+
+    /* ---- Claude: the automatic reading of new mail ---- */
+
+    @GET
+    @Path("/ai/settings")
+    public Response aiSettings() {
+        return InboxResource.noStore(analysis.settings());
+    }
+
+    @jakarta.ws.rs.PUT
+    @Path("/ai/settings")
+    public CrmDtos.AiSettings changeAiSettings(CrmDtos.AiSettingsInput input) {
+        return analysis.change(input);
     }
 
     @GET
@@ -237,6 +296,13 @@ public class InboxCrmResource {
     public Response removeTemplate(@PathParam("id") long id) {
         templates.delete(id);
         return Response.noContent().build();
+    }
+
+    /** The template's text in the other side's language, its blanks still in place. */
+    @POST
+    @Path("/templates/{id}/render")
+    public CrmDtos.RenderedTemplate renderTemplate(@PathParam("id") long id, CrmDtos.TemplateRenderInput input) {
+        return templates.render(id, input == null ? null : input.language());
     }
 
     /* ---- notifications ---- */

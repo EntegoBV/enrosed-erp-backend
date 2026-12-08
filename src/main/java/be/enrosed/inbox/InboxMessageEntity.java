@@ -5,6 +5,9 @@ import jakarta.persistence.*;
 import java.time.Instant;
 
 /** One mail of a thread. Bodies arrive later than the headers for mail read in during the backfill. */
+/* Only changed columns are written: a sync round that changes a mail's labels cannot write its older copy of the kept
+   translation or of the automatic reading's columns (written by name, by InboxAi and InboxAnalysis) back over them. */
+@org.hibernate.annotations.DynamicUpdate
 @Entity
 @Table(name = "inbox_message", indexes = @Index(name = "idx_inbox_message_thread_sent", columnList = "thread_id,sent_at"),
         uniqueConstraints = @UniqueConstraint(name = "uk_inbox_message_remote", columnNames = {"mailbox_id", "remote_id"}))
@@ -43,4 +46,10 @@ public class InboxMessageEntity extends PanacheEntityBase {
     /** The sales document this mail carried when the ERP sent it through the chosen mailbox (MailboxRoute). */
     @Column(name = "erp_document_id") public Long erpDocumentId;
     @Column(name = "created_at", nullable = false) public Instant createdAt;
+    /** The mail in Dutch, kept once it was made (on a click, or by the automatic reading of a short foreign mail). */
+    @Column(name = "translation_nl", columnDefinition = "text") public String translationNl;
+    @Column(name = "translation_at") public Instant translationAt;
+    /** One Dutch line about what this mail says (the automatic reading); aiAt is set even when it found nothing. */
+    @Column(name = "ai_summary", length = 300) public String aiSummary;
+    @Column(name = "ai_at") public Instant aiAt;
 }

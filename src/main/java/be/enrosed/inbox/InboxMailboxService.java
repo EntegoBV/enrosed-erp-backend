@@ -3,6 +3,7 @@ package be.enrosed.inbox;
 import be.enrosed.inbox.demo.DemoSeeder;
 import be.enrosed.inbox.gmail.GmailClient;
 import be.enrosed.inbox.gmail.GmailException;
+import be.enrosed.inbox.gmail.GmailSendAs;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.audit.ActivityLogService;
 import be.enrosed.shared.security.AdminIdentityProvider;
@@ -19,11 +20,12 @@ import jakarta.ws.rs.BadRequestException;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
-import java.util.ArrayList;
+import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static be.enrosed.inbox.InboxDtos.*;
 
@@ -35,6 +37,8 @@ import static be.enrosed.inbox.InboxDtos.*;
 public class InboxMailboxService {
     private static final Logger LOG = Logger.getLogger(InboxMailboxService.class);
     private static final String ENTITY = "INBOX_MAILBOX";
+    /** 24-hour clock, Brussels: the moment a waiting mailbox is tried again by itself. */
+    private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("HH:mm").withZone(InboxService.ZONE);
 
     @Inject CurrentActor actor;
     @Inject AdminIdentityProvider names;
@@ -44,10 +48,14 @@ public class InboxMailboxService {
     @Inject InboxProviders providers;
     @Inject InboxSyncJob sync;
     @Inject InboxService inbox;
+    @Inject InboxSendAs sendAs;
     @Inject DemoSeeder demo;
     @Inject Instance<ActivityLogService> activity;
     @Inject ObjectMapper json;
     @Inject EntityManager em;
+
+    /** Per mailbox the wait during which someone already pressed "Nu bijwerken": the second press tries anyway. */
+    private final Map<Long, Instant> askedDuringWait = new ConcurrentHashMap<>();
 
     private String me() {
         return actor.current().username();
@@ -77,7 +85,8 @@ public class InboxMailboxService {
     private Mailbox dto(InboxMailboxEntity box, String me, long threadCount) {
         return new Mailbox(box.id, box.email, box.displayName, box.provider, box.status, box.statusDetail,
                 box.ownerUsername, names.displayNameFor(box.ownerUsername), box.visibility, box.ownerUsername.equals(me),
-                box.lastSyncAt, box.backfillDone, threadCount, box.signatureText, box.erpSender);
+                box.lastSyncAt, box.backfillDone, threadCount, box.signatureText, box.erpSender,
+                InboxSenders.of(box, json), SyncBackoff.problem(box));
     }
 
     private Mailbox dto(long id, String me) {
@@ -108,35 +117,21 @@ public class InboxMailboxService {
             JsonNode profile = gmail.getWithToken(tokens.accessToken(), "/gmail/v1/users/me/profile");
             String email = profile.path("emailAddress").asText("").strip().toLowerCase(Locale.ROOT);
             if (email.isEmpty() || email.length() > 254 || !email.contains("@")) return "fout";
-            List<String> aliases = new ArrayList<>();
-            String signature = null;
-            String sendAsName = null;
+            GmailSendAs read = null;
             try {
-                JsonNode sendAs = gmail.getWithToken(tokens.accessToken(), "/gmail/v1/users/me/settings/sendAs");
-                for (JsonNode alias : sendAs.path("sendAs")) {
-                    String address = alias.path("sendAsEmail").asText("").strip().toLowerCase(Locale.ROOT);
-                    if (!address.isEmpty() && !aliases.contains(address)) aliases.add(address);
-                    if (alias.path("isPrimary").asBoolean(false) || alias.path("isDefault").asBoolean(false)) {
-                        if (signature == null) signature = MailHtml.plainTextOf(alias.path("signature").asText(""));
-                        if (sendAsName == null && !alias.path("displayName").asText("").isBlank()) {
-                            sendAsName = alias.path("displayName").asText().strip();
-                        }
-                    }
-                }
+                read = GmailSendAs.of(gmail.getWithToken(tokens.accessToken(), "/gmail/v1/users/me/settings/sendAs"));
             } catch (GmailException ignored) {
-                /* Aliases and signature are a convenience; the connection itself works without them. */
+                /* The send-as addresses and the signature are a convenience; the connection itself works without
+                   them, and the first sync tick reads the list again. */
             }
             String refreshEnc = tokens.refreshToken() == null ? null : crypto.encrypt(tokens.refreshToken());
-            String aliasesJson = json.writeValueAsString(aliases);
-            String finalSignature = signature;
-            String finalName = sendAsName;
-            Long id = QuarkusTransaction.requiringNew().call(() ->
-                    connect(email, username, refreshEnc, aliasesJson, finalSignature, finalName));
+            GmailSendAs sendAsList = read;
+            Long id = QuarkusTransaction.requiringNew().call(() -> connect(email, username, refreshEnc, sendAsList));
             if (id == null) return "fout";
             gmail.remember(id, tokens);
             return "ok";
         } catch (GmailException failure) {
-            LOG.warnf("Inbox: koppelen met Google mislukt (%s)", failure.code());
+            LOG.warnf("Inbox: koppelen met Google mislukt (%s)", failure.describe());
             return "fout";
         } catch (Exception failure) {
             LOG.warnf("Inbox: koppelen met Google mislukt (%s)", failure.getClass().getSimpleName());
@@ -144,9 +139,11 @@ public class InboxMailboxService {
         }
     }
 
-    /** Creates the mailbox, or reconnects the one with this address and keeps its mail. Null when it failed. */
-    private Long connect(String email, String username, String refreshEnc, String aliasesJson, String signature,
-                         String sendAsName) {
+    /**
+     * Creates the mailbox, or reconnects the one with this address and keeps its mail. Null when it failed.
+     * sendAsList: Gmail's "send mail as" list as just read, or null when that read failed.
+     */
+    private Long connect(String email, String username, String refreshEnc, GmailSendAs sendAsList) {
         Instant now = Instant.now();
         InboxMailboxEntity mailbox = InboxMailboxEntity.find("email", email).firstResult();
         if (mailbox != null && mailbox.isDemo()) return null;
@@ -165,7 +162,7 @@ public class InboxMailboxService {
             mailbox = new InboxMailboxEntity();
             mailbox.provider = InboxMailboxEntity.GMAIL;
             mailbox.email = email;
-            mailbox.displayName = ThreadStore.cut(sendAsName, 160);
+            mailbox.displayName = sendAsList == null ? null : ThreadStore.cut(sendAsList.displayName(), 160);
             mailbox.ownerUsername = username;
             mailbox.visibility = InboxMailboxEntity.TEAM;
             mailbox.backfillDone = false;
@@ -180,9 +177,17 @@ public class InboxMailboxService {
         mailbox.status = InboxMailboxEntity.CONNECTED;
         mailbox.statusDetail = null;
         mailbox.lastSyncError = null;
-        mailbox.aliases = aliasesJson;
-        if ((mailbox.signatureText == null || mailbox.signatureText.isBlank()) && signature != null) {
-            mailbox.signatureText = ThreadStore.cut(signature, 2000);
+        /* A new connection has no failed ticks to wait out. */
+        SyncBackoff.succeeded(mailbox);
+        if (sendAsList == null) {
+            /* What the mailbox had stays; the first sync tick reads the list (send_as_at empty = due at once). */
+            mailbox.sendAsAt = null;
+            if (mailbox.aliases == null) mailbox.aliases = "[]";
+        } else {
+            sendAs.keep(mailbox, sendAsList.list(), now);
+            if ((mailbox.signatureText == null || mailbox.signatureText.isBlank()) && sendAsList.signature() != null) {
+                mailbox.signatureText = ThreadStore.cut(sendAsList.signature(), 2000);
+            }
         }
         mailbox.updatedAt = now;
         mailbox.persist();
@@ -247,7 +252,11 @@ public class InboxMailboxService {
         return dto(mailbox, me, threadCounts(List.of(id)).getOrDefault(id, 0L));
     }
 
-    /** Runs one tick at once, synchronously; the answer shows the mailbox after it. */
+    /**
+     * "Nu bijwerken": runs one tick at once, synchronously, and reads the mailbox's "send mail as" list again; the
+     * answer shows the mailbox after it. A mailbox that waits out a failed tick (SyncBackoff) is left to wait the
+     * first time someone asks, with a sentence that says until when; asked again during the same wait, it is tried.
+     */
     public Mailbox syncNow(long id) {
         String me = me();
         InboxMailboxEntity mailbox = QuarkusTransaction.requiringNew().call(() -> inbox.visibleMailbox(id, me));
@@ -257,7 +266,17 @@ public class InboxMailboxService {
         if (!InboxMailboxEntity.CONNECTED.equals(mailbox.status)) {
             throw new BusinessRuleException("Koppel de mailbox eerst opnieuw.");
         }
+        Instant retryAt = mailbox.syncRetryAt;
+        if (SyncBackoff.waiting(retryAt, Instant.now()) && !retryAt.equals(askedDuringWait.put(id, retryAt))) {
+            /* The next round after that moment: said to the minute it will have happened in. */
+            String around = CLOCK.format(retryAt.plusSeconds(59));
+            throw new BusinessRuleException("Het bijwerken mislukte; de volgende poging volgt vanzelf rond " + around
+                    + ". Druk nog eens om het nu te proberen.");
+        }
+        askedDuringWait.remove(id);
         sync.runOnce(id, mailbox.provider);
+        /* Not while Google asked this mailbox to wait (InboxSendAs.refresh looks at the row as the tick left it). */
+        sendAs.refresh(id);
         return QuarkusTransaction.requiringNew().call(() -> dto(id, me));
     }
 
