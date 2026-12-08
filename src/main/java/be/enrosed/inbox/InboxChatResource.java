@@ -96,7 +96,7 @@ public class InboxChatResource {
 
     @POST
     @Path("/chat/unlink")
-    public ChatKeyAnswer unlink(ChatKeyInput input) {
+    public ChatKeyAnswer unlink(ChatUnlinkInput input) {
         return chats.unlink(input);
     }
 

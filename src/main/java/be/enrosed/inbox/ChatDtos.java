@@ -86,7 +86,8 @@ public final class ChatDtos {
 
     public record ChatPartyInput(String key, String type, Long id, String remember) {}
 
-    public record ChatKeyInput(String key) {}
+    /** onlyAi: "Klopt niet" under "Automatisch gekoppeld": only what the automatic reading linked loses the relation. */
+    public record ChatUnlinkInput(String key, Boolean onlyAi) {}
 
     public record ChatTranslateInput(String key, Boolean on) {}
 

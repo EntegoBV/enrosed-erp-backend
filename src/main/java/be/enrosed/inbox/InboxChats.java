@@ -96,6 +96,7 @@ public class InboxChats {
     private static final Duration MOMENT_LEAD = Duration.ofDays(7);
     private static final int MOMENT_PAGE = 12;
     private static final int MOMENT_ROUNDS = 4;
+    /** The kinds of relation the ERP does something with; a contact has no moments, so it is not asked for them. */
     private static final Set<String> MOMENT_TYPES = Set.of(InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER, InboxDirectory.PROSPECT);
     private static final Set<String> FILTERS = Set.of("ALL", "UNREAD", "TO_ANSWER", "ARCHIVED", "STARRED");
     private static final Set<String> KINDS = Set.of("ALL", "UNLINKED", InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER,
@@ -106,7 +107,7 @@ public class InboxChats {
     private static final String LINKED = "(t.party_id is not null and t.party_type is not null)";
     private static final String KEY_SQL = "case when " + LINKED + " then lower(t.party_type) || '-' || cast(t.party_id as varchar)"
             + " when t.counterpart_email = '' then 'e-" + Key.NO_ADDRESS + "' else 'e-' || lower(t.counterpart_email) end";
-    /** Afgehandeld: someone said so (c) and no mail came in since (g). */
+    /** Afgehandeld: someone said so (c) and the other side wrote nothing newer than the mark since (g). */
     private static final String ARCHIVED = "(c.archived_at is not null and (g.in_at is null or g.in_at <= c.archived_at))";
     /** HQL: conversations with people first, then the newest first. */
     private static final String ANSWER_ORDER = " order by case when t.kind = 'CONVERSATION' then 0 else 1 end, t.lastMessageAt desc, t.id desc";
@@ -234,8 +235,16 @@ public class InboxChats {
             return archivedAt != null && (lastInboundAt == null || !lastInboundAt.isAfter(archivedAt));
         }
 
-        Agg unread(long count) {
-            return new Agg(key, lastAt, newestId, threads, count, starred, reminderOn, open, lastInboundAt, archivedAt);
+        /**
+         * This chat with what its other conversations add to what a chat counts over all of them: unread mail, the
+         * conversations, a star, the earliest reminder. The newest conversation, "te beantwoorden" and Afgehandeld
+         * stay this scope's own, as in its list.
+         */
+        Agg with(Agg others) {
+            LocalDate reminder = reminderOn == null ? others.reminderOn
+                    : others.reminderOn == null || reminderOn.isBefore(others.reminderOn) ? reminderOn : others.reminderOn;
+            return new Agg(key, lastAt, newestId, threads + others.threads, unread + others.unread, starred || others.starred,
+                    reminder, open, lastInboundAt, archivedAt);
         }
     }
 
@@ -376,7 +385,17 @@ public class InboxChats {
                 summarised ? newest.aiSummary.strip() : null, agg.unread(), agg.threads(), agg.open() && !archived, archived,
                 agg.starred(), newest.hasAttachments, agg.reminderOn(), newest.assignee,
                 newest.assignee == null ? null : names.displayNameFor(newest.assignee), language(newest, found), newest.urgent,
-                newest.topic);
+                topic(newest));
+    }
+
+    /**
+     * What the conversation is about: the rules' topic, else what the automatic reading made of it when that is one
+     * of the six topics. The reading's OTHER is no topic.
+     */
+    private static String topic(InboxThreadEntity thread) {
+        if (thread.topic != null && !thread.topic.isBlank()) return thread.topic;
+        String category = thread.aiCategory == null ? "" : thread.aiCategory.strip().toUpperCase(Locale.ROOT);
+        return InboxInsights.TOPIC_CODES.contains(category) ? category : null;
     }
 
     /** The language the other side writes in: the automatic reading, else the rules, else the relation's own. */
@@ -399,17 +418,16 @@ public class InboxChats {
 
     /**
      * One chat as a list would show it: among its conversations with people when it has any, else among the others.
-     * Its unread mails are counted over all of them, as the opened chat shows them all: a chat with people that also
-     * holds unread automatic mail still says so, and reading it clears both.
+     * What it counts (unread mails, conversations, a star, a reminder) is over all of them, as the opened chat shows
+     * them all: a chat with people that also holds unread automatic mail still says so, and reading it clears both.
      */
     private ChatRow row(Key key, List<Long> boxes) {
         if (boxes.isEmpty()) return emptyRow(key);
         LocalDate today = LocalDate.now(InboxService.ZONE);
         Agg people = one(key, boxes, PEOPLE, today);
         Agg others = one(key, boxes, NOTIFICATIONS, today);
-        Agg shown = people != null ? people : others;
+        Agg shown = people == null ? others : others == null ? people : people.with(others);
         if (shown == null) return emptyRow(key);
-        if (people != null && others != null && others.unread() > 0) shown = people.unread(people.unread() + others.unread());
         List<ChatRow> rows = rows(List.of(shown));
         return rows.isEmpty() ? emptyRow(key) : rows.get(0);
     }
@@ -590,7 +608,7 @@ public class InboxChats {
             for (InboxDirectory.Party party : parties) {
                 /* A word half the address book carries says nothing; the list stays within what one statement takes. */
                 if (relations >= MAX_NAMED) break;
-                if (holds(party.name(), word) || holds(party.contact(), word) || holds(party.email(), word)) {
+                if (holds(party.name(), word) || holds(party.contact(), word) || addressHolding(party, word) != null) {
                     named.computeIfAbsent(party.type(), ignored -> new ArrayList<>()).add(party.id());
                     relations++;
                 }
@@ -612,6 +630,17 @@ public class InboxChats {
 
     private static boolean holds(String value, String word) {
         return value != null && value.toLowerCase(Locale.ROOT).contains(word);
+    }
+
+    /**
+     * The address of a party that holds a word (lower case): the very address when it is one of them, else the first
+     * that holds it; null when none does. Every address counts, a customer's website logins and the remembered ones too.
+     */
+    private String addressHolding(InboxDirectory.Party party, String word) {
+        List<String> addresses = directory.addressesOf(party.key());
+        if (addresses.contains(word)) return word;
+        for (String address : addresses) if (address.contains(word)) return address;
+        return null;
     }
 
     /** Up to twenty mails that hold the words themselves, the newest first, with the words around the first match. */
@@ -795,7 +824,7 @@ public class InboxChats {
         if (first) {
             chatNotes = notesOf(key, boxes, me);
             chatTasks = tasksOf(key, boxes, me);
-            emails = people(key, boxes, party, newest, shape);
+            emails = people(key, boxes, party, newest, shape, own);
             if (!key.party() && shape.people()) insight = insight(key, boxes, own);
         }
         String contact = party == null || party.contact() == null || party.contact().isBlank() ? null : party.contact().strip();
@@ -969,7 +998,8 @@ public class InboxChats {
      * the person of a relation's newest conversation (the relation's own address while there is no mail); then
      * whoever wrote, the newest first.
      */
-    private List<Address> people(Key key, List<Long> boxes, InboxDirectory.Party party, InboxThreadEntity newest, Shape shape) {
+    private List<Address> people(Key key, List<Long> boxes, InboxDirectory.Party party, InboxThreadEntity newest, Shape shape,
+                                 ThreadStore.Own own) {
         Map<String, Address> found = new LinkedHashMap<>();
         if (!key.party()) {
             if (!key.email().isEmpty()) {
@@ -977,7 +1007,8 @@ public class InboxChats {
                         || newest.counterpartName.equalsIgnoreCase(key.email()) ? null : newest.counterpartName;
                 found.put(key.email(), new Address(name, key.email()));
             }
-        } else if (newest != null && newest.counterpartEmail != null && !newest.counterpartEmail.isBlank()) {
+        } else if (newest != null && newest.counterpartEmail != null && !newest.counterpartEmail.isBlank()
+                && !own.contains(newest.counterpartEmail)) {
             String email = newest.counterpartEmail.toLowerCase(Locale.ROOT);
             found.put(email, new Address(newest.counterpartName == null || newest.counterpartName.isBlank()
                     || newest.counterpartName.equalsIgnoreCase(email) ? null : newest.counterpartName, email));
@@ -1212,9 +1243,9 @@ public class InboxChats {
     }
 
     /**
-     * Afgehandeld: the chat is handled from now until a mail comes in, and its conversations that were open or
-     * waiting are done (the answer says what they were, for "Ongedaan maken"). Back: the mark goes, and what restore
-     * names is put back where the conversation is still as Afgehandeld left it.
+     * Afgehandeld: the chat is handled until the other side writes something newer than what it holds now, and its
+     * conversations that were open or waiting are done (the answer says what they were, for "Ongedaan maken"). Back:
+     * the mark goes, and what restore names is put back where the conversation is still as Afgehandeld left it.
      */
     public ChatArchived setArchived(ChatArchiveInput input) {
         if (input == null || input.archived() == null) throw new BadRequestException("Geef aan of de chat afgehandeld is.");
@@ -1228,16 +1259,20 @@ public class InboxChats {
         List<Long> boxes = boxIds(me);
         if (shape(key, boxes).threads() == 0) throw new NotFoundException("Deze chat bestaat niet (meer).");
         Instant now = Instant.now();
-        /* The mailbox's clock stamps the mail, ours the mark: the mark is never before the newest mail that is in. */
-        Instant newestIn = bind(em.createQuery("select max(t.lastInboundAt) from InboxThreadEntity t where " + of(key), Instant.class),
-                key, boxes).getSingleResult();
+        /* Afgehandeld lasts until the other side writes something newer than what the chat holds now, so the mark is
+           the moment of its newest mail from them (of its newest mail when they never wrote), not this click: a mail
+           they sent a minute ago that the sync only brings in after the click must still bring the chat back. It is
+           also the mailbox's clock on both sides of the comparison. */
+        Object[] newest = bind(em.createQuery("select max(t.lastInboundAt), max(t.lastMessageAt) from InboxThreadEntity t where "
+                + of(key), Object[].class), key, boxes).getSingleResult();
+        Instant mark = newest[0] != null ? (Instant) newest[0] : (Instant) newest[1];
         List<ChatUndo> undo = new ArrayList<>();
         for (InboxThreadEntity thread : threads(key, boxes, "t.state <> 'DONE'", Map.of(), null)) {
             undo.add(new ChatUndo(thread.id, thread.state, thread.followUpOn));
             InboxService.applyState(thread, InboxThreadEntity.DONE, null, me);
         }
         InboxChatEntity chat = own(key, now);
-        chat.archivedAt = newestIn != null && newestIn.isAfter(now) ? newestIn : now;
+        chat.archivedAt = mark == null ? now : mark;
         chat.archivedBy = me;
         chat.updatedAt = now;
         return undo;
@@ -1323,6 +1358,8 @@ public class InboxChats {
     /**
      * Links every conversation of the chat to a relation, by hand. remember: ADDRESS (what an address chat does when
      * nothing is said), DOMAIN or NONE, as on the old conversation screen. Answers the key the chat has from now on.
+     * An address chat without any mail the caller sees is linked all the same: saving a contact with that address
+     * moved its conversations to the contact a moment ago, and what is left to do is remember the address.
      */
     public ChatKeyAnswer link(ChatPartyInput input) {
         if (input == null || input.type() == null || input.id() == null) throw new BadRequestException("Kies een relatie.");
@@ -1333,11 +1370,13 @@ public class InboxChats {
         if (!Set.of("ADDRESS", "DOMAIN", "NONE").contains(remember)) throw new BadRequestException("Onbekende keuze om te onthouden.");
         return txOnce(() -> {
             List<Long> boxes = boxIds(me);
-            mine(key, boxes);
             InboxDirectory.Party party = inbox.existingParty(type, input.id());
+            List<InboxThreadEntity> threads = threads(key, boxes);
+            /* A relation chat without mail the caller sees is only a chat while its relation exists. */
+            if (threads.isEmpty() && key.party() && party(key) == null) throw new NotFoundException("Deze chat bestaat niet (meer).");
             Set<String> people = new LinkedHashSet<>();
             Long mailboxId = null;
-            for (InboxThreadEntity thread : threads(key, boxes)) {
+            for (InboxThreadEntity thread : threads) {
                 inbox.linkByHand(thread, party);
                 people.add(InboxService.personOf(thread));
                 if (mailboxId == null) mailboxId = thread.mailboxId;
@@ -1357,31 +1396,45 @@ public class InboxChats {
     }
 
     /**
-     * Takes the relation off a chat's conversations (by hand, as the old screen's unlink) and forgets what was
-     * remembered to bring their people's mail to it. A chat that holds conversations the automatic reading linked
-     * next to others loses only those: "Klopt niet" undoes what was automatic and leaves the relation's own mail
-     * where it is. Answers the key of the chat that now holds the newest mail.
+     * Takes the relation off a chat's conversations by hand, as the old screen's unlink: they stay without one (MANUAL
+     * without a party), so neither the address rules nor the automatic reading link them again. Without onlyAi every
+     * conversation of the relation chat goes, and what was remembered to bring their people's mail to that relation
+     * is forgotten. onlyAi ("Klopt niet" under "Automatisch gekoppeld"): only the conversations the automatic reading
+     * linked go, and nothing remembered is forgotten; what a person or the address rules linked stays where it is.
+     * Answers the key of the chat that now holds the newest of the conversations that went (normally the sender's
+     * address chat); the chat's own key when nothing went. An address chat has no relation to lose.
      */
-    public ChatKeyAnswer unlink(ChatKeyInput input) {
+    public ChatKeyAnswer unlink(ChatUnlinkInput input) {
         if (input == null) throw new BadRequestException("Onbekende chat.");
         String me = inbox.me();
         Key key = Key.parse(input.key());
+        boolean onlyAi = Boolean.TRUE.equals(input.onlyAi());
         if (!key.party()) return new ChatKeyAnswer(key.text());
         return txOnce(() -> {
-            List<InboxThreadEntity> all = threads(key, boxIds(me));
-            if (all.isEmpty()) return new ChatKeyAnswer(key.text());
-            List<InboxThreadEntity> automatic = all.stream().filter(thread -> InboxThreadEntity.LINK_AI.equals(thread.linkSource)).toList();
-            List<InboxThreadEntity> targets = automatic.isEmpty() || automatic.size() == all.size() ? all : automatic;
+            List<Long> boxes = boxIds(me);
+            List<InboxThreadEntity> targets = onlyAi
+                    ? threads(key, boxes, "t.linkSource = :automatic", Map.of("automatic", InboxThreadEntity.LINK_AI), null)
+                    : threads(key, boxes);
+            if (targets.isEmpty()) return new ChatKeyAnswer(key.text());
+            InboxThreadEntity newest = null;
             Set<String> people = new LinkedHashSet<>();
             for (InboxThreadEntity thread : targets) {
                 inbox.unlinkByHand(thread);
+                if (newest == null || thread.lastMessageAt.isAfter(newest.lastMessageAt)
+                        || (thread.lastMessageAt.equals(newest.lastMessageAt) && thread.id > newest.id)) newest = thread;
+                if (onlyAi) continue;
                 if (thread.counterpartEmail != null) people.add(thread.counterpartEmail);
                 for (String participant : thread.participants.strip().split(" ")) people.add(participant);
             }
-            InboxThreadEntity.flush();
-            inbox.forget(people, key.type(), key.id());
-            Key now = Key.of(all.get(0));
-            follow(key, now);
+            Key now = Key.of(newest);
+            if (!onlyAi) {
+                /* Forgetting looks up again every conversation that leaned on what was remembered: these are written
+                   first, so they read as unlinked by hand and stay out of it. */
+                InboxThreadEntity.flush();
+                inbox.forget(people, key.type(), key.id());
+                /* "Altijd vertalen" goes along with the whole correspondent, not with a stranger the reading misplaced. */
+                follow(key, now);
+            }
             return new ChatKeyAnswer(now.text());
         });
     }
@@ -1580,16 +1633,21 @@ public class InboxChats {
         }
         for (InboxDirectory.Party party : directory.all()) {
             if (relations.containsKey(party.key())) continue;
-            if (!holds(party.name(), needle) && !holds(party.contact(), needle) && !holds(party.email(), needle)) continue;
+            /* Found by one of its addresses: that is the one to write to. */
+            String address = addressHolding(party, needle);
+            if (address == null && !holds(party.name(), needle) && !holds(party.contact(), needle)) continue;
             /* A prospect that became a customer is that customer now (as in Relaties). */
             InboxDirectory.Extra extra = directory.extra(party.key());
             if (InboxDirectory.PROSPECT.equals(party.type()) && extra != null && "CUSTOMER".equals(extra.status())) continue;
-            relations.put(party.key(), new Found(party, party.name(), party.email(), null));
+            relations.put(party.key(), new Found(party, party.name(), address != null ? address : party.email(), null));
         }
+        /* A whole address typed: the relation its mail goes to comes first, with that very address to write to, so the
+           chat a first mail lands in is the one that opens. */
         InboxDirectory.Match exact = needle.indexOf('@') > 0 ? directory.lookup(needle) : null;
-        if (exact != null && !relations.containsKey(exact.party())) {
-            InboxDirectory.Party party = directory.party(exact.party().type(), exact.party().id());
-            if (party != null) relations.put(party.key(), new Found(party, party.name(), needle, null));
+        InboxDirectory.Party owner = exact == null ? null : directory.party(exact.party().type(), exact.party().id());
+        if (owner != null) {
+            Found before = relations.get(owner.key());
+            relations.put(owner.key(), new Found(owner, owner.name(), needle, before == null ? null : before.last()));
         }
         Map<InboxDirectory.PartyKey, Instant> lastMail = relations.isEmpty() ? Map.of() : lastMail(boxes);
         List<Found> known = new ArrayList<>();
@@ -1598,6 +1656,14 @@ public class InboxChats {
         }
         known.sort(Comparator.comparing(Found::last, Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(Found::name, String.CASE_INSENSITIVE_ORDER));
+        if (owner != null) {
+            for (int index = 1; index < known.size(); index++) {
+                if (known.get(index).party().key().equals(owner.key())) {
+                    known.add(0, known.remove(index));
+                    break;
+                }
+            }
+        }
         List<ChatRecipient> result = new ArrayList<>();
         int forRelations = MAX_RECIPIENTS - Math.min(addresses.size(), ADDRESS_PLACES);
         for (Found found : known) {

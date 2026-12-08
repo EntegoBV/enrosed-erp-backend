@@ -58,8 +58,6 @@ public class InboxService {
     private static final int MAX_SUBJECT_CHARS = 400;
     private static final String ENTITY = "INBOX_THREAD";
     private static final Locale DUTCH = Locale.forLanguageTag("nl-BE");
-    /** The staff member's own choice of sender ("Mijn afzender"): inbox_setting "sender:<username>" holds the address. */
-    static final String SENDER_SETTING = "sender:";
     /** How many ids go into one "in (...)" of a change that can touch hundreds of rows. */
     private static final int CHUNK = 500;
 
@@ -158,7 +156,7 @@ public class InboxService {
            app would read its lists again after each round in which nothing happened. For the same reason a failed
            round is not in here; what the screens show instead is the warning after three failures in a row. */
         String boxesPart = boxes.stream().map(box -> box.id + ":" + box.status + ":" + box.visibility + ":" + box.backfillDone + ":"
-                + java.util.Objects.hash(box.email, box.displayName, box.signatureText, syncProblem(box), box.sendAs))
+                + java.util.Objects.hash(box.email, box.displayName, box.signatureText, SyncBackoff.problem(box), box.sendAs))
                 .collect(Collectors.joining(","));
         /* The ERP's moments stand among the mails too: a document sent or a contact form also changes the screens. */
         /* Notes, tasks and waved-away proposals change the CRM screens as mail does. */
@@ -181,11 +179,6 @@ public class InboxService {
             LOG.warnf("Inbox: de tellers van de chats niet gelezen (%s)", failure.getClass().getSimpleName());
             return new InboxChats.Counts(0, 0);
         }
-    }
-
-    /** The sentence a mailbox shows when reading new mail keeps failing: only from the third failure in a row. */
-    private static String syncProblem(InboxMailboxEntity mailbox) {
-        return mailbox.syncFailures != null && mailbox.syncFailures >= 3 ? mailbox.lastSyncError : null;
     }
 
     private long count(List<Long> ids, String extra, String me, List<Long> mine, String stateCondition, LocalDate today) {
@@ -1082,14 +1075,14 @@ public class InboxService {
 
     /**
      * The sender a mail starts with when nobody chose one: the address the other side wrote to, else the staff
-     * member's own choice ("Mijn afzender"), else the identity Gmail itself sends from, else the mailbox's address.
-     * The first two only when this mailbox can send as them.
+     * member's own choice ("Mijn afzender", kept by InboxSendAs), else the identity Gmail itself sends from, else the
+     * mailbox's address. The first two only when this mailbox can send as them.
      */
     String defaultSender(InboxMailboxEntity mailbox, String wroteTo, String me) {
         List<InboxSenders.Sender> senders = InboxSenders.of(mailbox, json);
         String usual = identityOf(senders, wroteTo);
         if (usual != null) return usual;
-        InboxSettingEntity mine = InboxSettingEntity.findById(SENDER_SETTING + me);
+        InboxSettingEntity mine = InboxSettingEntity.findById(InboxSendAs.preferredKey(me));
         String chosen = mine == null ? null : identityOf(senders, mine.value);
         if (chosen != null) return chosen;
         for (InboxSenders.Sender sender : senders) if (sender.isDefault()) return sender.email();
