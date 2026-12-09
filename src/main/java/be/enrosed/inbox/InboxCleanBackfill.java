@@ -83,7 +83,23 @@ public class InboxCleanBackfill {
             int size = Math.min(batch, limit - done);
             List<Long> ids = QuarkusTransaction.requiringNew().call(() -> waiting(size));
             if (ids.isEmpty()) break;
-            int split = QuarkusTransaction.requiringNew().call(() -> splitAgain(ids));
+            int split;
+            try {
+                split = QuarkusTransaction.requiringNew().call(() -> splitAgain(ids));
+            } catch (RuntimeException failure) {
+                /* A batch that cannot be written (a row removed meanwhile, a value the database refuses) is done row by
+                   row, so one row never holds the pass up; a row that still fails is kept whole as it was. */
+                LOG.warnf("Inbox clean pass: a batch failed (%s); row by row", failure.getClass().getSimpleName());
+                split = 0;
+                for (Long id : ids) {
+                    try {
+                        split += QuarkusTransaction.requiringNew().call(() -> splitAgain(List.of(id)));
+                    } catch (RuntimeException rowFailure) {
+                        LOG.warnf("Inbox clean pass: mail %d kept as it was (%s)", id, rowFailure.getClass().getSimpleName());
+                        split += QuarkusTransaction.requiringNew().call(() -> keepWhole(id));
+                    }
+                }
+            }
             done += split;
             if (split == 0) break;
         }
@@ -104,6 +120,19 @@ public class InboxCleanBackfill {
             chars += size;
         }
         return ids;
+    }
+
+    /**
+     * A row the pass cannot write: its old columns stay, it reads WHOLE (its body text and quoted text as its own words)
+     * and no pass takes it up again. One statement both databases know.
+     */
+    private int keepWhole(long id) {
+        return em.createNativeQuery("update inbox_message set chain_state = 'WHOLE', chain_v = :version, chain_at = :now,"
+                        + " chain_json = '[]', chain_loose = false, signature_text = null, footer_text = null,"
+                        + " own_text = case when quoted_text is null then body_text else body_text || :gap || quoted_text end"
+                        + " where id = :id")
+                .setParameter("version", MailChain.VERSION).setParameter("now", Instant.now()).setParameter("gap", "\n\n")
+                .setParameter("id", id).executeUpdate();
     }
 
     private long left() {
