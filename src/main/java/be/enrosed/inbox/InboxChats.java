@@ -16,6 +16,7 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
 import org.jboss.logging.Logger;
 
+import java.net.IDN;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -123,10 +124,10 @@ public class InboxChats {
     /** What JavaScript's \s matches: the web's rules below are ported with this class, not Java's ASCII \s. */
     private static final String JS_SPACE = "\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF";
     private static final Pattern JS_SPACES = Pattern.compile("[" + JS_SPACE + "]+");
-    /** What JavaScript's trim() takes off both ends. */
-    private static final Pattern JS_TRIM = Pattern.compile("^[" + JS_SPACE + "]+|[" + JS_SPACE + "]+$");
+    /** What JavaScript's trim() takes off both ends. \z, not $: Java's $ also stops before a last U+0085, JavaScript's does not. */
+    private static final Pattern JS_TRIM = Pattern.compile("^[" + JS_SPACE + "]+|[" + JS_SPACE + "]+\\z");
     /* inbox-model.ts snippetAfterSubject(): a subject's trailing dots and ellipsis, and what may lead the rest. */
-    private static final Pattern SUBJECT_TAIL = Pattern.compile("[" + JS_SPACE + ".…]+$");
+    private static final Pattern SUBJECT_TAIL = Pattern.compile("[" + JS_SPACE + ".…]+\\z");
     private static final Pattern REST_LEAD = Pattern.compile("^[" + JS_SPACE + ".,;:!?…·\\-–—]+");
     private static final Pattern WORD_CHAR = Pattern.compile("[\\p{L}\\p{N}]");
     /* inbox-model.ts initials(): what is no part of a name, and where its words split. */
@@ -135,6 +136,8 @@ public class InboxChats {
     /** inbox-model.ts IDENTITY_HUES: eight calm identity colours; a name always gets the same one. */
     private static final int[] HUES = {162, 24, 284, 206, 338, 46, 122, 250};
     private static final Locale DUTCH = Locale.forLanguageTag("nl");
+    /** Word_Break MidLetter, MidNumLet and Single_Quote: with the marks, Cf, Lm and Sk they are Unicode's Case_Ignorable. */
+    private static final String MID_WORD = "'.:\u00B7\u0387\u055F\u05F4\u2018\u2019\u2024\u2027\uFE13\uFE52\uFE55\uFF07\uFF0E\uFF1A";
     /* restates(): a reply or forward mark in front of a subject (on text whose spaces are single), punctuation. */
     private static final Pattern REPLY_MARK = Pattern.compile("^(?:re|fw|fwd|aw|antw|tr|wg) ?: ?");
     private static final Pattern PUNCTUATION = Pattern.compile("\\p{P}");
@@ -148,6 +151,8 @@ public class InboxChats {
             "mailing");
     /** brand(): the second level in front of a country code that is no name either (bbc.co.uk, amazon.com.tr). */
     private static final Set<String> SECOND_LEVEL = Set.of("co", "com");
+    /** brand(): how an internationalised domain label starts (IDNA's ACE prefix). */
+    private static final String PUNYCODE = "xn--";
 
     /* The key of a conversation's chat in SQL (alias t), the same on PostgreSQL and H2; Key.of is its twin in Java. */
     private static final String LINKED = "(t.party_id is not null and t.party_type is not null)";
@@ -410,13 +415,23 @@ public class InboxChats {
         for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", ids)) newest.put(thread.id, thread);
         Set<Long> summarised = summarised(newest.values());
         Map<Who, String> known = knownNames(newest.values(), boxes);
+        Supplier<ThreadStore.Own> own = ownOnce();
         List<ChatRow> rows = new ArrayList<>(aggs.size());
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
             /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
-            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope));
+            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope, own));
         }
         return rows;
+    }
+
+    /** Our own addresses (ThreadStore.own()), read at most once per answer and only when an automatic sender is named. */
+    private Supplier<ThreadStore.Own> ownOnce() {
+        ThreadStore.Own[] read = new ThreadStore.Own[1];
+        return () -> {
+            if (read[0] == null) read[0] = store.own();
+            return read[0];
+        };
     }
 
     /** A person in a chat: the chat's key and the address (lower case). */
@@ -507,12 +522,13 @@ public class InboxChats {
      * One chat's row. Its reading's line stays out when it only says the subject again (restates()); automatic mail
      * from someone without a relation or a name is named after its sender's domain (brand()).
      */
-    private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known, String scope) {
+    private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known, String scope,
+                        Supplier<ThreadStore.Own> own) {
         InboxDirectory.Party found = newest.partyType == null || newest.partyId == null ? null
                 : directory.party(newest.partyType, newest.partyId);
         String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
         String person = person(newest, found, known);
-        String name = found != null ? found.name() : automaticName(newest.kind, person, email);
+        String name = found != null ? found.name() : automaticName(newest.kind, person, email, own);
         String summary = summarised ? newest.aiSummary.strip() : null;
         if (summary != null && restates(summary, newest.subject)) summary = null;
         boolean archived = agg.archived();
@@ -526,11 +542,14 @@ public class InboxChats {
     }
 
     /**
-     * The name of a chat without relation: its person, except that automatic mail (not CONVERSATION) whose person is
-     * only the bare address is named after the sender's domain ("nieuws@bloemenvakblad.nl" is Bloemenvakblad).
+     * The name of a chat without relation: its person, except that automatic mail (NOTIFICATION) whose person is only
+     * the bare address of a sender outside is named after that sender's domain ("nieuws@bloemenvakblad.nl" is
+     * Bloemenvakblad). Our own addresses keep the address (own: ThreadStore.own(), asked only here): INTERNAL chats
+     * and the ERP's offertes@ or noreply@ would all read Enrosed, and their rows could no longer be told apart.
      */
-    private static String automaticName(String kind, String person, String email) {
-        if (InboxThreadEntity.CONVERSATION.equals(kind) || email.isBlank() || !email.equals(person)) return person;
+    private static String automaticName(String kind, String person, String email, Supplier<ThreadStore.Own> own) {
+        if (!InboxThreadEntity.NOTIFICATION.equals(kind) || email.isBlank() || !email.equals(person)
+                || own.get().contains(email)) return person;
         return brand(email);
     }
 
@@ -937,6 +956,7 @@ public class InboxChats {
             threadsById.put(thread.id, thread);
         }
         Map<Who, String> known = knownNames(threadsById.values(), boxes);
+        Supplier<ThreadStore.Own> own = ownOnce();
         List<ChatHit> hits = new ArrayList<>();
         for (Long id : ids) {
             Object[] mail = mails.get(id);
@@ -946,8 +966,8 @@ public class InboxChats {
             InboxDirectory.Party party = thread.partyType == null || thread.partyId == null ? null
                     : directory.party(thread.partyType, thread.partyId);
             /* The chat as it is now: its key and its name follow a link made since the search read the mails. */
-            String name = party != null ? party.name()
-                    : automaticName(thread.kind, person(thread, null, known), thread.counterpartEmail == null ? "" : thread.counterpartEmail);
+            String name = party != null ? party.name() : automaticName(thread.kind, person(thread, null, known),
+                    thread.counterpartEmail == null ? "" : thread.counterpartEmail, own);
             String subject = mail[2] == null || ((String) mail[2]).isBlank() ? thread.subject : ((String) mail[2]).strip();
             hits.add(new ChatHit(id, Key.of(thread).text(), name, subject,
                     excerpt((String) mail[4], (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6],
@@ -2092,7 +2112,7 @@ public class InboxChats {
         String words = SUBJECT_TAIL.matcher(trimSpaces(JS_SPACES.matcher(subject == null ? "" : subject).replaceAll(" ")))
                 .replaceAll("");
         if (text.isEmpty() || words.length() < 4) return text;
-        Matcher found = Pattern.compile(Pattern.quote(words), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(text);
+        Matcher found = caseless(words).matcher(text);
         if (!found.find()) return text;
         int end = found.end();
         /* Whole words only, at the very start or after a greeting alone (a few words ending in a comma). */
@@ -2101,6 +2121,34 @@ public class InboxChats {
         boolean wordGoesOn = end < text.length() && WORD_CHAR.matcher(String.valueOf(text.charAt(end))).matches();
         if ((!before.isEmpty() && !greeting) || wordGoesOn) return text;
         return REST_LEAD.matcher(text.substring(end)).replaceFirst("");
+    }
+
+    /**
+     * The words as the web's RegExp(words, 'iu') finds them: case by Unicode's simple folding, under which İ and ı
+     * match only themselves. Java's own folding takes both for an i, so a Turkish subject ("SİPARİŞ ONAYI") would
+     * swallow the first words of a mail ("Sipariş onayı: ...") that the web row shows.
+     */
+    private static Pattern caseless(String words) {
+        StringBuilder pattern = new StringBuilder();
+        StringBuilder run = new StringBuilder();
+        for (int index = 0; index < words.length(); ) {
+            int point = words.codePointAt(index);
+            index += Character.charCount(point);
+            String exact = switch (point) {
+                case 'i', 'I' -> "[iI]";
+                case 0x130, 0x131 -> Character.toString(point);
+                default -> null;
+            };
+            if (exact == null) {
+                run.appendCodePoint(point);
+                continue;
+            }
+            if (!run.isEmpty()) pattern.append(Pattern.quote(run.toString()));
+            run.setLength(0);
+            pattern.append("(?-i:").append(exact).append(')');
+        }
+        if (!run.isEmpty()) pattern.append(Pattern.quote(run.toString()));
+        return Pattern.compile(pattern.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
     /**
@@ -2124,7 +2172,7 @@ public class InboxChats {
      * lower case; the same name always gets the same colour, on the web and in the native list.
      */
     static int hue(String name) {
-        String text = JS_TRIM.matcher(name == null ? "" : name).replaceAll("").toLowerCase(DUTCH);
+        String text = lowerAsWeb(JS_TRIM.matcher(name == null ? "" : name).replaceAll(""));
         long hash = 0;
         for (int index = 0; index < text.length(); ) {
             int point = text.codePointAt(index);
@@ -2135,10 +2183,53 @@ public class InboxChats {
     }
 
     /**
+     * Lower case as the web's toLocaleLowerCase('nl') makes it (ICU): each code point by its own mapping, İ as i with a
+     * dot above, and Σ as ς by Unicode's Final_Sigma: a cased letter before it and none after it, case-ignorable
+     * characters skipped. Java's String.toLowerCase judges that by its own word breaks, so "ΚΗΠΟΣ-ΡΟΔΟΣ" got a σ before
+     * the dash there, and another colour than on the web.
+     */
+    private static String lowerAsWeb(String text) {
+        StringBuilder lower = new StringBuilder(text.length() + 2);
+        for (int index = 0; index < text.length(); ) {
+            int point = text.codePointAt(index);
+            if (point == 0x130) {
+                lower.append("i\u0307");
+            } else if (point == 0x3A3) {
+                lower.append(casedNext(text, index, -1) && !casedNext(text, index + 1, 1) ? '\u03C2' : '\u03C3');
+            } else {
+                lower.appendCodePoint(Character.toLowerCase(point));
+            }
+            index += Character.charCount(point);
+        }
+        return lower.toString();
+    }
+
+    /** Whether the first character that is not case-ignorable, back from index (step -1) or on from it (step 1), is cased. */
+    private static boolean casedNext(String text, int index, int step) {
+        for (int at = index; step < 0 ? at > 0 : at < text.length(); ) {
+            int point = step < 0 ? text.codePointBefore(at) : text.codePointAt(at);
+            at += step * Character.charCount(point);
+            if (caseIgnorable(point)) continue;
+            return Character.isLowerCase(point) || Character.isUpperCase(point) || Character.isTitleCase(point);
+        }
+        return false;
+    }
+
+    /** Unicode's Case_Ignorable: marks, format characters, modifier letters and symbols, and MID_WORD. */
+    private static boolean caseIgnorable(int point) {
+        return switch (Character.getType(point)) {
+            case Character.NON_SPACING_MARK, Character.ENCLOSING_MARK, Character.FORMAT, Character.MODIFIER_LETTER,
+                 Character.MODIFIER_SYMBOL -> true;
+            default -> MID_WORD.indexOf(point) >= 0;
+        };
+    }
+
+    /**
      * The name of an automatic sender nobody linked, from its domain (P03: a newsletter showed as its bare address):
      * the last label goes, with a co or com before a country code; then the labels in front that name a mail system
      * (news., noreply., ...). The first label left, '-' read as a space, is the name: three letters or fewer in
-     * capitals (DHL), else with a capital (Bloemenvakblad). The address itself when no name is left.
+     * capitals (DHL), else with a capital (Bloemenvakblad). An internationalised label is read in its own letters
+     * (xn--mller-kva is Müller). The address itself when no name is left.
      */
     static String brand(String email) {
         String address = email == null ? "" : email.strip();
@@ -2155,7 +2246,11 @@ public class InboxChats {
         }
         while (!labels.isEmpty() && MAIL_LABELS.contains(labels.get(0))) labels.remove(0);
         if (labels.isEmpty()) return address;
-        String word = labels.get(0).replace('-', ' ').strip();
+        String label = labels.get(0);
+        if (label.startsWith(PUNYCODE)) label = IDN.toUnicode(label, IDN.ALLOW_UNASSIGNED);
+        /* A label that does not decode comes back as it was: a code, no name ("Xn  rnek 1oa"). */
+        if (label.startsWith(PUNYCODE)) return address;
+        String word = label.replace('-', ' ').strip();
         if (word.codePoints().noneMatch(Character::isLetter)) return address;
         if (word.length() <= 3) return word.toUpperCase(Locale.ROOT);
         int first = word.codePointAt(0);
@@ -2165,8 +2260,10 @@ public class InboxChats {
     /**
      * A reading's line that only says the subject again (the local stand-in writes "<what>: <subject>"; P09, P18).
      * Both in lower case, without reply and forward marks in front, punctuation read as spaces: the two are the same,
-     * or both have 8 characters or more and one holds the other with at most 12 more. What follows the line's first
-     * ": " is compared too, when what stands before it is six words or fewer.
+     * or both have 8 characters or more, at most 12 apart, and the line is part of the subject or ends with it (a lead
+     * in front: "Vraagt de prijslijst 2027"). A line that goes on after the subject says something of its own
+     * ("Bestelling 4521 geannuleerd") and stays. What follows the line's first ": " is compared too, when what stands
+     * before it is six words or fewer.
      */
     static boolean restates(String summary, String subject) {
         if (summary == null || subject == null) return false;
@@ -2183,7 +2280,7 @@ public class InboxChats {
         if (line.equals(subject)) return true;
         return line.length() >= RESTATE_MIN && subject.length() >= RESTATE_MIN
                 && Math.abs(line.length() - subject.length()) <= RESTATE_SLACK
-                && (line.contains(subject) || subject.contains(line));
+                && (line.endsWith(subject) || subject.contains(line));
     }
 
     /** Lower case, without the reply and forward marks in front, punctuation as spaces, one space between words. */

@@ -4732,15 +4732,18 @@ what one conversation does):
   scopes merged newest first (20 at most); `notices` is `[]` in every other case. `ChatRow` adds `scope`
   (people | notifications: its list's; one chat alone is people when it has a CONVERSATION), `preview` (the web row's
   second line: the reading's line when kept, else subject · the snippet after it (`afterSubject` = the web's
-  `snippetAfterSubject`); one line, 160 characters), `initials` and `hue` (the web's `initials()` and
-  `identityStyle()` on `name`, so both draw the same mark); `ChatHit.scope` follows its conversation's kind.
+  `snippetAfterSubject`, matching as its `'iu'` RegExp: İ and ı only themselves); one line, 160 characters),
+  `initials` and `hue` (the web's `initials()` and `identityStyle()` on `name`, so both draw the same mark; `hue`
+  lower-cases as the browser's ICU does, Final_Sigma included); `ChatHit.scope` follows its conversation's kind.
   `summary.unreadNotices` counts the Meldingen chats with unread mail like `unreadChats` (a second statement in
   `counts()`; `unreadChats` stays the one mail number). A reading's line that only restates the subject
   (`restates()`: lower case, re:/fw:/aw:/antw:/tr:/wg: and punctuation gone, also the part after a lead of at most 6
-  words and ": "; equal, or both 8+ characters and one holds the other within 12) is null on rows and mails; the
-  local stand-in writes such lines, production's prompt seldom does. An automatic sender (not CONVERSATION, no party)
-  whose person is only the bare address is named by `brand()` on rows and hits (`nieuws@bloemenvakblad.nl` →
-  Bloemenvakblad, `noreply@notifications.dhl.com` → DHL, else the address); `counterpartName/Email` keep the address.
+  words and ": "; equal, or both 8+ characters within 12 where the line is part of the subject or ends with it, a lead
+  in front) is null on rows and mails; a line that goes on after the subject ("Bestelling 4521 geannuleerd") stays.
+  The local stand-in writes such lines, production's prompt seldom does. An automatic sender (NOTIFICATION, no party,
+  not one of our own addresses: `ThreadStore.own()`) whose person is only the bare address is named by `brand()` on
+  rows and hits (`nieuws@bloemenvakblad.nl` → Bloemenvakblad, `noreply@notifications.dhl.com` → DHL, `xn--` labels
+  decoded, else the address); INTERNAL chats and `counterpartName/Email` keep the address.
 
 **Contacts** (`be.enrosed.contact`, beside the website's contact form, hence the names `BusinessContact*`; table
 `business_contact`): the accountant, a carrier, a bank.
