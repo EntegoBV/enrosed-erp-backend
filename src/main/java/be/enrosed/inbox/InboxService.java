@@ -75,6 +75,9 @@ public class InboxService {
     @Inject InboxChats chats;
     @Inject jakarta.enterprise.event.Event<InboxPush.ThreadAssigned> assigned;
     @org.eclipse.microprofile.config.inject.ConfigProperty(name = "enrosed.inbox.ai.api-key") java.util.Optional<String> aiKey;
+    /* Round 9 (be-build.md 4.1 B2, B4): the outbox's seam for the summary, and what this server can do. */
+    @Inject ChatSend chatSend;
+    @Inject Instance<Capability> capabilityBeans;
 
     /** One thread that tells the mailboxes what a chat changed here, so a chat of hundreds of conversations answers at once. */
     private java.util.concurrent.ExecutorService echo;
@@ -134,8 +137,10 @@ public class InboxService {
         long tasksDue = tasks.dueCount(me);
         String crm = tasks.changeMark() + "|" + InboxDismissalEntity.count();
         boolean ai = aiKey.map(String::strip).filter(key -> !key.isEmpty()).isPresent();
+        List<String> capabilities = capabilities();
         if (boxes.isEmpty()) {
-            return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today + "|" + crm), staff, tasksDue, 0, 0, 0, ai);
+            return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today + "|" + crm), staff, tasksDue, 0, 0, 0, ai,
+                    capabilities, outboxSummary(me), null);
         }
         List<Long> ids = boxes.stream().map(box -> box.id).toList();
         List<Long> mine = boxes.stream().filter(box -> box.ownerUsername.equals(me)).map(box -> box.id).toList();
@@ -160,11 +165,51 @@ public class InboxService {
                 .collect(Collectors.joining(","));
         /* The ERP's moments stand among the mails too: a document sent or a contact form also changes the screens. */
         /* Notes, tasks and waved-away proposals change the CRM screens as mail does. */
+        /* Round 9: a mail that waits in the outbox, leaves or fails changes the screens too (only when there is a mark,
+           so the token keeps its value where nothing of the outbox is in). */
+        String outbox = outboxMark(ids);
         String changeToken = token(threads[0] + "|" + threads[1] + "|" + chatRows[0] + "|" + chatRows[1] + "|" + boxesPart
-                + "|" + today + "|" + moments.changeMark() + "|" + crm);
+                + "|" + today + "|" + moments.changeMark() + "|" + crm + (outbox.isEmpty() ? "" : "|" + outbox));
         InboxChats.Counts figures = chatCounts(ids, today);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
-                staff, tasksDue, figures.unread(), figures.toAnswer(), figures.unreadNotices(), ai);
+                staff, tasksDue, figures.unread(), figures.toAnswer(), figures.unreadNotices(), ai, capabilities,
+                outboxSummary(me), null);
+    }
+
+    /** Summary.capabilities: the sorted words of the Capability beans that are on; one that throws counts as off. */
+    private List<String> capabilities() {
+        java.util.TreeSet<String> words = new java.util.TreeSet<>();
+        for (Capability capability : capabilityBeans) {
+            try {
+                String word = capability.word();
+                if (word != null && !word.isBlank() && capability.on()) words.add(word.strip());
+            } catch (RuntimeException failure) {
+                LOG.warnf("Inbox: capability %s failed (%s); left out", capability.getClass().getSimpleName()
+                        .replace("_ClientProxy", ""), failure.getClass().getSimpleName());
+            }
+        }
+        return List.copyOf(words);
+    }
+
+    /** The caller's own open outbox items (ChatSend.summary); null leaves the part out. */
+    private OutboxDtos.SummarySend outboxSummary(String me) {
+        try {
+            return chatSend.summary(me);
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the outbox part of the summary failed (%s); left out", failure.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** The outbox's part of the change token (ChatSend.mark); "" adds nothing. */
+    private String outboxMark(List<Long> mailboxIds) {
+        try {
+            String mark = chatSend.mark(mailboxIds);
+            return mark == null ? "" : mark;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the outbox's change mark failed (%s); left out", failure.getClass().getSimpleName());
+            return "";
+        }
     }
 
     /**
@@ -1527,11 +1572,8 @@ public class InboxService {
     private static String quoteHtml(InboxMessageEntity quoted) {
         String inner;
         if (quoted.bodyHtml != null && !quoted.bodyHtml.isBlank()) {
-            /* Our own folding marker and picture references mean nothing outside the ERP. */
-            org.jsoup.nodes.Document document = org.jsoup.Jsoup.parseBodyFragment(quoted.bodyHtml);
-            document.select("img[" + MailHtml.CID_ATTRIBUTE + "]").remove();
-            document.select("[" + MailHtml.QUOTE_ATTRIBUTE + "]").removeAttr(MailHtml.QUOTE_ATTRIBUTE);
-            inner = document.body().html();
+            /* Our own marks and picture references mean nothing outside the ERP. */
+            inner = MailHtml.withoutMarks(quoted.bodyHtml);
         } else {
             String text = quoted.bodyText == null ? MailHtml.unescape(quoted.snippet) : quoted.bodyText
                     + (quoted.quotedText == null ? "" : "\n\n" + quoted.quotedText);

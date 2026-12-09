@@ -44,19 +44,29 @@ public class ThreadStore {
     /** Only mail that came in within this window rings a phone: a mailbox read in after days stays silent. */
     private static final Duration PUSH_WINDOW = Duration.ofMinutes(15);
 
+    private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(ThreadStore.class);
+
     private final InboxDirectory directory;
     private final InboxConfig config;
     private final ObjectMapper json;
     private final jakarta.persistence.EntityManager em;
     private final jakarta.enterprise.event.Event<InboxPush.NewMail> newMail;
+    /* Round 9 (be-build.md 4.1 B2, B3): what the packages hear of a store, and the rule per sender of be-fast. */
+    private final jakarta.enterprise.inject.Instance<StoreListener> listenerBeans;
+    private final SenderRules senderRules;
+    /** The listeners, resolved once (application scoped), in the order of their class names: every store alike. */
+    private volatile List<StoreListener> listeners;
 
     public ThreadStore(InboxDirectory directory, InboxConfig config, ObjectMapper json, jakarta.persistence.EntityManager em,
-                       jakarta.enterprise.event.Event<InboxPush.NewMail> newMail) {
+                       jakarta.enterprise.event.Event<InboxPush.NewMail> newMail,
+                       jakarta.enterprise.inject.Instance<StoreListener> listenerBeans, SenderRules senderRules) {
         this.directory = directory;
         this.config = config;
         this.json = json;
         this.em = em;
         this.newMail = newMail;
+        this.listenerBeans = listenerBeans;
+        this.senderRules = senderRules;
     }
 
     /** Our own addresses: every mailbox, their aliases and anything at the own domains. */
@@ -185,6 +195,10 @@ public class ThreadStore {
         thread.kind = kind(thread, all);
         applyState(thread, all, added, isNew, origin, now);
         applyInsights(thread, all, now);
+        InboxThreadEntity storedThread = thread;
+        List<InboxMessageEntity> allRows = java.util.Collections.unmodifiableList(all);
+        List<InboxMessageEntity> addedRows = java.util.Collections.unmodifiableList(added);
+        tell("stored", thread.id, listener -> listener.stored(mailbox, storedThread, allRows, addedRows, origin));
         if (origin == Origin.INCREMENTAL && InboxThreadEntity.CONVERSATION.equals(thread.kind)) {
             /* New mail from outside: the phones hear of it once this transaction is in (InboxPush). */
             InboxMessageEntity fresh = null;
@@ -223,11 +237,59 @@ public class ThreadStore {
         row.unread = has(message.labels(), "UNREAD");
         boolean out = has(message.labels(), "SENT") || own.contains(row.fromEmail);
         row.direction = out ? InboxMessageEntity.OUT : InboxMessageEntity.IN;
-        row.automated = !out && automated(message, row.fromEmail);
+        /* A rule someone set for this sender ("Naar Meldingen", "Dit is een persoon") goes before our own judgement. */
+        Boolean rule = out ? null : senderRule(row.fromEmail);
+        row.automated = !out && (rule != null ? rule : automated(message, row.fromEmail));
         row.snippet = cut(oneLine(MailHtml.unescape(message.snippet())), 400);
         row.hasAttachments = message.likelyAttachments();
         row.createdAt = now;
+        tell("created", threadId, listener -> listener.created(row, message));
         return row;
+    }
+
+    /** The rule of SenderRules for an incoming mail's sender, or null; a rule that throws counts as no rule. */
+    private Boolean senderRule(String fromEmail) {
+        try {
+            return senderRules.automated(fromEmail);
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the sender rules failed (%s); the store judged by itself", failure.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    /** Every StoreListener in turn. One that throws is logged by class names only and the store goes on. */
+    private void tell(String what, Long threadId, java.util.function.Consumer<StoreListener> call) {
+        for (StoreListener listener : listeners()) {
+            try {
+                call.accept(listener);
+            } catch (RuntimeException failure) {
+                LOG.warnf("Inbox: store listener %s failed in %s, conversation %s (%s)%s",
+                        listener.getClass().getSimpleName().replace("_ClientProxy", ""), what, threadId,
+                        failure.getClass().getSimpleName(),
+                        rollbackOnly() ? "; its statement aborted the store's transaction" : "");
+            }
+        }
+    }
+
+    private List<StoreListener> listeners() {
+        List<StoreListener> found = listeners;
+        if (found == null) {
+            List<StoreListener> resolved = new ArrayList<>();
+            for (StoreListener listener : listenerBeans) resolved.add(listener);
+            resolved.sort(Comparator.comparing(listener -> listener.getClass().getName()));
+            found = List.copyOf(resolved);
+            listeners = found;
+        }
+        return found;
+    }
+
+    /** Whether the running transaction can no longer commit (for the log line only). */
+    private static boolean rollbackOnly() {
+        try {
+            return QuarkusTransaction.isRollbackOnly();
+        } catch (RuntimeException unknown) {
+            return false;
+        }
     }
 
     private void applyBody(InboxMessageEntity row, RemoteMail.Body body, Instant now) {

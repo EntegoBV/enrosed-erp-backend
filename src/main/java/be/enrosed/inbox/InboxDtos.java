@@ -87,7 +87,12 @@ public final class InboxDtos {
                           boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff, long tasksDue,
                           long unreadChats, long toAnswer, long unreadNotices,
                           /* The server has a key for Claude: concept answers, translations and summaries are offered. */
-                          boolean aiAvailable) {}
+                          boolean aiAvailable,
+                          /* Round 9 (be-contract.md 2): the sorted words of the Capability beans that are on; the
+                             outbox part (be-send) and the counts part (be-fast) stand flat beside them. */
+                          List<String> capabilities,
+                          @com.fasterxml.jackson.annotation.JsonUnwrapped OutboxDtos.SummarySend send,
+                          @com.fasterxml.jackson.annotation.JsonUnwrapped ChatFastDtos.SummaryFast fast) {}
 
     /**
      * erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute).

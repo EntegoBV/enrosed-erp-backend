@@ -177,6 +177,9 @@ public class InboxChats {
     @Inject CompanyProfileService company;
     @Inject ObjectMapper json;
     @Inject EntityManager em;
+    /* Round 9 (be-build.md 4.1 B2): the seams of be-clean and be-send, asked while a page, a row or a chat is built. */
+    @Inject ChatClean chatClean;
+    @Inject ChatSend chatSend;
 
     /** What searches found in the mails, per mailboxes, scope and words (mails()). */
     private final Map<MailMatchKey, MailMatch> searched = new java.util.concurrent.ConcurrentHashMap<>();
@@ -416,13 +419,40 @@ public class InboxChats {
         Set<Long> summarised = summarised(newest.values());
         Map<Who, String> known = knownNames(newest.values(), boxes);
         Supplier<ThreadStore.Own> own = ownOnce();
+        /* Round 9: what waits in the outbox, asked once for the whole answer. */
+        Map<String, OutboxDtos.RowSend> pending = pending(boxes, aggs.stream().map(Agg::key).toList());
         List<ChatRow> rows = new ArrayList<>(aggs.size());
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
             /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
-            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope, own));
+            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope, own, pending.get(agg.key())));
         }
         return rows;
+    }
+
+    /** ChatSend.rows: the outbox part of each row asked for, by key; nothing when it fails (logged). */
+    private Map<String, OutboxDtos.RowSend> pending(List<Long> boxes, List<String> keys) {
+        try {
+            Map<String, OutboxDtos.RowSend> found = chatSend.rows(boxes, keys);
+            return found == null ? Map.of() : found;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the outbox part of the rows failed (%s); left out", failure.getClass().getSimpleName());
+            return Map.of();
+        }
+    }
+
+    /**
+     * ChatClean.preview: a row's second line and its kind (newest null: a chat nobody wrote in yet). When it fails
+     * (logged) the round-8 line without a kind, which hides nothing.
+     */
+    private ChatCleanDtos.RowPreview rowPreview(InboxThreadEntity newest, String summary, String language) {
+        try {
+            ChatCleanDtos.RowPreview found = chatClean.preview(newest, summary, language);
+            if (found != null && found.text() != null) return found;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the row's preview failed (%s); the plain line is shown", failure.getClass().getSimpleName());
+        }
+        return new ChatCleanDtos.RowPreview(newest == null ? "" : preview(summary, newest.subject, newest.snippet), null);
     }
 
     /** Our own addresses (ThreadStore.own()), read at most once per answer and only when an automatic sender is named. */
@@ -523,7 +553,7 @@ public class InboxChats {
      * from someone without a relation or a name is named after its sender's domain (brand()).
      */
     private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known, String scope,
-                        Supplier<ThreadStore.Own> own) {
+                        Supplier<ThreadStore.Own> own, OutboxDtos.RowSend pending) {
         InboxDirectory.Party found = newest.partyType == null || newest.partyId == null ? null
                 : directory.party(newest.partyType, newest.partyId);
         String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
@@ -532,13 +562,15 @@ public class InboxChats {
         String summary = summarised ? newest.aiSummary.strip() : null;
         if (summary != null && restates(summary, newest.subject)) summary = null;
         boolean archived = agg.archived();
+        String language = language(newest, found);
+        ChatCleanDtos.RowPreview preview = rowPreview(newest, summary, language);
         return new ChatRow(agg.key(), name,
                 found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()), person, email, newest.kind,
                 newest.lastMessageAt, newest.lastDirection, newest.subject, newest.snippet,
                 summary, agg.unread(), agg.threads(), agg.open() && !archived, archived,
                 agg.starred(), newest.hasAttachments, agg.reminderOn(), newest.assignee,
-                newest.assignee == null ? null : names.displayNameFor(newest.assignee), language(newest, found), newest.urgent,
-                topic(newest), scope, preview(summary, newest.subject, newest.snippet), initials(name), hue(name));
+                newest.assignee == null ? null : names.displayNameFor(newest.assignee), language, newest.urgent,
+                topic(newest), scope, preview.text(), initials(name), hue(name), preview.kind(), pending, null);
     }
 
     /**
@@ -587,14 +619,14 @@ public class InboxChats {
      * them all: a chat with people that also holds unread automatic mail still says so, and reading it clears both.
      */
     private ChatRow row(Key key, List<Long> boxes) {
-        if (boxes.isEmpty()) return emptyRow(key);
+        if (boxes.isEmpty()) return emptyRow(key, boxes);
         LocalDate today = LocalDate.now(InboxService.ZONE);
         Agg people = one(key, boxes, PEOPLE, today);
         Agg others = one(key, boxes, NOTIFICATIONS, today);
         Agg shown = people == null ? others : others == null ? people : people.with(others);
-        if (shown == null) return emptyRow(key);
+        if (shown == null) return emptyRow(key, boxes);
         List<ChatRow> rows = rows(List.of(shown), boxes, people != null ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS);
-        return rows.isEmpty() ? emptyRow(key) : rows.get(0);
+        return rows.isEmpty() ? emptyRow(key, boxes) : rows.get(0);
     }
 
     private Agg one(Key key, List<Long> boxes, List<String> kinds, LocalDate today) {
@@ -603,23 +635,31 @@ public class InboxChats {
         return found.isEmpty() ? null : found.get(0);
     }
 
-    /** A chat nobody wrote in yet (threads = 0): the relation or the address gives the name. An unknown relation is a 404. */
-    private ChatRow emptyRow(Key key) {
+    /**
+     * A chat nobody wrote in yet (threads = 0): the relation or the address gives the name. An unknown relation is a 404.
+     * boxes: the mailboxes the caller may see (round 9: for what may wait in the outbox for this chat).
+     */
+    private ChatRow emptyRow(Key key, List<Long> boxes) {
         if (!key.party()) {
             String name = key.email().isEmpty() ? "(onbekend)" : key.email();
+            OutboxDtos.RowSend pending = pending(boxes, List.of(key.text())).get(key.text());
+            ChatCleanDtos.RowPreview preview = rowPreview(null, null, null);
             return new ChatRow(key.text(), name, null, name, key.email(), InboxThreadEntity.CONVERSATION, Instant.now(),
                     InboxMessageEntity.OUT, "", "", null, 0, 0, false, false, false, false, null, null, null, null, false, null,
-                    SCOPE_PEOPLE, "", initials(name), hue(name));
+                    SCOPE_PEOPLE, preview.text(), initials(name), hue(name), preview.kind(), pending, null);
         }
         InboxDirectory.Party found = party(key);
         if (found == null) throw new NotFoundException("Deze relatie bestaat niet (meer).");
         String person = found.contact() == null || found.contact().isBlank() ? found.name() : found.contact().strip();
         InboxDirectory.Extra extra = directory.extra(found.key());
+        String language = extra == null ? null : twoLetters(extra.language());
+        OutboxDtos.RowSend pending = pending(boxes, List.of(key.text())).get(key.text());
+        ChatCleanDtos.RowPreview preview = rowPreview(null, null, language);
         return new ChatRow(key.text(), found.name(), new InboxDtos.Party(found.type(), found.id(), found.name()), person,
                 found.email() == null ? "" : found.email(), InboxThreadEntity.CONVERSATION, Instant.now(), InboxMessageEntity.OUT,
                 "", "", null, 0, 0, false, false, false, false, null, null, null,
-                extra == null ? null : twoLetters(extra.language()), false, null, SCOPE_PEOPLE, "", initials(found.name()),
-                hue(found.name()));
+                language, false, null, SCOPE_PEOPLE, preview.text(), initials(found.name()),
+                hue(found.name()), preview.kind(), pending, null);
     }
 
     /* ---------------------------------------------------------------- the list */
@@ -647,7 +687,7 @@ public class InboxChats {
         Position position = cursor == null || cursor.isBlank() ? null : Position.decode(cursor);
         List<Long> boxes = boxIds(me);
         if (mailboxId != null) boxes = boxes.stream().filter(mailboxId::equals).toList();
-        if (boxes.isEmpty()) return new ChatPage(List.of(), null, List.of(), List.of());
+        if (boxes.isEmpty()) return new ChatPage(List.of(), null, List.of(), List.of(), List.of(), null);
         Search search = Search.of(q);
         MailMatch inMails = search == null ? null : mails(boxes, kinds, partyKind, search);
 
@@ -686,7 +726,8 @@ public class InboxChats {
             notices = rows(aggs(listSql(noticeGrouped, " and g.hit_n = 1"), noticeParams, NOTICES), boxes, SCOPE_NOTIFICATIONS);
             hits = newestHits(hits, hits(inNotices.hits(), boxes, search));
         }
-        return new ChatPage(rows(aggs, boxes, scope), next, hits, notices);
+        /* Round 9: pinned and stamp stay empty until be-fast fills them (withPinned, stamp). */
+        return new ChatPage(rows(aggs, boxes, scope), next, hits, notices, List.of(), null);
     }
 
     /** The mails found among the people and among the Meldingen as one list: the newest first, each once, twenty at most. */
@@ -739,9 +780,9 @@ public class InboxChats {
     /**
      * What a list is searched for: the typed words, each of which must be found in one and the same conversation
      * (in a mail of it, for the mails found). words are lower case; typed keeps the case, for a database whose
-     * lower() only folds ASCII (Greek, É).
+     * lower() only folds ASCII (Greek, É). Package-visible since round 9 (be-fast's search in one chat uses mailSql).
      */
-    private record Search(List<String> words, List<String> typed) {
+    record Search(List<String> words, List<String> typed) {
         static Search of(String q) {
             String text = q == null ? "" : q.strip();
             if (text.length() < 2) return null;
@@ -766,8 +807,9 @@ public class InboxChats {
     /**
      * A mail (alias m) holds word number index: in its subject, its first words or, for a word of three characters
      * or more, its stored text (a shorter one stands in the text of nearly every mail). Binds the patterns.
+     * Package-visible since round 9: native SQL over inbox_message with the alias m (be-fast's search in one chat).
      */
-    private static String mailSql(Search search, int index, Map<String, Object> params) {
+    static String mailSql(Search search, int index, Map<String, Object> params) {
         boolean text = search.words().get(index).length() >= TEXT_WORD;
         bindWord(search, index, params);
         StringBuilder sql = new StringBuilder(like("lower(m.subject)", "w" + index)).append(" or ")
@@ -1016,11 +1058,14 @@ public class InboxChats {
 
     /* ---------------------------------------------------------------- the detail */
 
-    /** A mail without its body: what a chat's page is made of. mailSubject: its own subject line (null when it had none). */
-    private record Shell(long id, long threadId, long mailboxId, String direction, String fromName, String fromEmail,
-                         String toJson, String ccJson, Instant sentAt, String snippet, boolean unread, boolean hasQuote,
-                         boolean hasAttachments, Instant bodyFetchedAt, String sentBy, Long erpDocumentId, String translation,
-                         String summary, String mailSubject) {
+    /**
+     * A mail without its body: what a chat's page is made of. mailSubject: its own subject line (null when it had none).
+     * Package-visible since round 9: ChatClean.messages reads the page through it.
+     */
+    record Shell(long id, long threadId, long mailboxId, String direction, String fromName, String fromEmail,
+                 String toJson, String ccJson, Instant sentAt, String snippet, boolean unread, boolean hasQuote,
+                 boolean hasAttachments, Instant bodyFetchedAt, String sentBy, Long erpDocumentId, String translation,
+                 String summary, String mailSubject) {
         static Shell of(Object[] row) {
             return new Shell((Long) row[0], (Long) row[1], (Long) row[2], (String) row[3], (String) row[4], (String) row[5],
                     (String) row[6], (String) row[7], (Instant) row[8], (String) row[9], (Boolean) row[10], (Boolean) row[11],
@@ -1118,9 +1163,22 @@ public class InboxChats {
             if (!key.party() && shape.people()) insight = insight(key, boxes, own);
         }
         String contact = party == null || party.contact() == null || party.contact().isBlank() ? null : party.contact().strip();
+        /* Round 9: what of this chat waits in the outbox, on the first page only; stamp stays empty until be-fast. */
+        List<OutboxDtos.OutboxItem> outbox = first ? openItems(key, boxes, me) : List.of();
         return new ChatDetail(row(key, boxes), messages, olderCursor, erp, chatNotes, chatTasks, emails, insight,
                 newest == null ? null : newest.linkSource, contact, canSend, senders(connected, sendBox), defaultFrom,
-                first ? subjects : List.of(), kept != null && kept.autoTranslate);
+                first ? subjects : List.of(), kept != null && kept.autoTranslate, outbox, null);
+    }
+
+    /** ChatSend.outbox: the chat's open outbox items; none when it fails (logged; GET /outbox still lists them). */
+    private List<OutboxDtos.OutboxItem> openItems(Key key, List<Long> boxes, String me) {
+        try {
+            List<OutboxDtos.OutboxItem> found = chatSend.outbox(key, boxes, me);
+            return found == null ? List.of() : found;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the outbox of a chat failed (%s); left out", failure.getClass().getSimpleName());
+            return List.of();
+        }
     }
 
     /** A page of a chat's mails, the newest first, from before a cursor. */
@@ -1173,6 +1231,10 @@ public class InboxChats {
             }
         }
         Map<Long, String> numbers = inbox.documentNumbers(shells.stream().map(Shell::erpDocumentId).toList());
+        /* Round 9: what the cleaner and the outbox add to each mail (be-clean, be-send); fast and legs stay empty here. */
+        Map<Long, ChatCleanDtos.MessageClean> cleaned = cleanParts(shells, Set.copyOf(bodies.keySet()),
+                List.copyOf(boxById.keySet()));
+        Map<Long, OutboxDtos.MessageSend> sent = sendParts(shells.stream().map(Shell::id).toList());
         List<ChatMessage> messages = new ArrayList<>(shells.size());
         for (Shell shell : shells) {
             Object[] body = bodies.get(shell.id());
@@ -1191,9 +1253,35 @@ public class InboxChats {
                     body == null ? null : (String) body[3], shell.hasQuote(), shell.hasAttachments(),
                     body == null ? List.of() : files.getOrDefault(shell.id(), List.of()),
                     shell.sentBy() == null ? null : names.displayNameFor(shell.sentBy()), shell.erpDocumentId(),
-                    shell.erpDocumentId() == null ? null : numbers.get(shell.erpDocumentId()), shell.translation(), summary));
+                    shell.erpDocumentId() == null ? null : numbers.get(shell.erpDocumentId()), shell.translation(), summary,
+                    cleaned.get(shell.id()), sent.get(shell.id()), null, null));
         }
         return messages;
+    }
+
+    /**
+     * ChatClean.messages for a page (withBody: the mails whose stored body goes along in this answer); nothing when it
+     * fails (logged): the mails then carry the older fields only, and the clients show bodyText, which hides nothing.
+     */
+    private Map<Long, ChatCleanDtos.MessageClean> cleanParts(List<Shell> shells, Set<Long> withBody, List<Long> boxes) {
+        try {
+            Map<Long, ChatCleanDtos.MessageClean> found = chatClean.messages(shells, withBody, boxes);
+            return found == null ? Map.of() : found;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the cleaner's part of the mails failed (%s); left out", failure.getClass().getSimpleName());
+            return Map.of();
+        }
+    }
+
+    /** ChatSend.messages for a page; nothing when it fails (logged). */
+    private Map<Long, OutboxDtos.MessageSend> sendParts(List<Long> mailIds) {
+        try {
+            Map<Long, OutboxDtos.MessageSend> found = chatSend.messages(mailIds);
+            return found == null ? Map.of() : found;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the outbox's part of the mails failed (%s); left out", failure.getClass().getSimpleName());
+            return Map.of();
+        }
     }
 
     /**
