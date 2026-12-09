@@ -80,6 +80,8 @@ public class InboxChats {
     private static final int REMOTE_THREADS = 6;
     private static final int MAX_SUBJECTS = 20;
     private static final int MAX_HITS = 20;
+    /** How many Meldingen chats a people search names beside its own rows (withNotices). */
+    private static final int NOTICES = 10;
     private static final int MAX_WORDS = 5;
     /** How many relations one searched word may name (customers come first in the directory). */
     private static final int MAX_NAMED = 1_500;
@@ -113,6 +115,39 @@ public class InboxChats {
     private static final Set<String> KINDS = Set.of("ALL", "UNLINKED", InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER,
             InboxDirectory.PROSPECT, InboxDirectory.CONTACT);
     private static final Pattern LANGUAGE = Pattern.compile("^([A-Za-z]{2})(?:[-_].*)?$");
+    /** The two lists a row stands in (ChatRow.scope, ChatHit.scope). */
+    static final String SCOPE_PEOPLE = "people";
+    static final String SCOPE_NOTIFICATIONS = "notifications";
+    /** The longest second line a row hands out (ChatRow.preview). */
+    private static final int PREVIEW_CHARS = 160;
+    /** What JavaScript's \s matches: the web's rules below are ported with this class, not Java's ASCII \s. */
+    private static final String JS_SPACE = "\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF";
+    private static final Pattern JS_SPACES = Pattern.compile("[" + JS_SPACE + "]+");
+    /** What JavaScript's trim() takes off both ends. */
+    private static final Pattern JS_TRIM = Pattern.compile("^[" + JS_SPACE + "]+|[" + JS_SPACE + "]+$");
+    /* inbox-model.ts snippetAfterSubject(): a subject's trailing dots and ellipsis, and what may lead the rest. */
+    private static final Pattern SUBJECT_TAIL = Pattern.compile("[" + JS_SPACE + ".…]+$");
+    private static final Pattern REST_LEAD = Pattern.compile("^[" + JS_SPACE + ".,;:!?…·\\-–—]+");
+    private static final Pattern WORD_CHAR = Pattern.compile("[\\p{L}\\p{N}]");
+    /* inbox-model.ts initials(): what is no part of a name, and where its words split. */
+    private static final Pattern NOT_NAME = Pattern.compile("[^\\p{L}\\p{N}" + JS_SPACE + "@.&\\-]");
+    private static final Pattern NAME_SPLIT = Pattern.compile("[" + JS_SPACE + ".&@\\-]+");
+    /** inbox-model.ts IDENTITY_HUES: eight calm identity colours; a name always gets the same one. */
+    private static final int[] HUES = {162, 24, 284, 206, 338, 46, 122, 250};
+    private static final Locale DUTCH = Locale.forLanguageTag("nl");
+    /* restates(): a reply or forward mark in front of a subject (on text whose spaces are single), punctuation. */
+    private static final Pattern REPLY_MARK = Pattern.compile("^(?:re|fw|fwd|aw|antw|tr|wg) ?: ?");
+    private static final Pattern PUNCTUATION = Pattern.compile("\\p{P}");
+    /** The longest lead ("Schrijft over een levering") before ": " after which a reading's line may only repeat the subject. */
+    private static final int LEAD_WORDS = 6;
+    private static final int RESTATE_MIN = 8;
+    private static final int RESTATE_SLACK = 12;
+    /** brand(): a domain's first labels that name a mail system, not who sends. */
+    private static final Set<String> MAIL_LABELS = Set.of("mail", "email", "e", "m", "news", "nieuws", "newsletter",
+            "nieuwsbrief", "info", "noreply", "no-reply", "notifications", "notification", "notify", "bounce", "mailer",
+            "mailing");
+    /** brand(): the second level in front of a country code that is no name either (bbc.co.uk, amazon.com.tr). */
+    private static final Set<String> SECOND_LEVEL = Set.of("co", "com");
 
     /* The key of a conversation's chat in SQL (alias t), the same on PostgreSQL and H2; Key.of is its twin in Java. */
     private static final String LINKED = "(t.party_id is not null and t.party_type is not null)";
@@ -124,7 +159,7 @@ public class InboxChats {
     private static final String ANSWER_ORDER = " order by case when t.kind = 'CONVERSATION' then 0 else 1 end, t.lastMessageAt desc, t.id desc";
     private static final String SHELL = "select m.id, m.threadId, m.mailboxId, m.direction, m.fromName, m.fromEmail, m.toJson,"
             + " m.ccJson, m.sentAt, m.snippet, m.unread, m.hasQuote, m.hasAttachments, m.bodyFetchedAt, m.sentBy,"
-            + " m.erpDocumentId, m.translationNl, m.aiSummary from InboxMessageEntity m where ";
+            + " m.erpDocumentId, m.translationNl, m.aiSummary, m.subject from InboxMessageEntity m where ";
 
     @Inject InboxService inbox;
     @Inject InboxDirectory directory;
@@ -339,11 +374,14 @@ public class InboxChats {
         return found;
     }
 
-    record Counts(long unread, long toAnswer) {}
+    record Counts(long unread, long toAnswer, long unreadNotices) {}
 
-    /** The two figures beside the chats' chips: the chats with people that hold unread mail, and the ones that wait on us. */
+    /**
+     * The figures beside the chats' chips: the chats with people that hold unread mail, and the ones that wait on us;
+     * then the Meldingen chats that hold unread mail, counted the same way (the Meldingen row, round 8).
+     */
     Counts counts(List<Long> boxes, LocalDate today) {
-        if (boxes.isEmpty()) return new Counts(0, 0);
+        if (boxes.isEmpty()) return new Counts(0, 0, 0);
         Map<String, Object> params = new LinkedHashMap<>();
         /* Each column its own name: two nameless ones would both read "coalesce" in the answer. */
         String sql = "select coalesce(sum(case when g.unread_n > 0 then 1 else 0 end), 0) as unread_chats,"
@@ -351,16 +389,21 @@ public class InboxChats {
                 + grouped(params, boxes, PEOPLE, null, null, null, today, false)
                 + ") g left join inbox_chat c on c.chat_key = g.chat_k";
         Object[] row = (Object[]) query(sql, params).getSingleResult();
-        return new Counts(number(row[0]), number(row[1]));
+        /* A statement of its own: the grouping binds its kinds under one name. One column answers a value, no array. */
+        Map<String, Object> noticeParams = new LinkedHashMap<>();
+        String notices = "select coalesce(sum(case when g.unread_n > 0 then 1 else 0 end), 0) as unread_notices from ("
+                + grouped(noticeParams, boxes, NOTIFICATIONS, null, null, null, today, false) + ") g";
+        Object unreadNotices = query(notices, noticeParams).getSingleResult();
+        return new Counts(number(row[0]), number(row[1]), number(unreadNotices));
     }
 
     /* ---------------------------------------------------------------- rows */
 
     /**
      * The rows of grouped chats, in their order: one read for the newest conversations, one for their readings, one
-     * for the names their people go by (boxes: the mailboxes the caller may see).
+     * for the names their people go by (boxes: the mailboxes the caller may see; scope: the list they stand in).
      */
-    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes) {
+    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope) {
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return List.of();
         Map<Long, InboxThreadEntity> newest = new HashMap<>();
@@ -371,7 +414,7 @@ public class InboxChats {
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
             /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
-            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known));
+            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope));
         }
         return rows;
     }
@@ -460,19 +503,35 @@ public class InboxChats {
         return found;
     }
 
-    private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known) {
+    /**
+     * One chat's row. Its reading's line stays out when it only says the subject again (restates()); automatic mail
+     * from someone without a relation or a name is named after its sender's domain (brand()).
+     */
+    private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known, String scope) {
         InboxDirectory.Party found = newest.partyType == null || newest.partyId == null ? null
                 : directory.party(newest.partyType, newest.partyId);
         String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
         String person = person(newest, found, known);
+        String name = found != null ? found.name() : automaticName(newest.kind, person, email);
+        String summary = summarised ? newest.aiSummary.strip() : null;
+        if (summary != null && restates(summary, newest.subject)) summary = null;
         boolean archived = agg.archived();
-        return new ChatRow(agg.key(), found != null ? found.name() : person,
+        return new ChatRow(agg.key(), name,
                 found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()), person, email, newest.kind,
                 newest.lastMessageAt, newest.lastDirection, newest.subject, newest.snippet,
-                summarised ? newest.aiSummary.strip() : null, agg.unread(), agg.threads(), agg.open() && !archived, archived,
+                summary, agg.unread(), agg.threads(), agg.open() && !archived, archived,
                 agg.starred(), newest.hasAttachments, agg.reminderOn(), newest.assignee,
                 newest.assignee == null ? null : names.displayNameFor(newest.assignee), language(newest, found), newest.urgent,
-                topic(newest));
+                topic(newest), scope, preview(summary, newest.subject, newest.snippet), initials(name), hue(name));
+    }
+
+    /**
+     * The name of a chat without relation: its person, except that automatic mail (not CONVERSATION) whose person is
+     * only the bare address is named after the sender's domain ("nieuws@bloemenvakblad.nl" is Bloemenvakblad).
+     */
+    private static String automaticName(String kind, String person, String email) {
+        if (InboxThreadEntity.CONVERSATION.equals(kind) || email.isBlank() || !email.equals(person)) return person;
+        return brand(email);
     }
 
     /**
@@ -515,7 +574,7 @@ public class InboxChats {
         Agg others = one(key, boxes, NOTIFICATIONS, today);
         Agg shown = people == null ? others : others == null ? people : people.with(others);
         if (shown == null) return emptyRow(key);
-        List<ChatRow> rows = rows(List.of(shown), boxes);
+        List<ChatRow> rows = rows(List.of(shown), boxes, people != null ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS);
         return rows.isEmpty() ? emptyRow(key) : rows.get(0);
     }
 
@@ -530,7 +589,8 @@ public class InboxChats {
         if (!key.party()) {
             String name = key.email().isEmpty() ? "(onbekend)" : key.email();
             return new ChatRow(key.text(), name, null, name, key.email(), InboxThreadEntity.CONVERSATION, Instant.now(),
-                    InboxMessageEntity.OUT, "", "", null, 0, 0, false, false, false, false, null, null, null, null, false, null);
+                    InboxMessageEntity.OUT, "", "", null, 0, 0, false, false, false, false, null, null, null, null, false, null,
+                    SCOPE_PEOPLE, "", initials(name), hue(name));
         }
         InboxDirectory.Party found = party(key);
         if (found == null) throw new NotFoundException("Deze relatie bestaat niet (meer).");
@@ -539,7 +599,8 @@ public class InboxChats {
         return new ChatRow(key.text(), found.name(), new InboxDtos.Party(found.type(), found.id(), found.name()), person,
                 found.email() == null ? "" : found.email(), InboxThreadEntity.CONVERSATION, Instant.now(), InboxMessageEntity.OUT,
                 "", "", null, 0, 0, false, false, false, false, null, null, null,
-                extra == null ? null : twoLetters(extra.language()), false, null);
+                extra == null ? null : twoLetters(extra.language()), false, null, SCOPE_PEOPLE, "", initials(found.name()),
+                hue(found.name()));
     }
 
     /* ---------------------------------------------------------------- the list */
@@ -548,15 +609,17 @@ public class InboxChats {
      * The chats of a scope, the newest first, a page at a time. filter: ALL (not Afgehandeld), UNREAD, TO_ANSWER,
      * ARCHIVED or STARRED; kind: a party type or UNLINKED; q (2+ characters) searches every chat of the scope, also
      * the ones that are Afgehandeld unless another filter than ALL is given, and answers the mails found on the
-     * first page.
+     * first page. withNotices (round 8; Emre could not find a newsletter): a search among the people also names, on
+     * its first page, the Meldingen chats that hold the words, and its mails found come from both lists.
      */
     @Transactional
     public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
-                         Integer limit) {
+                         Integer limit, Boolean withNotices) {
         String me = inbox.me();
         int size = limit == null ? DEFAULT_LIMIT : limit;
         if (size < 1 || size > MAX_LIMIT) throw new BadRequestException("Het aantal per pagina moet tussen 1 en 100 liggen.");
         List<String> kinds = scope(scopeText);
+        String scope = PEOPLE.equals(kinds) ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS;
         String filter = InboxService.code(filterText, "ALL");
         if (!FILTERS.contains(filter)) throw new BadRequestException("Onbekende filter.");
         String kind = InboxService.code(kindText, "ALL");
@@ -565,7 +628,7 @@ public class InboxChats {
         Position position = cursor == null || cursor.isBlank() ? null : Position.decode(cursor);
         List<Long> boxes = boxIds(me);
         if (mailboxId != null) boxes = boxes.stream().filter(mailboxId::equals).toList();
-        if (boxes.isEmpty()) return new ChatPage(List.of(), null, List.of());
+        if (boxes.isEmpty()) return new ChatPage(List.of(), null, List.of(), List.of());
         Search search = Search.of(q);
         MailMatch inMails = search == null ? null : mails(boxes, kinds, partyKind, search);
 
@@ -594,7 +657,28 @@ public class InboxChats {
         if (more) aggs = aggs.subList(0, size);
         String next = more ? new Position(aggs.get(aggs.size() - 1).lastAt(), aggs.get(aggs.size() - 1).key()).encode() : null;
         List<ChatHit> hits = search != null && position == null ? hits(inMails.hits(), boxes, search) : List.of();
-        return new ChatPage(rows(aggs, boxes), next, hits);
+        List<ChatRow> notices = List.of();
+        if (Boolean.TRUE.equals(withNotices) && search != null && SCOPE_PEOPLE.equals(scope) && position == null) {
+            MailMatch inNotices = mails(boxes, NOTIFICATIONS, partyKind, search);
+            Map<String, Object> noticeParams = new LinkedHashMap<>();
+            String noticeGrouped = grouped(noticeParams, boxes, NOTIFICATIONS, partyKind, null,
+                    searchSql(search, inNotices, noticeParams), LocalDate.now(InboxService.ZONE), true);
+            /* As any search: every chat that holds the words, the handled ones too, whatever filter the people have. */
+            notices = rows(aggs(listSql(noticeGrouped, " and g.hit_n = 1"), noticeParams, NOTICES), boxes, SCOPE_NOTIFICATIONS);
+            hits = newestHits(hits, hits(inNotices.hits(), boxes, search));
+        }
+        return new ChatPage(rows(aggs, boxes, scope), next, hits, notices);
+    }
+
+    /** The mails found among the people and among the Meldingen as one list: the newest first, each once, twenty at most. */
+    private static List<ChatHit> newestHits(List<ChatHit> people, List<ChatHit> notices) {
+        Map<Long, ChatHit> byMail = new LinkedHashMap<>();
+        for (ChatHit hit : people) byMail.putIfAbsent(hit.messageId(), hit);
+        for (ChatHit hit : notices) byMail.putIfAbsent(hit.messageId(), hit);
+        return byMail.values().stream()
+                .sorted(Comparator.comparing(ChatHit::sentAt, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(Comparator.comparingLong(ChatHit::messageId).reversed()))
+                .limit(MAX_HITS).toList();
     }
 
     private static List<String> scope(String value) {
@@ -832,7 +916,10 @@ public class InboxChats {
         return FIT_INSIDE;
     }
 
-    /** The mails a search found (mails()), as the list shows them under the chats, with the words around the first match. */
+    /**
+     * The mails a search found (mails()), as the list shows them under the chats, with the words around the first
+     * match; each says which list its chat stands in (scope).
+     */
     private List<ChatHit> hits(List<Long> ids, List<Long> boxes, Search search) {
         if (ids.isEmpty()) return List.of();
         /* The text itself is read through the entity's own mapping: a text column is not the same thing on both databases. */
@@ -859,10 +946,12 @@ public class InboxChats {
             InboxDirectory.Party party = thread.partyType == null || thread.partyId == null ? null
                     : directory.party(thread.partyType, thread.partyId);
             /* The chat as it is now: its key and its name follow a link made since the search read the mails. */
-            String name = party != null ? party.name() : person(thread, null, known);
+            String name = party != null ? party.name()
+                    : automaticName(thread.kind, person(thread, null, known), thread.counterpartEmail == null ? "" : thread.counterpartEmail);
             String subject = mail[2] == null || ((String) mail[2]).isBlank() ? thread.subject : ((String) mail[2]).strip();
             hits.add(new ChatHit(id, Key.of(thread).text(), name, subject,
-                    excerpt((String) mail[4], (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6]));
+                    excerpt((String) mail[4], (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6],
+                    InboxThreadEntity.CONVERSATION.equals(thread.kind) ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS));
         }
         return hits;
     }
@@ -907,15 +996,16 @@ public class InboxChats {
 
     /* ---------------------------------------------------------------- the detail */
 
-    /** A mail without its body: what a chat's page is made of. */
+    /** A mail without its body: what a chat's page is made of. mailSubject: its own subject line (null when it had none). */
     private record Shell(long id, long threadId, long mailboxId, String direction, String fromName, String fromEmail,
                          String toJson, String ccJson, Instant sentAt, String snippet, boolean unread, boolean hasQuote,
                          boolean hasAttachments, Instant bodyFetchedAt, String sentBy, Long erpDocumentId, String translation,
-                         String summary) {
+                         String summary, String mailSubject) {
         static Shell of(Object[] row) {
             return new Shell((Long) row[0], (Long) row[1], (Long) row[2], (String) row[3], (String) row[4], (String) row[5],
                     (String) row[6], (String) row[7], (Instant) row[8], (String) row[9], (Boolean) row[10], (Boolean) row[11],
-                    (Boolean) row[12], (Instant) row[13], (String) row[14], (Long) row[15], (String) row[16], (String) row[17]);
+                    (Boolean) row[12], (Instant) row[13], (String) row[14], (Long) row[15], (String) row[16], (String) row[17],
+                    (String) row[18]);
         }
     }
 
@@ -1067,7 +1157,11 @@ public class InboxChats {
         for (Shell shell : shells) {
             Object[] body = bodies.get(shell.id());
             InboxMailboxEntity mailbox = boxById.get(shell.mailboxId());
-            messages.add(new ChatMessage(shell.id(), shell.threadId(), subjects.getOrDefault(shell.threadId(), ThreadStore.NO_SUBJECT),
+            String subject = subjects.getOrDefault(shell.threadId(), ThreadStore.NO_SUBJECT);
+            /* A reading's line that only says the subject again (its own, or the conversation's shown above it) stays out. */
+            String summary = shell.summary() != null && !shell.summary().isBlank()
+                    && (restates(shell.summary(), shell.mailSubject()) || restates(shell.summary(), subject)) ? null : shell.summary();
+            messages.add(new ChatMessage(shell.id(), shell.threadId(), subject,
                     shell.mailboxId(), mailbox == null ? "" : mailbox.email, shell.direction(),
                     new Address(shell.fromName(), shell.fromEmail()),
                     InboxService.addresses(MailAddresses.fromJson(json, shell.toJson())),
@@ -1077,7 +1171,7 @@ public class InboxChats {
                     body == null ? null : (String) body[3], shell.hasQuote(), shell.hasAttachments(),
                     body == null ? List.of() : files.getOrDefault(shell.id(), List.of()),
                     shell.sentBy() == null ? null : names.displayNameFor(shell.sentBy()), shell.erpDocumentId(),
-                    shell.erpDocumentId() == null ? null : numbers.get(shell.erpDocumentId()), shell.translation(), shell.summary()));
+                    shell.erpDocumentId() == null ? null : numbers.get(shell.erpDocumentId()), shell.translation(), summary));
         }
         return messages;
     }
@@ -1945,7 +2039,7 @@ public class InboxChats {
         Map<String, Object> params = new LinkedHashMap<>();
         String grouped = grouped(params, boxes, PEOPLE, null, null, null, LocalDate.now(InboxService.ZONE), true);
         List<ChatRecipient> recent = new ArrayList<>();
-        for (ChatRow row : rows(aggs(listSql(grouped, ""), params, RECENT_CHATS), boxes)) {
+        for (ChatRow row : rows(aggs(listSql(grouped, ""), params, RECENT_CHATS), boxes, SCOPE_PEOPLE)) {
             InboxDirectory.Party party = row.party() == null ? null : directory.party(row.party().type(), row.party().id());
             recent.add(new ChatRecipient(row.key(), row.name(), row.counterpartEmail().isBlank() ? null : row.counterpartEmail(),
                     row.party(), party == null ? null : party.meta(), row.lastMessageAt()));
@@ -1960,6 +2054,154 @@ public class InboxChats {
         List<Long> newest = em.createQuery("select m.id from InboxMessageEntity m where m.threadId = :id order by m.sentAt desc, m.id desc",
                 Long.class).setParameter("id", threadId).setMaxResults(1).getResultList();
         return new ChatOfThread(Key.of(thread).text(), newest.isEmpty() ? null : newest.get(0));
+    }
+
+    /* ---------------------------------------------------------------- what a row says (round 8) */
+
+    /**
+     * A row's second line as the web draws it (inbox-page.html): the reading's line, else the subject with the first
+     * words after it (afterSubject()), or whichever of the two there is; on one line, at most 160 characters.
+     */
+    static String preview(String summary, String subject, String snippet) {
+        String line;
+        if (summary != null && !summary.isBlank()) {
+            line = summary;
+        } else {
+            String about = subject == null ? "" : subject;
+            String rest = about.isBlank() ? (snippet == null ? "" : snippet) : afterSubject(about, snippet);
+            line = about.isBlank() ? rest : rest.isBlank() ? about : about + " · " + rest;
+        }
+        return clip(ThreadStore.oneLine(line), PREVIEW_CHARS);
+    }
+
+    /** At most max characters, cut between two whole characters, with an ellipsis where it was cut. */
+    private static String clip(String text, int max) {
+        if (text.length() <= max) return text;
+        int end = max - 1;
+        if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        return text.substring(0, end).stripTrailing() + "…";
+    }
+
+    /**
+     * inbox-model.ts snippetAfterSubject(): the first words of a mail after its subject. A subject the server made
+     * from those very words (a first mail sent without one: its first line, after a greeting such as "Dag Lisa,")
+     * would stand there twice: the words then go on after it. Any other start comes back as it is (on one line).
+     */
+    static String afterSubject(String subject, String snippet) {
+        String text = trimSpaces(JS_SPACES.matcher(snippet == null ? "" : snippet).replaceAll(" "));
+        String words = SUBJECT_TAIL.matcher(trimSpaces(JS_SPACES.matcher(subject == null ? "" : subject).replaceAll(" ")))
+                .replaceAll("");
+        if (text.isEmpty() || words.length() < 4) return text;
+        Matcher found = Pattern.compile(Pattern.quote(words), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(text);
+        if (!found.find()) return text;
+        int end = found.end();
+        /* Whole words only, at the very start or after a greeting alone (a few words ending in a comma). */
+        String before = trimSpaces(text.substring(0, found.start()));
+        boolean greeting = before.endsWith(",") && before.length() <= 40 && before.split(" ").length <= 5;
+        boolean wordGoesOn = end < text.length() && WORD_CHAR.matcher(String.valueOf(text.charAt(end))).matches();
+        if ((!before.isEmpty() && !greeting) || wordGoesOn) return text;
+        return REST_LEAD.matcher(text.substring(end)).replaceFirst("");
+    }
+
+    /**
+     * inbox-model.ts initials(): up to two letters for a name's mark, the first of its first two words, in capitals
+     * ("Tuincentrum De Linde" is TD, "lily@x.cn" LX); "?" for a name without letters or digits.
+     */
+    static String initials(String name) {
+        String cleaned = NOT_NAME.matcher(name == null ? "" : name).replaceAll(" ");
+        StringBuilder letters = new StringBuilder();
+        int taken = 0;
+        for (String word : NAME_SPLIT.split(cleaned)) {
+            if (word.isEmpty()) continue;
+            letters.appendCodePoint(word.codePointAt(0));
+            if (++taken == 2) break;
+        }
+        return taken == 0 ? "?" : letters.toString().toUpperCase(DUTCH);
+    }
+
+    /**
+     * inbox-model.ts identityStyle(): the hue of a name's mark, one of eight, by a 32-bit hash of the trimmed name in
+     * lower case; the same name always gets the same colour, on the web and in the native list.
+     */
+    static int hue(String name) {
+        String text = JS_TRIM.matcher(name == null ? "" : name).replaceAll("").toLowerCase(DUTCH);
+        long hash = 0;
+        for (int index = 0; index < text.length(); ) {
+            int point = text.codePointAt(index);
+            hash = (hash * 31 + point) & 0xFFFFFFFFL;
+            index += Character.charCount(point);
+        }
+        return HUES[(int) (hash % HUES.length)];
+    }
+
+    /**
+     * The name of an automatic sender nobody linked, from its domain (P03: a newsletter showed as its bare address):
+     * the last label goes, with a co or com before a country code; then the labels in front that name a mail system
+     * (news., noreply., ...). The first label left, '-' read as a space, is the name: three letters or fewer in
+     * capitals (DHL), else with a capital (Bloemenvakblad). The address itself when no name is left.
+     */
+    static String brand(String email) {
+        String address = email == null ? "" : email.strip();
+        int at = address.lastIndexOf('@');
+        if (at < 0) return address;
+        List<String> labels = new ArrayList<>();
+        for (String label : address.substring(at + 1).toLowerCase(Locale.ROOT).split("\\.")) {
+            if (!label.isBlank()) labels.add(label.strip());
+        }
+        if (labels.isEmpty()) return address;
+        String last = labels.remove(labels.size() - 1);
+        if (last.length() == 2 && !labels.isEmpty() && SECOND_LEVEL.contains(labels.get(labels.size() - 1))) {
+            labels.remove(labels.size() - 1);
+        }
+        while (!labels.isEmpty() && MAIL_LABELS.contains(labels.get(0))) labels.remove(0);
+        if (labels.isEmpty()) return address;
+        String word = labels.get(0).replace('-', ' ').strip();
+        if (word.codePoints().noneMatch(Character::isLetter)) return address;
+        if (word.length() <= 3) return word.toUpperCase(Locale.ROOT);
+        int first = word.codePointAt(0);
+        return Character.toString(first).toUpperCase(Locale.ROOT) + word.substring(Character.charCount(first));
+    }
+
+    /**
+     * A reading's line that only says the subject again (the local stand-in writes "<what>: <subject>"; P09, P18).
+     * Both in lower case, without reply and forward marks in front, punctuation read as spaces: the two are the same,
+     * or both have 8 characters or more and one holds the other with at most 12 more. What follows the line's first
+     * ": " is compared too, when what stands before it is six words or fewer.
+     */
+    static boolean restates(String summary, String subject) {
+        if (summary == null || subject == null) return false;
+        String about = plain(subject);
+        if (same(plain(summary), about)) return true;
+        int colon = summary.indexOf(": ");
+        if (colon < 0) return false;
+        String lead = trimSpaces(JS_SPACES.matcher(summary.substring(0, colon)).replaceAll(" "));
+        int words = lead.isEmpty() ? 0 : lead.split(" ").length;
+        return words <= LEAD_WORDS && same(plain(summary.substring(colon + 2)), about);
+    }
+
+    private static boolean same(String line, String subject) {
+        if (line.equals(subject)) return true;
+        return line.length() >= RESTATE_MIN && subject.length() >= RESTATE_MIN
+                && Math.abs(line.length() - subject.length()) <= RESTATE_SLACK
+                && (line.contains(subject) || subject.contains(line));
+    }
+
+    /** Lower case, without the reply and forward marks in front, punctuation as spaces, one space between words. */
+    private static String plain(String value) {
+        String text = trimSpaces(JS_SPACES.matcher(value.toLowerCase(Locale.ROOT)).replaceAll(" "));
+        for (Matcher mark = REPLY_MARK.matcher(text); mark.lookingAt(); mark = REPLY_MARK.matcher(text)) {
+            text = text.substring(mark.end());
+        }
+        return trimSpaces(JS_SPACES.matcher(PUNCTUATION.matcher(text).replaceAll(" ")).replaceAll(" "));
+    }
+
+    /** Without the plain spaces at either end (what is left after JS_SPACES became single spaces). */
+    private static String trimSpaces(String value) {
+        int from = 0;
+        int to = value.length();
+        while (from < to && value.charAt(from) == ' ') from++;
+        while (to > from && value.charAt(to - 1) == ' ') to--;
+        return value.substring(from, to);
     }
 
     /* ---------------------------------------------------------------- what a native query hands back */

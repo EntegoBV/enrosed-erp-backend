@@ -37,12 +37,13 @@ public class InboxChatResource {
         this.json = json;
     }
 
+    /** withNotices=true (round 8): a people search's first page also answers the Meldingen chats it finds (notices). */
     @GET
     @Path("/chats")
     public Response list(@QueryParam("scope") String scope, @QueryParam("filter") String filter, @QueryParam("kind") String kind,
                          @QueryParam("mailboxId") Long mailboxId, @QueryParam("q") String q, @QueryParam("cursor") String cursor,
-                         @QueryParam("limit") Integer limit) {
-        return InboxResource.noStore(chats.list(scope, filter, kind, mailboxId, q, cursor, limit));
+                         @QueryParam("limit") Integer limit, @QueryParam("withNotices") Boolean withNotices) {
+        return InboxResource.noStore(chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices));
     }
 
     @GET

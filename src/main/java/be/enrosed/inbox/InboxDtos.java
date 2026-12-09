@@ -79,11 +79,13 @@ public final class InboxDtos {
 
     /**
      * tasksDue: my follow-up tasks of today and earlier that are not done. unreadChats, toAnswer: the chats with people
-     * (round 7, ChatDtos) that hold unread mail from the other side, and the ones that wait on us.
+     * (round 7, ChatDtos) that hold unread mail from the other side, and the ones that wait on us; unreadChats is the
+     * one mail number every screen shows. unreadNotices (round 8): the Meldingen chats (automatic and internal mail)
+     * that hold unread mail, counted the same way, for the Meldingen row.
      */
     public record Summary(long open, long waiting, long openMine, long waitingMine, long mailboxes, long needsReconnect,
                           boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff, long tasksDue,
-                          long unreadChats, long toAnswer,
+                          long unreadChats, long toAnswer, long unreadNotices,
                           /* The server has a key for Claude: concept answers, translations and summaries are offered. */
                           boolean aiAvailable) {}
 

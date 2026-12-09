@@ -135,7 +135,7 @@ public class InboxService {
         String crm = tasks.changeMark() + "|" + InboxDismissalEntity.count();
         boolean ai = aiKey.map(String::strip).filter(key -> !key.isEmpty()).isPresent();
         if (boxes.isEmpty()) {
-            return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today + "|" + crm), staff, tasksDue, 0, 0, ai);
+            return new Summary(0, 0, 0, 0, 0, 0, false, null, token("none|" + today + "|" + crm), staff, tasksDue, 0, 0, 0, ai);
         }
         List<Long> ids = boxes.stream().map(box -> box.id).toList();
         List<Long> mine = boxes.stream().filter(box -> box.ownerUsername.equals(me)).map(box -> box.id).toList();
@@ -162,22 +162,22 @@ public class InboxService {
         /* Notes, tasks and waved-away proposals change the CRM screens as mail does. */
         String changeToken = token(threads[0] + "|" + threads[1] + "|" + chatRows[0] + "|" + chatRows[1] + "|" + boxesPart
                 + "|" + today + "|" + moments.changeMark() + "|" + crm);
-        InboxChats.Counts people = chatCounts(ids, today);
+        InboxChats.Counts figures = chatCounts(ids, today);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
-                staff, tasksDue, people.unread(), people.toAnswer(), ai);
+                staff, tasksDue, figures.unread(), figures.toAnswer(), figures.unreadNotices(), ai);
     }
 
     /**
-     * The two figures beside the chats' chips. Every open screen asks for the summary a few times a minute and the
-     * ERP's home reads it too: should the chats' query ever fail, the figures read zero and the rest stands (its own
-     * transaction, so a failure there leaves this one alone).
+     * The figures beside the chats' chips and the Meldingen row. Every open screen asks for the summary a few times a
+     * minute and the ERP's home reads it too: should the chats' query ever fail, the figures read zero and the rest
+     * stands (its own transaction, so a failure there leaves this one alone).
      */
     private InboxChats.Counts chatCounts(List<Long> mailboxIds, LocalDate today) {
         try {
             return QuarkusTransaction.requiringNew().call(() -> chats.counts(mailboxIds, today));
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox: de tellers van de chats niet gelezen (%s)", failure.getClass().getSimpleName());
-            return new InboxChats.Counts(0, 0);
+            return new InboxChats.Counts(0, 0, 0);
         }
     }
 

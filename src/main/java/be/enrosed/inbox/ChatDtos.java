@@ -14,18 +14,26 @@ public final class ChatDtos {
     /**
      * One chat in a list. The newest conversation of the chat gives the person, kind, subject, snippet, direction,
      * language, topic, haste and assignee; unread, threads, starred and reminderOn are over all its conversations.
+     * Round 8 (additive, for the native Mail list): scope is "people" or "notifications" (the list the row stands in;
+     * one chat on its own: people when it has a conversation with people); preview is the row's second line as the web
+     * draws it; initials and hue are the web's avatar mark (inbox-model.ts initials() and identityStyle()).
      */
     public record ChatRow(String key, String name, InboxDtos.Party party, String counterpartName, String counterpartEmail,
                           String kind, Instant lastMessageAt, String lastDirection, String subject, String snippet,
                           String summary, long unread, int threads, boolean toAnswer, boolean archived, boolean starred,
                           boolean hasAttachments, LocalDate reminderOn, String assignee, String assigneeName,
-                          String language, boolean urgent, String topic) {}
+                          String language, boolean urgent, String topic, String scope, String preview, String initials,
+                          int hue) {}
 
-    /** A mail found by its text. */
+    /** A mail found by its text. scope: "people" when its conversation is with people, else "notifications". */
     public record ChatHit(long messageId, String chatKey, String chatName, String subject, String excerpt,
-                          Instant sentAt, String direction) {}
+                          Instant sentAt, String direction, String scope) {}
 
-    public record ChatPage(List<ChatRow> items, String nextCursor, List<ChatHit> hits) {}
+    /**
+     * A page of a list. notices (never null): with withNotices=true, a people search's first page also names up to
+     * ten Meldingen chats that hold the words; its hits then come from both scopes. Empty in every other case.
+     */
+    public record ChatPage(List<ChatRow> items, String nextCursor, List<ChatHit> hits, List<ChatRow> notices) {}
 
     /**
      * One mail in a chat. A shell (bodyLoaded false) carries no body and no attachments; bodyReady false says the
