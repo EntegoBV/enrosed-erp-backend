@@ -9,8 +9,10 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.resteasy.reactive.RestForm;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
@@ -56,9 +58,10 @@ public class InboxChatResource {
     public Response list(@QueryParam("scope") String scope, @QueryParam("filter") String filter, @QueryParam("kind") String kind,
                          @QueryParam("mailboxId") Long mailboxId, @QueryParam("q") String q, @QueryParam("cursor") String cursor,
                          @QueryParam("limit") Integer limit, @QueryParam("withNotices") Boolean withNotices,
-                         @QueryParam("withPinned") Boolean withPinned, @QueryParam("stamp") String stamp) {
+                         @QueryParam("withPinned") Boolean withPinned, @QueryParam("stamp") String stamp,
+                         @Context UriInfo uri) {
         ChatPage page = chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices, withPinned);
-        return stamped(page, stamp, digest -> new ChatPage(page.items(), page.nextCursor(), page.hits(), page.notices(),
+        return stamped(page, asked(stamp, uri), digest -> new ChatPage(page.items(), page.nextCursor(), page.hits(), page.notices(),
                 page.pinned(), digest));
     }
 
@@ -73,9 +76,9 @@ public class InboxChatResource {
                            @QueryParam("through") Long through, @QueryParam("limit") Integer limit,
                            @QueryParam("bodies") Integer bodies, @QueryParam("html") String html,
                            @QueryParam("files") String files, @QueryParam("thread") Long thread,
-                           @QueryParam("stamp") String stamp) {
+                           @QueryParam("stamp") String stamp, @Context UriInfo uri) {
         ChatDetail detail = chats.detail(key, before, through, limit, bodies, flag(html, true), flag(files, false), thread);
-        return stamped(detail, stamp, digest -> new ChatDetail(detail.chat(), detail.messages(), detail.olderCursor(),
+        return stamped(detail, asked(stamp, uri), digest -> new ChatDetail(detail.chat(), detail.messages(), detail.olderCursor(),
                 detail.moments(), detail.notes(), detail.tasks(), detail.emails(), detail.insight(), detail.linkSource(),
                 detail.partyContact(), detail.canSend(), detail.senders(), detail.defaultFrom(), detail.subjects(),
                 detail.autoTranslate(), detail.outbox(), digest));
@@ -198,6 +201,15 @@ public class InboxChatResource {
         }
         if (digest.equals(stamp.strip())) return Response.noContent().header("Cache-Control", "no-store").build();
         return InboxResource.noStore(withStamp.apply(digest));
+    }
+
+    /**
+     * The stamp sent: "" for the flag without a value (the first call; Quarkus REST hands an empty query value over as
+     * null), null when the call does not carry the flag at all.
+     */
+    private static String asked(String stamp, UriInfo uri) {
+        if (stamp != null) return stamp;
+        return uri != null && uri.getQueryParameters().containsKey("stamp") ? "" : null;
     }
 
     /** A 1/0 flag (true/false too); absent or empty: the default. Anything else is a 400. */
