@@ -154,6 +154,39 @@ one side gives the access back to Google, which can end the other side's connect
 copied to test with the database stays "Opnieuw koppelen" there (section 6): leave it so. If test should read Gmail,
 connect an account there that production does not sync.
 
+## 12. Sending with a wait and "Ongedaan maken" (the outbox, round 9)
+
+From round 9 a mail written in the mail app is kept on the server first: the app answers at once, the mail waits 10
+seconds (the client may choose 0 to 30) and only then goes to Gmail, also when the phone or browser is closed by then.
+During the wait "Ongedaan maken" takes it back. Each mail is sent once at most: when it is unclear whether Gmail took
+it (no answer in time, a Google error, the server stopped during the call), the mail shows "Mogelijk toch vertrokken"
+in amber and is never sent again by itself; the person looks in Verzonden and decides. A mail Gmail clearly refused
+shows "Niet verzonden · Opnieuw". The old way of sending (the web of round 7, the ERP's quotes and invoices) is
+unchanged.
+
+Variables (none is in `.railway/railway.ts`; each default is right when the variable is absent):
+
+- `INBOX_OUTBOX_ENABLED` (true): new mail goes through the outbox. `false`: the clients send the old way; mail that
+  already waits is still sent.
+- `INBOX_OUTBOX_MAX_LATE_MINUTES` (15): a waiting mail whose time passed while the server was away for longer than
+  this is not sent; it shows "Niet verzonden" with "De server was even weg" and can be sent again with one press.
+- `INBOX_OUTBOX_STALE_SECONDS` (180): how long after a send began without an outcome it becomes "Mogelijk toch
+  vertrokken". Never set it under 120 (a send may take that long) outside a local check.
+
+The server gives every outbox mail a Message-ID of its own (`<r9.…@domain>`), so a mail that left while the server
+stopped is recognised at the next sync and its "Mogelijk toch vertrokken" turns into a normal sent mail by itself.
+After go-live, `select rfc_message_id from inbox_message where sent_by is not null order by id desc limit 5` shows
+whether Gmail keeps those ids (if it does not, such a mail stays amber until the person dismisses it; it is never sent
+twice either way).
+
+What is in the outbox: `select state, count(*) from inbox_outbox group by state`. Rows that left, were undone or
+dismissed lose their files at once and go after 30 days; failed and "mogelijk" rows stay until their sender acts.
+
+Going back to a build before round 9: first `INBOX_OUTBOX_ENABLED=false`, wait a minute, then the query above must show
+no `HELD` or `SENDING` row (the older build would never send them). `FAILED` and `MAYBE_SENT` rows are only visible to
+round-9 clients: tell the people concerned first. The two tables (`inbox_outbox`, `inbox_outbox_file`) and the column
+`inbox_message.bcc_json` can stay.
+
 ## What breaks a connection, and how to repair it
 
 The mailbox shows "Opnieuw koppelen" with a sentence why. Causes:

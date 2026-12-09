@@ -5083,3 +5083,51 @@ contract and the build plan) lives outside this repository, in Emre's round-9 wo
   `INBOX_THUMBS_ENABLED` (true), `INBOX_LEGS_ENABLED` (false), `INBOX_LEGS_REFILE` (false),
   `INBOX_LEGS_REFILE_BATCH` (100).
 - `InboxChats.Shell`, `Search` and `mailSql` are package-visible for the packages that read pages and search one chat.
+
+## Inbox round 9: sending with a hold (be-send, 2026-12-10)
+
+Emre wants the mail app to feel like WhatsApp: a sent bubble at once, "Ongedaan maken" for a few seconds, honest states.
+Mail safety comes first: never a mail twice, never lost, never to someone the user did not see, every unknown outcome
+said as such.
+
+- **The outbox** (`InboxOutbox`, `InboxOutboxResource`, tables `inbox_outbox` and `inbox_outbox_file`): `POST
+  /api/inbox/outbox` (multipart: `payload` JSON + `files`) stores the mail with every choice made now (`SendPlan`:
+  mailbox, sender, To, Cc, Bcc, subject, the conversation and the mail answered) and answers at once; a worker of its
+  own (two daemon threads, not the Quarkus scheduler) sends it when the hold is over (default 10 s, 0-30). States
+  HELD, SENDING, SENT, FAILED, MAYBE_SENT, CANCELLED, DISMISSED. `clientId` is unique per user: a repeat answers the
+  first item (`repeated: true`), also when the switch went off since. Cancel is one atomic update from HELD; too late
+  is 409 `TOO_LATE` with the item. Retry only after a clear "no" from Gmail (FAILED and retryable), never after
+  MAYBE_SENT. `GET /outbox`, `/outbox/{id}`, `DELETE /outbox/{id}` (dismiss), `/mails/{id}/reply-defaults`.
+- **The worker's order** (`deliver`): claim (`update … set SENDING where state = HELD and sendAt <= now`, one row or
+  nothing), compose in a transaction after checking mailbox, sender identity and conversation again, the one Gmail call
+  outside any transaction, the outcome recorded first in its own transaction, then `afterSend` run as the sender (a
+  request context with a `QuarkusSecurityIdentity`, so the Logboek names the person), linking the stored mail
+  (`sent_message_id`, the mail's `bcc_json` and Dutch `translation_nl`) and clearing the file bytes.
+- **Unknown outcomes**: `InboxService.sendFailure` maps a `GmailException` in one place (maybeDelivered: MAYBE_SENT;
+  lost grant: RECONNECT; 429: RATE_LIMITED; 404: THREAD_GONE; else NOT_SENT); any other exception of a send is
+  MAYBE_SENT. Recovery (start, then every 15 s): SENDING older than `INBOX_OUTBOX_STALE_SECONDS` (180) becomes
+  MAYBE_SENT; HELD past its time is sent, or FAILED `EXPIRED` when later than `INBOX_OUTBOX_MAX_LATE_MINUTES` (15).
+  Every outbox mail leaves with our own Message-ID (`<r9.uuid@domain>`, `MimeComposer`'s `OwnIdMessage`; the example
+  mailbox keeps it too); `SendStore` (a StoreListener) links a stored outgoing mail to its item by Gmail id or that
+  Message-ID and turns SENDING/MAYBE_SENT/FAILED into SENT. Only a found mail changes a state.
+- **The old endpoints** (`/chat/messages`, `/threads/{id}/reply`, `/messages`) run `planAnswer`/`planStart`, `compose`
+  and the old `send` in one go: the same mail as before round 9 (compared MIME for MIME with a build of r9/be-base).
+  Their refusals keep their sentences and gain a `code` (`InboxRefusal`, `InboxCodes`), also the send failures
+  (`NOT_SENT`, `RATE_LIMITED`, `RECONNECT`, `MAYBE_SENT`, `SENT_NOT_STORED`). Not coded: "Vul een onderwerp in.",
+  "Kies de mailbox om uit te versturen." (the legacy compose) and a relation that is gone in `InboxChats.send` (404).
+- **Options**: `quote: false` (reply headers kept), `signature` FULL (today's), NAME (the From name, left out when the
+  text ends with it), NONE, AUTO (FULL on our first mail of a conversation, else NAME); `bcc` (never filled in by the
+  server; an address already in To or Cc gets none); `replyToMessageId` (answer an older mail: its quote, headers,
+  recipients and its own subject); `dutch` (kept as the sent mail's translation); `forwardOfMessageId` (capability
+  `forward`: a new conversation with the mail whole under the note in Gmail's container, its files read from the
+  mailbox before anything is stored, subject "Fwd: …").
+- **What the chats show** (`ChatSend`, `OutboxView`): `ChatRow.pending` (the chat's newest open item, where it stands
+  now), `ChatDetail.outbox` (first page, `now` null), `ChatMessage.clientId`/`bcc`, `Summary.outbox` (the caller's
+  own held/sending/failed/maybeSent), and a part of the change token (count and newest `updated_at` of the mailboxes'
+  items) so a second device sees a held mail at its next poll. `InboxChats` got three package-visible bridges
+  (`outboxStart`, `outboxRow`, `outboxMessage`) that call its private builders.
+- **Traps**: a field of an injected bean is always null through its client proxy (inject `ThreadStore` itself, never
+  read `inbox.store`). `InboxMailboxService.deleteRows` removes the mailbox's outbox first: a held mail of a removed
+  mailbox never leaves. A forward of a mail whose body was never read is refused (`FORWARD_FILE`): nothing of it would
+  be known. Rows in SENT, CANCELLED and DISMISSED go after 30 days, so a mail's `clientId` reads null after that.
+- **Rollback**: `docs/operations/gmail-inbox.md` section 12 (switch off, no HELD or SENDING row left, then the build).
