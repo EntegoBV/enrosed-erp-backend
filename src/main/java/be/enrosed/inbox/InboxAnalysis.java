@@ -289,9 +289,12 @@ public class InboxAnalysis {
         return true;
     }
 
-    /** The mail's own words (never the quoted mail under them); the snippet when there are none; null without either. */
+    /**
+     * The mail's own words (never the quoted mail under them); the snippet when there are none; null without either.
+     * Round 9 (be-clean C8): the cleaner's own text (ChatClean.readable).
+     */
     private static String ownWords(InboxMessageEntity mail) {
-        String text = mail.bodyText == null || mail.bodyText.isBlank() ? mail.snippet : mail.bodyText;
+        String text = ChatClean.readable(mail);
         return text == null || text.isBlank() ? null : text;
     }
 
@@ -340,7 +343,7 @@ public class InboxAnalysis {
         InboxDirectory.Match domain = directory.lookupDomain(address);
         InboxDirectory.Party owner = domain == null ? null : directory.party(domain.party().type(), domain.party().id());
         if (owner != null) found.putIfAbsent(owner.key(), new Offer(owner, "the sender's mail domain is theirs alone", null));
-        for (InboxDirectory.Hit hit : directory.similar(mail.fromName, address, mail.bodyText, MAX_CANDIDATES)) {
+        for (InboxDirectory.Hit hit : directory.similar(mail.fromName, address, ChatClean.withSignature(mail), MAX_CANDIDATES)) {
             found.putIfAbsent(hit.party().key(),
                     new Offer(hit.party(), WHY.getOrDefault(hit.reason(), "they resemble the sender"), null));
         }

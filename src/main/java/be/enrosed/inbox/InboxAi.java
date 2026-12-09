@@ -352,7 +352,8 @@ public class InboxAi {
         InboxMessageEntity mail = InboxMessageEntity.findById(messageId);
         if (mail == null) throw new NotFoundException("Mail", messageId);
         InboxThreadEntity thread = inbox.visibleThread(mail.threadId, me);
-        String text = mail.bodyText == null || mail.bodyText.isBlank() ? mail.snippet : mail.bodyText;
+        /* Round 9 (be-clean C8): the writer's own words, never the earlier mails it carries (ChatClean.readable). */
+        String text = ChatClean.readable(mail);
         boolean cut = text != null && text.length() > MAX_TRANSLATE_CHARS;
         String language = languageOf(thread, mail, text);
         if (mail.translationNl != null && !mail.translationNl.isBlank()) {
@@ -666,7 +667,8 @@ public class InboxAi {
         boolean truncated = false;
         for (int index = rows.size() - 1; index >= 0; index--) {
             InboxMessageEntity mail = rows.get(index);
-            String text = mail.bodyText == null || mail.bodyText.isBlank() ? mail.snippet : mail.bodyText;
+            /* Round 9 (be-clean C8): each mail's own words, so a conversation is not read three times over. */
+            String text = ChatClean.readable(mail);
             if (text == null || text.isBlank()) continue;
             String body = text.strip();
             if (body.length() > MAX_MAIL_CHARS) {

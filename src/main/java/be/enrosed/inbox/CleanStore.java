@@ -1,0 +1,450 @@
+package be.enrosed.inbox;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.EntityManager;
+import org.jboss.logging.Logger;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+
+/**
+ * Round 9 (be-build.md 6.3 C5, D9): what the cleaner does when the store stores. created: keeps the mail's
+ * In-Reply-To. stored: matches the earlier mails a mail carries (chain_json) to stored mails: lm, the local mail it is;
+ * fc, the oldest mail of the conversation that carries the same unmatched part (repeat on the later ones). Never
+ * matched = never hidden: a part without lm is drawn by the clients.
+ *
+ * One more guard of the first value: a part matched to a stored mail that holds clearly more text than that mail means
+ * the writer answered inside it (Outlook in red, under "zie hieronder"); the mail then becomes INTERLEAVED, whole, so
+ * no answer can hide behind "it is a bubble here already".
+ *
+ * Inside the store's transaction: reads, and changes to the rows the store already holds (updates by id). Nothing
+ * here can fail a store (ThreadStore catches and logs a listener by its class name).
+ */
+@ApplicationScoped
+public class CleanStore implements StoreListener {
+    private static final Logger LOG = Logger.getLogger(CleanStore.class);
+    /** chain_json is ours alone: a mapper of its own, so the stored shape never follows the application's settings. */
+    static final ObjectMapper JSON = new ObjectMapper();
+    private static final TypeReference<List<StoredPart>> PARTS = new TypeReference<>() {};
+    /** A Message-ID longer than this is not looked up (the index of inbox-round9-clean-postgresql.sql stops there). */
+    private static final int MAX_ID_CHARS = 400;
+    /** A body applied this recently counts as new in this store (store() stamps chain_at with its own clock). */
+    private static final Duration FRESH = Duration.ofMinutes(2);
+
+    private final EntityManager em;
+    private final ThreadStore store;
+
+    public CleanStore(EntityManager em, ThreadStore store) {
+        this.em = em;
+        this.store = store;
+    }
+
+    /**
+     * One earlier mail as chain_json keeps it. k kind, n and e who wrote it, st the date as written, sa the date when it
+     * named a zone (ISO), s subject, t text, tr cut at the limit; mid the Message-ID it should have, lm the local mail it
+     * was matched to, fc the oldest mail of the conversation that carries this same unmatched part.
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record StoredPart(String k, String n, String e, String st, String sa, String s, String t, boolean tr, String mid,
+                      Long lm, Long fc) {
+        StoredPart matched(String messageId, Long local, Long first) {
+            return new StoredPart(k, n, e, st, sa, s, t, tr, messageId, local, first);
+        }
+    }
+
+    static List<StoredPart> parts(String chainJson) {
+        if (chainJson == null || chainJson.isBlank() || "[]".equals(chainJson)) return List.of();
+        try {
+            List<StoredPart> parts = JSON.readValue(chainJson, PARTS);
+            return parts == null ? List.of() : parts;
+        } catch (Exception unreadable) {
+            return List.of();
+        }
+    }
+
+    static String json(List<StoredPart> parts) {
+        try {
+            return JSON.writeValueAsString(parts);
+        } catch (Exception failure) {
+            return "[]";
+        }
+    }
+
+    /* ================================================================== writing a split */
+
+    /** The columns of one split on the row (ThreadStore.applyBody and the clean pass); the parts still unmatched. */
+    static void write(InboxMessageEntity row, MailChain.Result result, Instant now) {
+        row.bodyHtml = result.html() == null ? null : ThreadStore.safe(result.html());
+        row.bodyText = ThreadStore.cut(result.bodyText(), ThreadStore.MAX_TEXT_CHARS);
+        row.quotedText = result.quotedText() == null ? null : ThreadStore.safe(result.quotedText());
+        row.hasQuote = result.hasQuote();
+        row.ownText = ThreadStore.cut(result.ownText() == null ? "" : result.ownText(), ThreadStore.MAX_TEXT_CHARS);
+        row.signatureText = ThreadStore.cut(result.signatureText(), ThreadStore.MAX_TEXT_CHARS);
+        row.footerText = ThreadStore.cut(result.footerText(), ThreadStore.MAX_TEXT_CHARS);
+        row.chainJson = partsJson(result);
+        row.chainState = result.state().name();
+        row.chainV = MailChain.VERSION;
+        row.chainAt = now;
+        row.chainLoose = !result.parts().isEmpty();
+        row.ownRich = result.rich();
+    }
+
+    /** chain_json of a split, every part still unmatched. */
+    static String partsJson(MailChain.Result result) {
+        List<StoredPart> parts = new ArrayList<>(result.parts().size());
+        for (MailChain.Part part : result.parts()) {
+            parts.add(new StoredPart(part.kind().name(), ThreadStore.cut(part.fromName(), 200),
+                    part.fromEmail() == null ? null : ThreadStore.cut(part.fromEmail().toLowerCase(Locale.ROOT), 254),
+                    ThreadStore.cut(part.sentText(), 200), part.sentAt() == null ? null : part.sentAt().toString(),
+                    ThreadStore.cut(part.subject(), 500), ThreadStore.safe(part.text()), part.truncated(), null, null, null));
+        }
+        return json(parts);
+    }
+
+    /**
+     * A stored mail made INTERLEAVED after all (a matched part held clearly more than its mail): the HTML without our
+     * marks, the whole text as its own words, nothing folded. The text is body_text and quoted_text joined (the mail as
+     * its plain part said it, as cut before).
+     */
+    static void interleave(InboxMessageEntity row, Instant now) {
+        String text = join(row.bodyText, row.quotedText);
+        write(row, MailChain.interleaved(MailChain.unmarked(row.bodyHtml), text), now);
+    }
+
+    static String join(String first, String second) {
+        if (first == null || first.isBlank()) return second;
+        if (second == null || second.isBlank()) return first;
+        return first + "\n\n" + second;
+    }
+
+    /* ================================================================== the store's calls */
+
+    @Override
+    public void created(InboxMessageEntity row, RemoteMail.Message message) {
+        row.inReplyTo = ThreadStore.cut(ThreadStore.headerValue(message.header("In-Reply-To")), 998);
+    }
+
+    @Override
+    public void stored(InboxMailboxEntity mailbox, InboxThreadEntity thread, List<InboxMessageEntity> all,
+                       List<InboxMessageEntity> added, ThreadStore.Origin origin) {
+        Instant now = Instant.now();
+        Set<Long> fresh = new HashSet<>();
+        for (InboxMessageEntity row : added) if (row.id != null) fresh.add(row.id);
+        for (InboxMessageEntity row : all) {
+            if (row.chainAt != null && row.chainAt.isAfter(now.minus(FRESH))) fresh.add(row.id);
+        }
+        /* Nothing new in this conversation: the matching of last time stands. */
+        if (fresh.isEmpty()) return;
+        boolean any = false;
+        for (InboxMessageEntity row : all) any |= row.chainJson != null && row.chainJson.length() > 2;
+        if (!any) return;
+        Map<Long, InboxMessageEntity> byId = new HashMap<>();
+        List<Mail> mails = new ArrayList<>(all.size());
+        for (InboxMessageEntity row : all) {
+            byId.put(row.id, row);
+            mails.add(Mail.of(row));
+        }
+        List<Outcome> outcomes = match(mails, this::byMessageId, store.own(), fresh);
+        InboxMessageEntity newest = all.get(all.size() - 1);
+        boolean newestChanged = false;
+        for (Outcome outcome : outcomes) {
+            InboxMessageEntity row = byId.get(outcome.id());
+            if (row == null) continue;
+            if (outcome.interleaved()) {
+                interleave(row, now);
+                newestChanged |= row == newest;
+                LOG.infof("Inbox: mail %d holds more than the mail it quotes; shown whole (INTERLEAVED)", row.id);
+                continue;
+            }
+            if (!Objects.equals(row.chainJson, outcome.chainJson())) row.chainJson = outcome.chainJson();
+            if (!Objects.equals(row.chainLoose, outcome.loose())) row.chainLoose = outcome.loose();
+        }
+        if (newestChanged) {
+            ChatClean.Words words = ChatClean.words(newest, thread.subject, () -> ChatClean.fileNames(newest.id));
+            thread.preview = words.text();
+            thread.previewKind = words.kind();
+        }
+    }
+
+    /** The mails of every mailbox with one of these Message-IDs (ids over 400 characters are never asked). */
+    @SuppressWarnings("unchecked")
+    List<Mail> byMessageId(Collection<String> messageIds) {
+        List<String> ids = messageIds.stream().filter(id -> id != null && !id.isBlank() && id.length() <= MAX_ID_CHARS)
+                .distinct().toList();
+        if (ids.isEmpty()) return List.of();
+        /* One statement both databases know; the length condition repeated so PostgreSQL uses the partial index. */
+        List<Long> found = new ArrayList<>();
+        for (Object row : em.createNativeQuery("select id from inbox_message where rfc_message_id in (:ids)"
+                + " and length(rfc_message_id) <= " + MAX_ID_CHARS).setParameter("ids", ids).getResultList()) {
+            found.add(((Number) (row instanceof Object[] array ? array[0] : row)).longValue());
+        }
+        if (found.isEmpty()) return List.of();
+        List<Mail> mails = new ArrayList<>();
+        for (Object[] row : em.createQuery("select m.id, m.threadId, m.mailboxId, m.rfcMessageId, m.inReplyTo,"
+                        + " m.referencesHeader, m.fromEmail, m.fromName, m.direction, m.sentAt, m.ownText, m.bodyText,"
+                        + " m.quotedText, m.signatureText, m.footerText, m.snippet, m.bodyFetchedAt"
+                        + " from InboxMessageEntity m where m.id in :ids", Object[].class)
+                .setParameter("ids", found).getResultList()) {
+            mails.add(Mail.of(row));
+        }
+        return mails;
+    }
+
+    /* ================================================================== matching (D9, be-threading 8.4) */
+
+    /**
+     * A mail as the matcher sees it. text: its own words (else its body, else Gmail's first words); full: everything of
+     * it that is stored (for the test "the part holds clearly more than this mail"); bodied: its body is stored.
+     */
+    record Mail(long id, long threadId, long mailboxId, String rfcMessageId, String inReplyTo, String references,
+                String fromEmail, String fromName, String direction, Instant sentAt, String text, String full,
+                boolean bodied, String chainJson) {
+        static Mail of(InboxMessageEntity row) {
+            return new Mail(row.id, row.threadId, row.mailboxId, row.rfcMessageId, row.inReplyTo, row.referencesHeader,
+                    row.fromEmail, row.fromName, row.direction, row.sentAt, textOf(row.ownText, row.bodyText, row.snippet),
+                    String.join("\n", nz(row.bodyText), nz(row.quotedText), nz(row.ownText), nz(row.signatureText),
+                            nz(row.footerText)), row.bodyFetchedAt != null, row.chainJson);
+        }
+
+        static Mail of(Object[] row) {
+            String ownText = (String) row[10];
+            String bodyText = (String) row[11];
+            return new Mail((Long) row[0], (Long) row[1], (Long) row[2], (String) row[3], (String) row[4], (String) row[5],
+                    (String) row[6], (String) row[7], (String) row[8], (Instant) row[9],
+                    textOf(ownText, bodyText, (String) row[15]),
+                    String.join("\n", nz(bodyText), nz((String) row[12]), nz(ownText), nz((String) row[13]), nz((String) row[14])),
+                    row[16] != null, null);
+        }
+
+        private static String textOf(String ownText, String bodyText, String snippet) {
+            if (ownText != null && !ownText.isBlank()) return ownText;
+            if (bodyText != null && !bodyText.isBlank()) return bodyText;
+            return snippet == null ? "" : MailHtml.unescape(snippet);
+        }
+
+        private static String nz(String text) {
+            return text == null ? "" : text;
+        }
+    }
+
+    /** What matching decided for one carrying mail. */
+    record Outcome(long id, String chainJson, boolean loose, boolean interleaved) {}
+
+    /**
+     * Matches the parts of every mail of one conversation (oldest first). byMessageId looks Message-IDs up in every
+     * mailbox; fresh: the mails whose chain was just written or that just came (only those can turn INTERLEAVED).
+     * Answers an Outcome for each mail with parts.
+     */
+    static List<Outcome> match(List<Mail> conversation, Function<Collection<String>, List<Mail>> byMessageId,
+                               ThreadStore.Own own, Set<Long> fresh) {
+        List<Mail> ordered = new ArrayList<>(conversation);
+        ordered.sort(Comparator.comparing(Mail::sentAt, Comparator.nullsFirst(Comparator.naturalOrder())).thenComparing(Mail::id));
+        Map<Long, List<StoredPart>> partsOf = new LinkedHashMap<>();
+        Map<Long, List<String>> idsOf = new HashMap<>();
+        Set<String> wanted = new LinkedHashSet<>();
+        for (Mail mail : ordered) {
+            List<StoredPart> parts = parts(mail.chainJson());
+            if (parts.isEmpty()) continue;
+            partsOf.put(mail.id(), parts);
+            List<String> ids = candidates(mail);
+            idsOf.put(mail.id(), ids);
+            wanted.addAll(ids);
+        }
+        if (partsOf.isEmpty()) return List.of();
+        Map<String, List<Mail>> byId = new HashMap<>();
+        for (Mail found : byMessageId.apply(wanted)) {
+            if (found.rfcMessageId() != null) byId.computeIfAbsent(found.rfcMessageId(), ignored -> new ArrayList<>()).add(found);
+        }
+        Map<Long, Mail> local = new HashMap<>();
+        for (Mail mail : ordered) local.put(mail.id(), mail);
+        for (List<Mail> list : byId.values()) for (Mail mail : list) local.putIfAbsent(mail.id(), mail);
+
+        Map<Long, List<StoredPart>> matched = new LinkedHashMap<>();
+        Set<Long> interleaved = new HashSet<>();
+        for (Mail carrier : ordered) {
+            List<StoredPart> parts = partsOf.get(carrier.id());
+            if (parts == null) continue;
+            List<String> ids = idsOf.get(carrier.id());
+            Set<Long> used = new HashSet<>();
+            used.add(carrier.id());
+            for (StoredPart part : parts) if (part.lm() != null) used.add(part.lm());
+            List<StoredPart> result = new ArrayList<>(parts.size());
+            for (int index = 0; index < parts.size(); index++) {
+                StoredPart part = parts.get(index);
+                String mid = index < ids.size() ? ids.get(index) : part.mid();
+                Long lm = part.lm();
+                boolean found = false;
+                if (lm == null) {
+                    Mail chosen = choose(part, mid, ids, byId, ordered, carrier, used, own);
+                    if (chosen != null) {
+                        lm = chosen.id();
+                        used.add(lm);
+                        found = true;
+                    }
+                }
+                if (found && fresh.contains(carrier.id()) && more(part.t(), local.get(lm))) interleaved.add(carrier.id());
+                result.add(part.matched(mid, lm, null));
+            }
+            matched.put(carrier.id(), result);
+        }
+        /* repeat: the oldest carrier of an unmatched part draws it; later ones in the conversation point to it. */
+        Map<String, Long> first = new HashMap<>();
+        List<Outcome> outcomes = new ArrayList<>();
+        for (Map.Entry<Long, List<StoredPart>> entry : matched.entrySet()) {
+            List<StoredPart> parts = new ArrayList<>(entry.getValue().size());
+            boolean loose = false;
+            for (StoredPart part : entry.getValue()) {
+                Long fc = null;
+                if (part.lm() == null) {
+                    loose = true;
+                    String key = identity(part);
+                    if (key != null) fc = first.computeIfAbsent(key, ignored -> entry.getKey());
+                }
+                parts.add(part.matched(part.mid(), part.lm(), fc));
+            }
+            outcomes.add(new Outcome(entry.getKey(), json(parts), loose, interleaved.contains(entry.getKey())));
+        }
+        return outcomes;
+    }
+
+    /** The Message-IDs a mail's parts should have, in order: In-Reply-To, then References from the newest back. */
+    static List<String> candidates(Mail mail) {
+        LinkedHashSet<String> ids = new LinkedHashSet<>();
+        String inReplyTo = firstId(mail.inReplyTo());
+        if (inReplyTo != null) ids.add(inReplyTo);
+        List<String> references = allIds(mail.references());
+        for (int index = references.size() - 1; index >= 0; index--) ids.add(references.get(index));
+        if (mail.rfcMessageId() != null) ids.remove(mail.rfcMessageId());
+        return new ArrayList<>(ids);
+    }
+
+    /**
+     * The stored mail a part is: the Message-ID it should have (In-Reply-To or References) when its sender fits or
+     * its words agree; another of the mail's Message-IDs, or a mail of the same conversation, only when both fit.
+     */
+    private static Mail choose(StoredPart part, String mid, List<String> ids, Map<String, List<Mail>> byId,
+                               List<Mail> conversation, Mail carrier, Set<Long> used, ThreadStore.Own own) {
+        if (mid != null) {
+            for (Mail candidate : byId.getOrDefault(mid, List.of())) {
+                if (used.contains(candidate.id())) continue;
+                if (senderFits(part, candidate, own) || textFits(part, candidate)) return candidate;
+            }
+        }
+        for (String id : ids) {
+            if (id.equals(mid)) continue;
+            for (Mail candidate : byId.getOrDefault(id, List.of())) {
+                if (used.contains(candidate.id())) continue;
+                if (senderFits(part, candidate, own) && textFits(part, candidate)) return candidate;
+            }
+        }
+        for (Mail candidate : conversation) {
+            if (used.contains(candidate.id()) || candidate.id() == carrier.id()) continue;
+            if (candidate.sentAt() != null && carrier.sentAt() != null && candidate.sentAt().isAfter(carrier.sentAt())) continue;
+            if (senderFits(part, candidate, own) && textFits(part, candidate)) return candidate;
+        }
+        return null;
+    }
+
+    /**
+     * The part's writer is the candidate's: the address equal; with only a name, the name equal without case and
+     * accents; or the part is ours (one of our addresses) and the candidate went out.
+     */
+    static boolean senderFits(StoredPart part, Mail candidate, ThreadStore.Own own) {
+        if (part.e() != null && candidate.fromEmail() != null && part.e().equalsIgnoreCase(candidate.fromEmail())) return true;
+        if (part.e() == null && part.n() != null && candidate.fromName() != null
+                && MailWords.fold(part.n()).equals(MailWords.fold(candidate.fromName()))) return true;
+        return part.e() != null && own != null && own.contains(part.e()) && InboxMessageEntity.OUT.equals(candidate.direction());
+    }
+
+    /** The first 200 letters and digits of the part and of the candidate's words agree (the shorter starts the other). */
+    static boolean textFits(StoredPart part, Mail candidate) {
+        String a = MailChain.compact(part.t() == null ? "" : part.t());
+        String b = MailChain.compact(candidate.text() == null ? "" : candidate.text());
+        if (a.length() > 200) a = a.substring(0, 200);
+        if (b.length() > 200) b = b.substring(0, 200);
+        int shortest = Math.min(a.length(), b.length());
+        if (shortest < 20) return false;
+        return a.startsWith(b.substring(0, shortest)) && b.startsWith(a.substring(0, shortest));
+    }
+
+    /**
+     * The part holds clearly more words than the stored mail it was matched to: at least eight of its words, and a
+     * quarter of them, stand nowhere in that mail. Only when that mail's body is stored (else nothing can be told).
+     */
+    static boolean more(String partText, Mail matched) {
+        if (matched == null || !matched.bodied() || partText == null || partText.isBlank()) return false;
+        Set<String> known = new HashSet<>(words(matched.full()));
+        List<String> words = words(partText);
+        if (words.isEmpty()) return false;
+        int unknown = 0;
+        for (String word : words) if (!known.contains(word)) unknown++;
+        return unknown >= 8 && unknown * 4 >= words.size();
+    }
+
+    private static List<String> words(String text) {
+        List<String> words = new ArrayList<>();
+        StringBuilder word = new StringBuilder();
+        String value = text.length() > 60_000 ? text.substring(0, 60_000) : text;
+        for (int index = 0; index <= value.length(); index++) {
+            char c = index < value.length() ? value.charAt(index) : ' ';
+            if (Character.isLetterOrDigit(c)) {
+                word.append(Character.toLowerCase(c));
+            } else if (!word.isEmpty()) {
+                if (word.length() >= 2) words.add(word.toString());
+                word.setLength(0);
+            }
+        }
+        return words;
+    }
+
+    /** What makes two unmatched parts of one conversation the same mail: who wrote it and how its words start. */
+    static String identity(StoredPart part) {
+        String who = part.e() != null ? part.e().toLowerCase(Locale.ROOT) : part.n() != null ? MailWords.fold(part.n()) : "";
+        String text = MailChain.compact(part.t() == null ? "" : part.t());
+        if (text.length() > 100) text = text.substring(0, 100);
+        if (who.isEmpty() && text.length() < 20) return null;
+        return who + "|" + text;
+    }
+
+    /* ================================================================== Message-IDs */
+
+    /** The first <id> of a header value, with its brackets ("<a@b> (comment)" is "<a@b>"); a bare value as it is. */
+    static String firstId(String value) {
+        List<String> ids = allIds(value);
+        return ids.isEmpty() ? null : ids.get(0);
+    }
+
+    /** Every <id> of a References header, in order, with their brackets. */
+    static List<String> allIds(String value) {
+        List<String> ids = new ArrayList<>();
+        if (value == null || value.isBlank()) return ids;
+        int at = 0;
+        while (at < value.length() && ids.size() < 200) {
+            int open = value.indexOf('<', at);
+            if (open < 0) break;
+            int close = value.indexOf('>', open);
+            if (close < 0) break;
+            String id = value.substring(open, close + 1).strip();
+            if (id.length() > 2 && id.indexOf(' ') < 0) ids.add(id);
+            at = close + 1;
+        }
+        if (ids.isEmpty() && value.strip().indexOf(' ') < 0) ids.add(value.strip());
+        return ids;
+    }
+}

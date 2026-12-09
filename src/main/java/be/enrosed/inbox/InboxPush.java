@@ -77,7 +77,8 @@ public class InboxPush {
         boolean known = party != null;
         String who = known ? party.name() : thread.counterpartName;
         String subject = message.subject == null || message.subject.isBlank() ? thread.subject : message.subject.strip();
-        String words = message.snippet == null ? "" : message.snippet.strip();
+        /* Round 9 (be-clean C6): the mail's own words, as its row says them (no earlier mail, no lone greeting). */
+        String words = MailChain.preview(message.ownText != null ? message.ownText : message.snippet);
         String body = cut(words.isEmpty() ? subject : subject + " — " + words, 180);
         boolean team = InboxMailboxEntity.TEAM.equals(mailbox.visibility);
         String owner = mailbox.ownerUsername;
