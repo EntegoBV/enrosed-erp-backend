@@ -94,11 +94,15 @@ public final class MailChain {
     /* Words in front of the date of an attribution line ("On", "Op", "Le", "Am", "El", "Em", "Il giorno", "Στις"). */
     private static final Set<String> DATE_LEAD = Set.copyOf(List.of("on", "op", "le", "am", "el", "em", "il", "giorno", "στις", "w", "dniu",
             "den", "dne", "в"));
-    /* Words between the date and the name, or around the verb, that are never part of a name. */
-    private static final Set<String> NOT_NAME = Set.copyOf(List.of("on", "op", "le", "am", "el", "em", "il", "giorno", "alle", "ore", "at",
-            "om", "um", "uhr", "à", "a", "las", "às", "o", "στις", "ο/η", "heeft", "het", "volgende", "schreef", "schrieb",
-            "wrote", "writes", "pm", "am", "gmt", "cet", "cest", "utc", "de", "der", "den", "le", "tarihinde", "şunu", "于", "於",
-            "via"));
+    /* Words between the date and the name, or around the verb, that are never part of a name ("Marc De Smet": the
+       particles de, van, le stay possible in a name; a date always ends on a digit, a comma or one of these). */
+    private static final Set<String> NOT_NAME = Set.copyOf(List.of("on", "op", "am", "el", "em", "il", "giorno", "alle", "ore",
+            "at", "om", "um", "uhr", "à", "las", "às", "στις", "ο/η", "heeft", "het", "volgende", "schreef", "schrieb",
+            "wrote", "writes", "pm", "gmt", "cet", "cest", "utc", "tarihinde", "şunu", "于", "於", "via"));
+    /* What may stand after the date of an attribution and is no part of it (the clock's AM and PM are). */
+    private static final Set<String> AFTER_DATE = Set.copyOf(List.of("at", "om", "um", "à", "a", "às", "alle", "ore", "o",
+            "στις", "ο/η", "heeft", "het", "volgende", "schreef", "schrieb", "wrote", "writes", "de", "der", "den", "le",
+            "tarihinde", "şunu", "via", "the"));
     private static final Pattern ZERO_WIDTH = Pattern.compile("[\\u200b\\u200c\\u200d\\u2060\\ufeff]");
     private static final Pattern RFC_DATE = Pattern.compile(
             "(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), )?\\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \\d{4} \\d{2}:\\d{2}(?::\\d{2})? [+-]\\d{4}");
@@ -173,14 +177,23 @@ public final class MailChain {
             while (next < lines.length && lines[next].isBlank()) next++;
             if (next < lines.length) first = next;
         }
+        /* Lines quoted with ">" (the writer answered between them: INTERLEAVED) and the attribution right above them are
+           not the writer's words; the row shows the answers. When nothing else is left, everything is shown. */
         StringBuilder joined = new StringBuilder();
+        StringBuilder all = new StringBuilder();
         for (int index = first; index < lines.length; index++) {
             String line = lines[index].strip();
             if (line.isEmpty()) continue;
+            if (!all.isEmpty()) all.append(' ');
+            all.append(line);
+            if (line.startsWith(">")) continue;
+            int next = index + 1;
+            while (next < lines.length && lines[next].isBlank()) next++;
+            if ((line.endsWith(":") || line.endsWith("：")) && next < lines.length && lines[next].strip().startsWith(">")) continue;
             if (!joined.isEmpty()) joined.append(' ');
             joined.append(line);
         }
-        String one = joined.toString().replaceAll("\\s+", " ").strip();
+        String one = (joined.isEmpty() ? all : joined).toString().replaceAll("\\s+", " ").strip();
         /* Gmail's first words run on into the earlier mail: cut where it starts, unless nothing would be left. */
         String head = one.length() > MailWords.MAX_LINE ? one.substring(0, MailWords.MAX_LINE) : one;
         Matcher earlier = EARLIER_IN_LINE.matcher(head);
@@ -730,14 +743,15 @@ public final class MailChain {
             candidate = line;
         }
         String value = candidate.replaceAll("^[\\s>),;\\]]+", "");
+        /* "14:32写道": the verb sticks to the time in Chinese. */
+        value = value.replace("写道", " 写道").replace("寫道", " 寫道");
         String[] tokens = value.split("\\s+");
         int from = 0;
         while (from < tokens.length && DATE_LEAD.contains(tokens[from].toLowerCase(Locale.ROOT))) from++;
         int to = tokens.length;
         while (to > from) {
             String token = tokens[to - 1].toLowerCase(Locale.ROOT).replaceAll("[,]$", "");
-            if (token.isEmpty() || NOT_NAME.contains(token) && !token.matches(".*\\d.*") || MailWords.hasWrote(token)
-                    || token.equals("ο/η") || token.equals("şunu")) {
+            if (token.isEmpty() || AFTER_DATE.contains(token) || MailWords.hasWrote(token)) {
                 to--;
                 continue;
             }
