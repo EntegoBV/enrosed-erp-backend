@@ -142,7 +142,7 @@ public class InboxCleanBackfill {
             }
             if (row.inReplyTo == null) {
                 List<String> references = CleanStore.allIds(row.referencesHeader);
-                if (!references.isEmpty()) row.inReplyTo = ThreadStore.cut(references.get(references.size() - 1), 998);
+                if (!references.isEmpty()) row.inReplyTo = MailChain.fit(ThreadStore.cut(references.get(references.size() - 1), 998), 998);
             }
             threads.add(row.threadId);
             fresh.add(row.id);

@@ -397,10 +397,17 @@ public class ThreadStore {
         InboxMessageEntity newest = all.get(all.size() - 1);
         thread.subject = cut(first.subject == null || first.subject.isBlank() ? NO_SUBJECT : first.subject.strip(), 500);
         thread.snippet = newest.snippet == null ? "" : newest.snippet;
-        /* Round 9 (be-clean C6): the row's words of the newest mail and their kind (be-contract.md 3.7). */
-        ChatClean.Words words = ChatClean.words(newest, thread.subject, () -> ChatClean.fileNames(newest.id));
-        thread.preview = words.text();
-        thread.previewKind = words.kind();
+        /* Round 9 (be-clean C6): the row's words of the newest mail and their kind (be-contract.md 3.7). They can
+           never stop a store: on a failure they stay empty and the row computes them when it is read. */
+        try {
+            ChatClean.Words words = ChatClean.words(newest, thread.subject, () -> ChatClean.fileNames(newest.id));
+            thread.preview = words.text();
+            thread.previewKind = words.kind();
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the row's words of conversation %s failed (%s)", thread.id, failure.getClass().getSimpleName());
+            thread.preview = null;
+            thread.previewKind = null;
+        }
         thread.lastMessageAt = newest.sentAt;
         thread.lastDirection = newest.direction;
         thread.messageCount = all.size();

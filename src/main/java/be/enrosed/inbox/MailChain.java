@@ -207,6 +207,34 @@ public final class MailChain {
         return clip(one, PREVIEW_CHARS);
     }
 
+    /**
+     * At most maxBytes bytes in UTF-8, cut between two whole characters (with an ellipsis where it was cut). For a
+     * varchar column: a database in SQL_ASCII (every local one) counts bytes, not characters, and a value that does not
+     * fit would stop the whole store of a conversation.
+     */
+    static String fit(String text, int maxBytes) {
+        if (text == null) return null;
+        int bytes = 0;
+        for (int index = 0; index < text.length(); ) {
+            int point = text.codePointAt(index);
+            int size = point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
+            if (bytes + size > maxBytes) {
+                int end = index;
+                int room = bytes;
+                /* Room for the ellipsis (three bytes): give back whole characters until it fits. */
+                while (end > 0 && room + 3 > maxBytes) {
+                    int before = text.codePointBefore(end);
+                    end -= Character.charCount(before);
+                    room -= before < 0x80 ? 1 : before < 0x800 ? 2 : before < 0x10000 ? 3 : 4;
+                }
+                return text.substring(0, end).stripTrailing() + "…";
+            }
+            bytes += size;
+            index += Character.charCount(point);
+        }
+        return text;
+    }
+
     /** At most max characters, cut between two whole characters, with an ellipsis where it was cut. */
     static String clip(String text, int max) {
         if (text.length() <= max) return text;

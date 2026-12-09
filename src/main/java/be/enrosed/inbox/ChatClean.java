@@ -288,8 +288,15 @@ public class ChatClean {
         return new ChatCleanDtos.RowPreview(MailChain.clip(text, MailChain.PREVIEW_CHARS), kind);
     }
 
+    /** inbox_thread.preview is varchar(240): its words always fit in 240 bytes (MailChain.fit). */
+    private static final int PREVIEW_BYTES = 240;
+
     /** A row's words and their kind as the store keeps them on the conversation (thread.preview, preview_kind). */
-    record Words(String text, String kind) {}
+    record Words(String text, String kind) {
+        Words {
+            text = MailChain.fit(text == null ? "" : text, PREVIEW_BYTES);
+        }
+    }
 
     /** The words of a conversation's newest mail (ThreadStore.aggregate, the clean pass). */
     static Words words(InboxMessageEntity newest, String subject, Supplier<List<String>> files) {

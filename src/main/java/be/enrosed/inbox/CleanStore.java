@@ -137,7 +137,7 @@ public class CleanStore implements StoreListener {
 
     @Override
     public void created(InboxMessageEntity row, RemoteMail.Message message) {
-        row.inReplyTo = ThreadStore.cut(ThreadStore.headerValue(message.header("In-Reply-To")), 998);
+        row.inReplyTo = MailChain.fit(ThreadStore.cut(ThreadStore.headerValue(message.header("In-Reply-To")), 998), 998);
     }
 
     @Override
