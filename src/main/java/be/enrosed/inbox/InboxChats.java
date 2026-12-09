@@ -1932,6 +1932,32 @@ public class InboxChats {
                 input.to(), usual, input.cc(), subject, input.body(), party);
     }
 
+    /* Round 9 (be-send): what the outbox (InboxOutbox) asks of the chats. New lines only; each answers with the private
+       builder above, so an outbox mail is planned and shown exactly as a chat plans and shows one. In the caller's
+       transaction. */
+
+    /** What a new conversation of a chat starts from, as send() plans it; an unknown relation is a NotFoundException. */
+    InboxService.ChatStart outboxStart(String keyText, ChatSendInput input, String me) {
+        return start(Key.parse(keyText), input, me);
+    }
+
+    /** A chat's row for the caller (with its pending outbox mark); null when the chat has none any more. */
+    ChatRow outboxRow(String keyText, String me) {
+        try {
+            return row(Key.parse(keyText), boxIds(me));
+        } catch (NotFoundException | BadRequestException gone) {
+            return null;
+        }
+    }
+
+    /** One stored mail as a chat shows it, its stored body along; null when the caller may not see it. */
+    ChatMessage outboxMessage(long messageId, String me) {
+        Map<Long, InboxMailboxEntity> boxById = new HashMap<>();
+        for (InboxMailboxEntity box : inbox.visibleMailboxes(me)) boxById.put(box.id, box);
+        List<Shell> found = shells(List.of(messageId), boxById.keySet());
+        return found.isEmpty() ? null : messages(found, List.of(messageId), boxById, Set.of()).get(0);
+    }
+
     /**
      * The subject of a mail that got none: its first line, at most about seventy characters of it. A greeting alone
      * on the first line ("Beste Rick,") is passed over when more follows. A mail without text is "Bericht van" the
