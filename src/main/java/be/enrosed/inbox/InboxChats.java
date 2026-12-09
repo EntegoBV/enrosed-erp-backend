@@ -1019,7 +1019,7 @@ public class InboxChats {
             /* Round 9 (be-clean C8): a word found only in an earlier mail the app does not have shows from there. */
             String text = (String) mail[4];
             String quoted = (String) mail[7];
-            if (Boolean.TRUE.equals(mail[8]) && quoted != null && !holdsAny(text, search.words()) && holdsAny(quoted, search.words())) {
+            if (Boolean.TRUE.equals(mail[8]) && quoted != null && holding(quoted, search.words()) > holding(text, search.words())) {
                 text = quoted;
             }
             hits.add(new ChatHit(id, Key.of(thread).text(), name, subject,
@@ -1058,11 +1058,12 @@ public class InboxChats {
         return (from > 0 ? "… " : "") + line + (to < source.length() ? " …" : "");
     }
 
-    /** Whether a text holds one of the words, whatever the case (round 9, hits). */
-    private static boolean holdsAny(String text, List<String> words) {
-        if (text == null || text.isEmpty()) return false;
-        for (String word : words) if (indexOf(text, word) >= 0) return true;
-        return false;
+    /** How many of the words a text holds, whatever the case (round 9, hits: the excerpt comes from where most stand). */
+    private static int holding(String text, List<String> words) {
+        if (text == null || text.isEmpty()) return 0;
+        int count = 0;
+        for (String word : words) if (indexOf(text, word) >= 0) count++;
+        return count;
     }
 
     /** Where a word stands in a text, whatever the case; the positions are those of the text itself. */
