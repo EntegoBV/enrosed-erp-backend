@@ -5036,3 +5036,49 @@ backend's part is one route.
   omdoos of 800 kg and a size of 8712345678901 cm (NO_FIT, no overflow); and 4,500 baskets against a full Belgian
   delivery document on the same carrier (country tariff, on a kar Vast bedrag, tiers, VAT, the document's stored
   height and spill): the same count, carriers, items, heights and floor in all, on both carriers.
+
+## Inbox round 9: the seams (be-base, 2026-12-09)
+
+Round 9 of the mail app (one mail = only the writer's words, sending with a hold and undo, instant clients, filing per
+correspondent) is built by packages that each write their logic in files of their own. This first step adds only the
+seams, the schema and the switches; the API answers what it answered, plus empty new fields. The design (the client
+contract and the build plan) lives outside this repository, in Emre's round-9 work folder.
+
+- **Parts of the shapes.** `ChatMessage`, `ChatRow` and `Summary` carry one part record per package
+  (`ChatCleanDtos`, `OutboxDtos`, `ChatFastDtos`, `ChatLegsDtos`) marked `@JsonUnwrapped`: its components stand flat
+  in the JSON at the end of the shape. A null part writes nothing, so a package that is in must answer a part for every
+  mail, row and summary (the contract says each field is present). Direct new components: `ChatRow.previewKind`,
+  `ChatPage.pinned`/`stamp`, `ChatDetail.outbox`/`stamp`, `Summary.capabilities`.
+- **Helper beans** answer "nothing" until their package fills them: `ChatClean` (`messages`: a part per mail of a page,
+  with the ids whose stored body goes along; `preview`: the row's line and kind, `newest` null for a chat without mail),
+  `ChatSend` (`messages`, `rows(boxes, keys)`: a part per key, `outbox`: asked on a chat's first page only, `summary`,
+  `mark`: added to the change token only when not empty, so the token keeps its value), `SenderRules` (asked by
+  `ThreadStore.newMessage` for an incoming mail before its own "automated" rule). `InboxChats` and
+  `InboxService.summary` catch what a helper throws and leave the part out (logged by class name); the clients then
+  fall back to the older fields, which hide nothing.
+- **`StoreListener`** beans hear `created` (end of `ThreadStore.newMessage`, no id yet) and `stored` (in `store` after
+  the insights, before the push), with unmodifiable lists; a listener that throws is logged and the store goes on.
+- **Trap:** helpers, listeners and sender rules run inside the caller's transaction. A failed SQL statement there
+  aborts that transaction (PostgreSQL refuses the rest; the JPA layer marks it rollback-only) and no catch can undo
+  it: only reads and updates by id in there; work that may fail goes into `QuarkusTransaction.requiringNew()` after.
+- **`Capability`** beans (`word()`, `on()`): `Summary.capabilities` is their sorted words that are on, read on every
+  summary so a word follows its switch.
+- **Refusals with a code**: `InboxRefusal` (a `BusinessRuleException`, 409 or 404, code from `InboxCodes`, optional
+  extra fields) answered by `InboxRefusalMapper` as `{status, code, message, timestamp, ...extra}`; JAX-RS picks the
+  nearest mapper, so the shared `BusinessRuleMapper` is untouched.
+- **Marks in stored HTML**: `MailHtml.REST_ATTRIBUTE`, `PART_ATTRIBUTE`, `SIGNATURE_ATTRIBUTE`, `FOOTER_ATTRIBUTE`
+  beside `QUOTE_ATTRIBUTE`; `MailHtml.withoutMarks` takes all five off (and the cid pictures) and is what
+  `InboxService.quoteHtml` quotes, so no mark of ours leaves in a mail.
+- **Schema** (`docs/migrations/2026-12-10/inbox-round9-{clean,send,fast,legs}-postgresql.sql`, after round 7, in the
+  `Dockerfile` and the migration script; additive, rerunnable; legs is an empty skeleton until its package fills it):
+  clean columns on `inbox_message`/`inbox_thread` and a partial index on `rfc_message_id` (look-ups must repeat
+  `length(rfc_message_id) <= 400` for PostgreSQL to use it); tables `inbox_outbox` (unique per username and client
+  id), `inbox_outbox_file` (bytea; the entity loads `bytes` only when read), `inbox_thumb`, `inbox_sender_rule`;
+  `inbox_message.bcc_json`, `inbox_chat.pinned_at/pinned_by`, `inbox_attachment.width/height/thumb_state`. The four new
+  entities are plain data classes; `InboxChatEntity` became `@DynamicUpdate`.
+- **Switches** (`InboxConfig`; none is in `.railway/railway.ts`, each default is right when absent):
+  `INBOX_CLEAN_ENABLED` (true), `INBOX_CLEAN_BACKFILL` (false), `INBOX_CLEAN_BACKFILL_BATCH` (200),
+  `INBOX_OUTBOX_ENABLED` (true), `INBOX_OUTBOX_MAX_LATE_MINUTES` (15), `INBOX_OUTBOX_STALE_SECONDS` (180),
+  `INBOX_THUMBS_ENABLED` (true), `INBOX_LEGS_ENABLED` (false), `INBOX_LEGS_REFILE` (false),
+  `INBOX_LEGS_REFILE_BATCH` (100).
+- `InboxChats.Shell`, `Search` and `mailSql` are package-visible for the packages that read pages and search one chat.
