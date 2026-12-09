@@ -15,4 +15,9 @@ public class InboxAttachmentEntity extends PanacheEntityBase {
     @Column(name = "size_bytes", nullable = false) public long sizeBytes;
     @Column(name = "content_id", length = 300) public String contentId;
     @Column(name = "inline_part", nullable = false) public boolean inlinePart;
+    /* Round 9, fast (docs/migrations/2026-12-10/inbox-round9-fast-postgresql.sql): the picture's size in pixels once its
+       first thumbnail was made (a PDF: its first page at 72 dpi); thumbState NONE when no thumbnail can be made. */
+    @Column(name = "width") public Integer width;
+    @Column(name = "height") public Integer height;
+    @Column(name = "thumb_state", length = 8) public String thumbState;
 }

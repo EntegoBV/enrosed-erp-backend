@@ -73,4 +73,8 @@ public class InboxThreadEntity extends PanacheEntityBase {
     @Column(name = "ai_at") public Instant aiAt;
     @Column(name = "created_at", nullable = false) public Instant createdAt;
     @Column(name = "updated_at", nullable = false) public Instant updatedAt;
+    /* Round 9, clean (docs/migrations/2026-12-10/inbox-round9-clean-postgresql.sql): the row's words of the newest
+       mail and their kind (TEXT, SUMMARY, FILES, SUBJECT, EMPTY); null until a store or the cleaner's pass wrote them. */
+    @Column(name = "preview", length = 240) public String preview;
+    @Column(name = "preview_kind", length = 8) public String previewKind;
 }

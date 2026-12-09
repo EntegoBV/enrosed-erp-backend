@@ -19,10 +19,16 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "inbox_chat")
+/* Round 9: only changed columns are written, so Afgehandeld, "Altijd vertalen" and the pin, set by different people
+   in the same moment, cannot write an older value of one another back. */
+@org.hibernate.annotations.DynamicUpdate
 public class InboxChatEntity extends PanacheEntityBase {
     @Id @Column(name = "chat_key", length = 300) public String chatKey;
     @Column(name = "archived_at") public Instant archivedAt;
     @Column(name = "archived_by", length = 100) public String archivedBy;
     @Column(name = "auto_translate", nullable = false) public boolean autoTranslate;
     @Column(name = "updated_at", nullable = false) public Instant updatedAt;
+    /* Round 9, fast (docs/migrations/2026-12-10/inbox-round9-fast-postgresql.sql): Vastmaken, for the whole team. */
+    @Column(name = "pinned_at") public Instant pinnedAt;
+    @Column(name = "pinned_by", length = 100) public String pinnedBy;
 }

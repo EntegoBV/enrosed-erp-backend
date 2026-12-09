@@ -188,4 +188,8 @@ exec psql \
     --file=/app/migrations/sales-order-pallet-spill-postgresql.sql \
     --file=/app/migrations/catalog-export-load-basis-postgresql.sql \
     --file=/app/migrations/inbox-postgresql.sql \
-    --file=/app/migrations/inbox-round7-postgresql.sql
+    --file=/app/migrations/inbox-round7-postgresql.sql \
+    --file=/app/migrations/inbox-round9-clean-postgresql.sql \
+    --file=/app/migrations/inbox-round9-send-postgresql.sql \
+    --file=/app/migrations/inbox-round9-fast-postgresql.sql \
+    --file=/app/migrations/inbox-round9-legs-postgresql.sql
