@@ -5046,8 +5046,9 @@ contract and the build plan) lives outside this repository, in Emre's round-9 wo
 
 - **Parts of the shapes.** `ChatMessage`, `ChatRow` and `Summary` carry one part record per package
   (`ChatCleanDtos`, `OutboxDtos`, `ChatFastDtos`, `ChatLegsDtos`) marked `@JsonUnwrapped`: its components stand flat
-  in the JSON at the end of the shape. A null part writes nothing, so a package that is in must answer a part for every
-  mail, row and summary (the contract says each field is present). Direct new components: `ChatRow.previewKind`,
+  in the JSON beside the shape's own (Quarkus REST's build-time serializers write fields alphabetically and unwrap a part
+  through `JacksonMapperUtil.serializeUnwrapped`). A null part writes nothing, so a package that is in must answer a part
+  for every mail, row and summary (the contract says each field is present). Direct new components: `ChatRow.previewKind`,
   `ChatPage.pinned`/`stamp`, `ChatDetail.outbox`/`stamp`, `Summary.capabilities`.
 - **Helper beans** answer "nothing" until their package fills them: `ChatClean` (`messages`: a part per mail of a page,
   with the ids whose stored body goes along; `preview`: the row's line and kind, `newest` null for a chat without mail),

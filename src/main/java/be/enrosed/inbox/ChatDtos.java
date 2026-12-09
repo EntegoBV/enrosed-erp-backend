@@ -12,8 +12,10 @@ import java.util.List;
  *
  * Round 9 (work/mail-r9/design/be-contract.md; additive): each package that adds fields to a shape does so through a
  * part record of its own (ChatCleanDtos, OutboxDtos, ChatFastDtos, ChatLegsDtos), wired in with @JsonUnwrapped so its
- * fields stand flat in the JSON, at the end of the shape. A null part writes nothing; a package that is in answers a
- * part for every shape, so each of its fields is present.
+ * fields stand flat in the JSON beside the shape's own. A null part writes nothing; a package that is in answers a part
+ * for every shape, so each of its fields is present. Quarkus REST writes these shapes with serializers it generates at
+ * build time ($quarkusjacksonserializer): fields in alphabetical order, an unwrapped part through
+ * JacksonMapperUtil.serializeUnwrapped (nothing for null, the part's own fields for a part).
  */
 public final class ChatDtos {
     private ChatDtos() {}
