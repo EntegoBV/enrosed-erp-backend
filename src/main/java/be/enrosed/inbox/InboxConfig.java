@@ -37,6 +37,17 @@ public class InboxConfig {
     @ConfigProperty(name = "enrosed.inbox.gmail.send-as-refresh-hours", defaultValue = "12") int sendAsRefreshHours;
     @ConfigProperty(name = "quarkus.http.port", defaultValue = "8080") int httpPort;
     @ConfigProperty(name = "enrosed.portal.base-url") String portalBaseUrl;
+    /* Round 9 switches (be-build.md section 11); the defaults are those of a variable that is absent. */
+    @ConfigProperty(name = "enrosed.inbox.clean.enabled", defaultValue = "true") boolean cleanEnabled;
+    @ConfigProperty(name = "enrosed.inbox.clean.backfill", defaultValue = "false") boolean cleanBackfill;
+    @ConfigProperty(name = "enrosed.inbox.clean.backfill-batch", defaultValue = "200") int cleanBackfillBatch;
+    @ConfigProperty(name = "enrosed.inbox.outbox.enabled", defaultValue = "true") boolean outboxEnabled;
+    @ConfigProperty(name = "enrosed.inbox.outbox.max-late-minutes", defaultValue = "15") int outboxMaxLateMinutes;
+    @ConfigProperty(name = "enrosed.inbox.outbox.stale-seconds", defaultValue = "180") int outboxStaleSeconds;
+    @ConfigProperty(name = "enrosed.inbox.thumbs.enabled", defaultValue = "true") boolean thumbsEnabled;
+    @ConfigProperty(name = "enrosed.inbox.legs.enabled", defaultValue = "false") boolean legsEnabled;
+    @ConfigProperty(name = "enrosed.inbox.legs.refile", defaultValue = "false") boolean legsRefile;
+    @ConfigProperty(name = "enrosed.inbox.legs.refile-batch", defaultValue = "100") int legsRefileBatch;
 
     public String clientId() {
         return clientId.map(String::strip).orElse("");
@@ -108,6 +119,62 @@ public class InboxConfig {
     /** How old the stored "send mail as" list of a mailbox may get before a sync tick reads it again. */
     public Duration sendAsRefresh() {
         return Duration.ofHours(Math.max(1, Math.min(sendAsRefreshHours, 720)));
+    }
+
+    /* ---- round 9 (be-build.md section 11) ---- */
+
+    /** New bodies go through MailChain; false: the two detectors of before, byte for byte (INBOX_CLEAN_ENABLED). */
+    public boolean cleanEnabled() {
+        return cleanEnabled;
+    }
+
+    /** The pass that splits stored bodies again runs (INBOX_CLEAN_BACKFILL; off by default: it rewrites stored rows). */
+    public boolean cleanBackfill() {
+        return cleanBackfill;
+    }
+
+    /** Rows the clean pass takes a minute (INBOX_CLEAN_BACKFILL_BATCH), 1 to 2,000. */
+    public int cleanBackfillBatch() {
+        return Math.max(1, Math.min(cleanBackfillBatch, 2_000));
+    }
+
+    /** New outbox items are accepted (INBOX_OUTBOX_ENABLED); off, the worker still finishes what waits. */
+    public boolean outboxEnabled() {
+        return outboxEnabled;
+    }
+
+    /** A held mail more than this past its time is not sent, but FAILED with EXPIRED (INBOX_OUTBOX_MAX_LATE_MINUTES), 0 to 1,440. */
+    public Duration outboxMaxLate() {
+        return Duration.ofMinutes(Math.max(0, Math.min(outboxMaxLateMinutes, 1_440)));
+    }
+
+    /**
+     * How long after its Gmail call began an item without an outcome becomes MAYBE_SENT (INBOX_OUTBOX_STALE_SECONDS),
+     * 10 s to a day. Never set it under the 120 s the call itself may take, except in a local check: an item would read
+     * "Mogelijk toch vertrokken" while its call still runs (it is never sent a second time either way).
+     */
+    public Duration outboxStale() {
+        return Duration.ofSeconds(Math.max(10, Math.min(outboxStaleSeconds, 86_400)));
+    }
+
+    /** Thumbnails are made (INBOX_THUMBS_ENABLED). */
+    public boolean thumbsEnabled() {
+        return thumbsEnabled;
+    }
+
+    /** Filing per correspondent for mail stored from now on (INBOX_LEGS_ENABLED; off until Emre says so). */
+    public boolean legsEnabled() {
+        return legsEnabled;
+    }
+
+    /** The pass that makes stored conversations agree with legsEnabled() runs (INBOX_LEGS_REFILE). */
+    public boolean legsRefile() {
+        return legsRefile;
+    }
+
+    /** Conversations the refile pass takes a minute (INBOX_LEGS_REFILE_BATCH), 1 to 1,000. */
+    public int legsRefileBatch() {
+        return Math.max(1, Math.min(legsRefileBatch, 1_000));
     }
 
     /**
