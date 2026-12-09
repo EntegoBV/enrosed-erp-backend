@@ -57,12 +57,15 @@ import java.util.function.Supplier;
  * camera's EXIF orientation and on white where it was transparent, and keeps them in inbox_thumb; every later request
  * is a database read. The picture's own size (upright; a PDF: its first page at 72 dpi) goes on the attachment.
  *
- * A file that gets no thumbnail (another type, too large, damaged, more than 40 megapixels, a PDF without pages, a
- * decode that took too long) is marked NONE on the attachment: final, the clients show a tile. The decoding runs on two
- * daemon threads of this class, at most two files at a time (a third request waits up to 20 s, then BUSY), each
- * within a time limit, so a hostile file holds neither a request nor the heap: a picture is decoded with source
- * subsampling (about 4 megapixels at most), a PDF with a bounded stream cache. Once a day the thumbnails of
- * attachments that are gone are removed.
+ * A file that gets no thumbnail (another type, too large, damaged, more than 40 megapixels, a WebP of more than Full
+ * HD, a PDF without pages, a decode that took too long) is marked NONE on the attachment: final, the clients show a
+ * tile. The decoding runs on daemon threads of this class, at most two files at a time and of those at most one WebP
+ * or PDF (a request that finds no room waits up to 20 s, then BUSY), each within a time limit, so a hostile file holds
+ * neither a request nor the heap: a png, jpeg or gif is decoded with source subsampling (about 4 megapixels at most);
+ * the WebP decoder the backend ships (TwelveMonkeys) cannot subsample and needs about 30 MB of heap per megapixel of a
+ * lossy WebP (measured: 12 megapixels ran out of a 256 MB heap), hence its limit; a PDF is read with a bounded stream
+ * cache and its pictures subsampled while the first page is drawn. Once a day the thumbnails of attachments that are
+ * gone are removed.
  */
 @ApplicationScoped
 public class MailThumbs {
@@ -77,6 +80,8 @@ public class MailThumbs {
     private static final long MAX_PIXELS = 40_000_000L;
     /** What one decode may hold at most, in pixels, after source subsampling. */
     private static final long DECODED_PIXELS = 4_000_000L;
+    /** A WebP of more pixels than Full HD (1920 x 1080) gets no thumbnail: its decoder holds the whole frame. */
+    private static final long MAX_WEBP_PIXELS = 2_100_000L;
     private static final int SMALL_EDGE = 320;
     private static final int MEDIUM_EDGE = 960;
     private static final float QUALITY = 0.8f;
@@ -92,8 +97,12 @@ public class MailThumbs {
     @Inject InboxProviders providers;
     @Inject InboxConfig config;
 
-    /** Two files decode at a time; a permit is given back when its decode really ended, not when a caller gave up. */
+    /**
+     * Two files decode at a time, and of those one WebP or PDF (the decoders that hold most); a permit is given back
+     * when its decode really ended, not when a caller gave up.
+     */
     private final Semaphore permits = new Semaphore(2);
+    private final Semaphore heavy = new Semaphore(1);
     private volatile ScheduledThreadPoolExecutor pool;
 
     /** Whether a thumbnail can be asked for an attachment (Attachment.thumb, ChatFile.thumb). */
@@ -201,8 +210,27 @@ public class MailThumbs {
             markNone(id, "the file is empty or larger than its limit");
             throw noThumb();
         }
-        /* The permit goes back exactly once: by the decode when it ends, or here when the decode never began. */
+        /* What the bytes are decides, not only what the mail said they are. */
+        boolean weighty = pdf || webp(bytes);
+        if (weighty) {
+            boolean room;
+            try {
+                room = heavy.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                room = false;
+            }
+            if (!room) {
+                permits.release();
+                throw busy();
+            }
+        }
+        /* The permits go back exactly once: by the decode when it ends, or here when the decode never began. */
         AtomicBoolean claimed = new AtomicBoolean();
+        Runnable release = () -> {
+            permits.release();
+            if (weighty) heavy.release();
+        };
         Future<Made> work;
         try {
             work = pool().submit(() -> {
@@ -210,11 +238,11 @@ public class MailThumbs {
                 try {
                     return pdf ? pdf(bytes) : picture(bytes);
                 } finally {
-                    permits.release();
+                    release.run();
                 }
             });
         } catch (RejectedExecutionException stopping) {
-            permits.release();
+            release.run();
             throw busy();
         }
         Made made;
@@ -222,7 +250,7 @@ public class MailThumbs {
             made = work.get(pdf ? PDF_MILLIS : PICTURE_MILLIS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException slow) {
             work.cancel(true);
-            if (claimed.compareAndSet(false, true)) permits.release();
+            if (claimed.compareAndSet(false, true)) release.run();
             markNone(id, "the decode took longer than its limit");
             throw noThumb();
         } catch (ExecutionException | CancellationException failed) {
@@ -335,6 +363,7 @@ public class MailThumbs {
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
                 if (width <= 0 || height <= 0 || (long) width * height > MAX_PIXELS) throw new IOException("too many pixels");
+                if (webp(bytes) && (long) width * height > MAX_WEBP_PIXELS) throw new IOException("a WebP of too many pixels");
                 ImageReadParam param = reader.getDefaultReadParam();
                 int step = subsampling(width, height);
                 if (step > 1) param.setSourceSubsampling(step, step, 0, 0);
@@ -361,6 +390,11 @@ public class MailThumbs {
         return step;
     }
 
+    /** RIFF....WEBP: a WebP, whatever the mail called it. */
+    static boolean webp(byte[] bytes) {
+        return bytes != null && bytes.length >= 12 && asciiEquals(bytes, 0, "RIFF") && asciiEquals(bytes, 8, "WEBP");
+    }
+
     /* ---------------------------------------------------------------- PDF */
 
     /** The first page of a PDF, rendered so its long edge is 960 px; its size at 72 dpi is the "picture's" size. */
@@ -380,7 +414,10 @@ public class MailThumbs {
             }
             if (!(pageWidth > 0) || !(pageHeight > 0)) throw new IOException("an empty page");
             float scale = Math.min(4f, MEDIUM_EDGE / Math.max(pageWidth, pageHeight));
-            BufferedImage rendered = new PDFRenderer(document).renderImage(0, scale, ImageType.RGB);
+            PDFRenderer renderer = new PDFRenderer(document);
+            /* A picture on the page is read at the size it is drawn, not at its own (a 100-megapixel scan). */
+            renderer.setSubsamplingAllowed(true);
+            BufferedImage rendered = renderer.renderImage(0, scale, ImageType.RGB);
             if (Thread.currentThread().isInterrupted()) throw new IOException("stopped");
             return made(rendered, Math.round(pageWidth), Math.round(pageHeight));
         }
