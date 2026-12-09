@@ -248,8 +248,8 @@ public class CleanStore implements StoreListener {
 
     /**
      * Matches the parts of every mail of one conversation (oldest first). byMessageId looks Message-IDs up in every
-     * mailbox; fresh: the mails whose chain was just written or that just came (only those can turn INTERLEAVED).
-     * Answers an Outcome for each mail with parts.
+     * mailbox; fresh: the mails whose chain was just written or that just came (the caller's reason to match now).
+     * Answers an Outcome for each mail with parts; interleaved when a part matched now holds clearly more than its mail.
      */
     static List<Outcome> match(List<Mail> conversation, Function<Collection<String>, List<Mail>> byMessageId,
                                ThreadStore.Own own, Set<Long> fresh) {
@@ -298,7 +298,8 @@ public class CleanStore implements StoreListener {
                         found = true;
                     }
                 }
-                if (found && fresh.contains(carrier.id()) && more(part.t(), local.get(lm))) interleaved.add(carrier.id());
+                /* Once per new match: also when the mail quoted came after its carrier. */
+                if (found && more(part.t(), local.get(lm))) interleaved.add(carrier.id());
                 result.add(part.matched(mid, lm, null));
             }
             matched.put(carrier.id(), result);
