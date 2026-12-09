@@ -127,6 +127,7 @@ public class OutboxView {
     SendPlan plan(InboxOutboxEntity item) {
         return new SendPlan(item.mailboxId, item.fromEmail, item.fromName, MailAddresses.fromJson(json, item.toJson),
                 MailAddresses.fromJson(json, item.ccJson), MailAddresses.fromJson(json, item.bccJson), item.subject,
-                item.threadId, item.replyToMessageId, item.quote, item.signature, item.body, item.partyType, item.partyId);
+                item.threadId, item.replyToMessageId, item.quote, item.signature, item.body, item.partyType, item.partyId,
+                item.forwardOfMessageId);
     }
 }

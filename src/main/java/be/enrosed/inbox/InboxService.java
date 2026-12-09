@@ -1074,7 +1074,7 @@ public class InboxService {
                         ? SendPlan.FULL : SendPlan.NAME)
                 : signature;
         return new SendPlan(mailbox.id, from.email(), from.name(), sendTo, sendCc, blind(bcc, sendTo, sendCc), subject,
-                thread.id, answered == null ? null : answered.id, quote, kind, body, null, null);
+                thread.id, answered == null ? null : answered.id, quote, kind, body, null, null, null);
     }
 
     /** A conversation's newest mail; null for one without mail. */
@@ -1114,6 +1114,16 @@ public class InboxService {
         boolean quoted = plan.quote() && answered != null;
         String text = textBody(plan.body(), signature) + (quoted ? "\n\n" + quoteText(answered) : "");
         String html = htmlBody(plan.body(), signature) + (quoted ? quoteHtml(answered) : "");
+        if (plan.forwardOfMessageId() != null) {
+            /* Round 9 (S10): a forward carries the mail it passes on, whole, under the note and the signature. */
+            InboxMessageEntity passed = InboxMessageEntity.findById(plan.forwardOfMessageId());
+            if (passed == null || passed.bodyFetchedAt == null) {
+                throw refused(InboxCodes.NOT_SENT, "Het bericht dat je doorstuurt bestaat niet meer.");
+            }
+            String note = textBody(plan.body(), signature).strip();
+            text = (note.isEmpty() ? "" : note + "\n\n") + forwardText(passed);
+            html = htmlBody(plan.body(), signature) + forwardHtml(passed);
+        }
         String references = answered == null ? null : (nullToEmpty(answered.referencesHeader) + " "
                 + nullToEmpty(answered.rfcMessageId)).strip();
         return new RemoteMail.Outgoing(plan.fromName(), plan.fromEmail(), plan.to(), plan.cc(), plan.bcc(), plan.subject(),
@@ -1177,7 +1187,7 @@ public class InboxService {
         }
         InboxMailboxEntity mailbox = QuarkusTransaction.requiringNew().call(() -> sendableMailbox(input.mailboxId(), me));
         SendPlan plan = new SendPlan(mailbox.id, mailbox.email, fromName(mailbox, who), to, cc, List.of(), subject, null, null,
-                false, SendPlan.FULL, body, party == null ? null : party.type(), party == null ? null : party.id());
+                false, SendPlan.FULL, body, party == null ? null : party.type(), party == null ? null : party.id(), null);
         Outcome outcome = start(plan, mailbox, files, party, me);
         return QuarkusTransaction.requiringNew().call(() -> buildDetail(outcome.threadId(), me));
     }
@@ -1231,7 +1241,7 @@ public class InboxService {
         InboxDirectory.Party party = request.party();
         return new SendPlan(mailbox.id, from.email(), from.name(), to, cc, blind(bcc, to, cc), subject, null, null, false,
                 SendPlan.AUTO.equals(signature) ? SendPlan.FULL : signature, body, party == null ? null : party.type(),
-                party == null ? null : party.id());
+                party == null ? null : party.id(), null);
     }
 
     /**
@@ -1734,6 +1744,54 @@ public class InboxService {
                 + MailHtml.escape(attribution(quoted)) + "<br></div>"
                 + "<blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">"
                 + inner + "</blockquote></div>";
+    }
+
+    /** Round 9 (S10): the header lines of a mail passed on, as Gmail writes them, in Dutch. */
+    private List<String> forwardHead(InboxMessageEntity passed) {
+        String when = DateTimeFormatter.ofPattern("EEE d MMM yyyy 'om' HH:mm", DUTCH)
+                .format(passed.sentAt.atZone(ZONE)).replace(".", "");
+        String who = passed.fromName == null || passed.fromName.isBlank()
+                ? "<" + passed.fromEmail + ">" : passed.fromName + " <" + passed.fromEmail + ">";
+        List<String> to = new ArrayList<>();
+        for (RemoteMail.Address address : MailAddresses.fromJson(json, passed.toJson)) {
+            to.add(address.name() == null || address.name().isBlank() ? address.email() : address.name() + " <" + address.email() + ">");
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add("---------- Doorgestuurd bericht ---------");
+        lines.add("Van: " + who);
+        lines.add("Datum: " + when);
+        lines.add("Onderwerp: " + (passed.subject == null ? "" : passed.subject.strip()));
+        lines.add("Aan: " + String.join(", ", to));
+        return lines;
+    }
+
+    /** The plain text of a forward: the header lines, then the mail whole (its own part and what it carried). */
+    private String forwardText(InboxMessageEntity passed) {
+        String whole = passed.bodyText == null ? MailHtml.unescape(passed.snippet)
+                : passed.bodyText + (passed.quotedText == null ? "" : "\n\n" + passed.quotedText);
+        return String.join("\n", forwardHead(passed)) + "\n\n" + (whole == null ? "" : whole.strip());
+    }
+
+    /** The HTML of a forward: Gmail's own container with the header lines, then the mail whole without any mark of ours. */
+    private String forwardHtml(InboxMessageEntity passed) {
+        String inner;
+        if (passed.bodyHtml != null && !passed.bodyHtml.isBlank()) {
+            inner = MailHtml.withoutMarks(passed.bodyHtml);
+        } else {
+            String whole = passed.bodyText == null ? MailHtml.unescape(passed.snippet)
+                    : passed.bodyText + (passed.quotedText == null ? "" : "\n\n" + passed.quotedText);
+            inner = MailHtml.paragraphs(whole);
+        }
+        StringBuilder head = new StringBuilder();
+        for (String line : forwardHead(passed)) head.append(MailHtml.escape(line)).append("<br>");
+        return "<div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">" + head + "</div><br><br>" + inner + "</div>";
+    }
+
+    /** "Fwd: " in front of a subject, unless it already is a forward's. */
+    static String forwardSubject(String subject) {
+        String bare = subject == null ? "" : subject.strip();
+        if (bare.isEmpty() || ThreadStore.NO_SUBJECT.equals(bare)) return "Fwd:";
+        return bare.toLowerCase(Locale.ROOT).matches("^(fwd?|doorst\\.?|tr|wg)\\s*:.*") ? bare : "Fwd: " + bare;
     }
 
     private static String nullToEmpty(String value) {

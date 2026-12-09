@@ -149,8 +149,9 @@ public class InboxOutbox {
         OutboxDtos.OutboxAnswer repeat = repeated(me, clientId);
         if (repeat != null) return repeat;
         if (!config.outboxEnabled()) throw InboxService.refused(InboxCodes.OUTBOX_OFF, "Versturen met wachttijd staat uit.");
-        if (input.forwardOfMessageId() != null) {
-            throw InboxService.refused(InboxCodes.NOT_SUPPORTED, "Doorsturen kan hier nog niet.");
+        Long forward = input.forwardOfMessageId();
+        if (forward != null && (input.threadId() != null || input.replyToMessageId() != null)) {
+            throw invalid("Doorsturen begint een nieuw gesprek: geef geen threadId of replyToMessageId mee.");
         }
         int hold = input.holdSeconds() == null ? DEFAULT_HOLD_SECONDS : input.holdSeconds();
         if (hold < 0 || hold > MAX_HOLD_SECONDS) throw invalid("holdSeconds moet tussen 0 en 30 liggen.");
@@ -172,12 +173,72 @@ public class InboxOutbox {
             throw InboxService.refused(InboxCodes.TOO_MANY_RECIPIENTS, "Te veel adressen voor één mail (hoogstens 50).");
         }
         List<RemoteMail.Address> bcc = InboxService.recipients(input.bcc(), false);
-        List<RemoteMail.File> files = InboxService.files(uploads);
-        String body = InboxService.body(input.body(), files);
+        List<RemoteMail.File> files = new ArrayList<>(InboxService.files(uploads));
+        String body;
+        String forwardSubject = null;
+        if (forward != null) {
+            /* A forward may go without a note; the mail passed on is its content. Its files come along (25 MB in all
+               with the uploads), read from the mailbox now, before anything is stored. */
+            Passed passed = passed(forward, me);
+            if (input.forwardFiles() == null || input.forwardFiles()) files.addAll(passedFiles(passed, files));
+            body = input.body() == null ? "" : input.body().replace("\r\n", "\n").strip();
+            if (body.length() > MAX_TEXT_CHARS) throw InboxService.refused(InboxCodes.BODY_TOO_LONG, "Het bericht is te lang.");
+            forwardSubject = InboxService.forwardSubject(passed.subject());
+        } else {
+            body = InboxService.body(input.body(), files);
+        }
+        String typedSubject = input.subject() != null && !input.subject().isBlank() ? input.subject() : forwardSubject;
         Planned planned = QuarkusTransaction.requiringNew().call(() -> answer
                 ? new Planned(planAnswer(input, to, cc, bcc, body, quote, signature, who, me), key.text())
-                : new Planned(planStart(input, key, cc, bcc, body, signature, who, me), key.text()));
+                : new Planned(planStart(input, typedSubject, key, cc, bcc, body, signature, who, me).forwarding(forward), key.text()));
         return store(clientId, planned, files, hold, dutch, input.allowDuplicate() != null && input.allowDuplicate(), who, me);
+    }
+
+    /** The mail a forward passes on, as the caller may see it: its mailbox, its Gmail id, its subject, its files. */
+    private record Passed(InboxMailboxEntity mailbox, String remoteId, String subject, List<InboxAttachmentEntity> files) {}
+
+    /** be-contract.md 4.2 forwardOfMessageId: a mail of a mailbox the caller sees, whose body is stored. */
+    private Passed passed(long messageId, String me) {
+        return QuarkusTransaction.requiringNew().call(() -> {
+            InboxMessageEntity mail = InboxMessageEntity.findById(messageId);
+            InboxMailboxEntity mailbox = mail == null ? null : InboxMailboxEntity.findById(mail.mailboxId);
+            if (mailbox == null || !InboxService.visibleTo(mailbox, me)) {
+                throw new InboxRefusal(404, InboxCodes.REPLY_TARGET_GONE, "Het bericht dat je doorstuurt bestaat niet meer.");
+            }
+            if (mail.bodyFetchedAt == null) {
+                /* Without its stored body neither its words nor its files are known here: nothing would be passed on. */
+                throw InboxService.refused(InboxCodes.FORWARD_FILE, "Een bijlage van het doorgestuurde bericht kon niet gelezen "
+                        + "worden. Probeer het zo opnieuw.");
+            }
+            List<InboxAttachmentEntity> files = InboxAttachmentEntity.list("messageId = ?1 and inlinePart = false order by id", mail.id);
+            return new Passed(mailbox, mail.remoteId, mail.subject, files);
+        });
+    }
+
+    /** The forwarded mail's files, read from its mailbox now (never in a transaction); any failure refuses the forward. */
+    private List<RemoteMail.File> passedFiles(Passed passed, List<RemoteMail.File> uploads) {
+        long total = uploads.stream().mapToLong(file -> file.bytes().length).sum();
+        List<RemoteMail.File> files = new ArrayList<>();
+        for (InboxAttachmentEntity attachment : passed.files()) {
+            byte[] bytes;
+            try {
+                bytes = providers.of(passed.mailbox()).attachment(passed.mailbox(), passed.remoteId(), attachment);
+            } catch (RuntimeException unreadable) {
+                if (unreadable instanceof GmailException failure) providers.failed(passed.mailbox().id, failure);
+                throw InboxService.refused(InboxCodes.FORWARD_FILE, "Een bijlage van het doorgestuurde bericht kon niet gelezen "
+                        + "worden. Probeer het zo opnieuw.");
+            }
+            if (bytes == null) {
+                throw InboxService.refused(InboxCodes.FORWARD_FILE, "Een bijlage van het doorgestuurde bericht kon niet gelezen "
+                        + "worden. Probeer het zo opnieuw.");
+            }
+            total += bytes.length;
+            if (total > 25L * 1024 * 1024) {
+                throw InboxService.refused(InboxCodes.FILES_TOO_LARGE, "Bijlagen mogen samen hoogstens 25 MB zijn.");
+            }
+            files.add(new RemoteMail.File(InboxService.fileName(attachment.fileName), InboxService.mimeType(attachment.mimeType), bytes));
+        }
+        return files;
     }
 
     /** An answer: the conversation and the mail answered checked first, with the contract's own sentences. */
@@ -208,10 +269,13 @@ public class InboxOutbox {
                 who, me, body, quote, signature);
     }
 
-    /** A new conversation in the chat written in, planned exactly as the old send plans one (InboxChats.start). */
-    private SendPlan planStart(OutboxDtos.OutboxInput input, InboxChats.Key key, List<RemoteMail.Address> cc,
+    /**
+     * A new conversation in the chat written in, planned exactly as the old send plans one (InboxChats.start). subject:
+     * as typed (a forward's "Fwd: ..." when none was typed); blank: the first line of the text, as always.
+     */
+    private SendPlan planStart(OutboxDtos.OutboxInput input, String subject, InboxChats.Key key, List<RemoteMail.Address> cc,
                                List<RemoteMail.Address> bcc, String body, String signature, ActorRef who, String me) {
-        ChatDtos.ChatSendInput asked = new ChatDtos.ChatSendInput(key.text(), body, null, input.subject(), input.to(),
+        ChatDtos.ChatSendInput asked = new ChatDtos.ChatSendInput(key.text(), body, null, subject, input.to(),
                 input.cc(), input.from(), input.mailboxId());
         InboxService.ChatStart start;
         try {
@@ -220,8 +284,7 @@ public class InboxOutbox {
             throw new InboxRefusal(404, InboxCodes.CHAT_GONE, "Deze relatie bestaat niet (meer).");
         }
         List<RemoteMail.Address> to = inbox.startRecipients(start);
-        String subject = InboxService.subject(start.subject());
-        return inbox.planStart(start, to, cc, bcc, subject, body, who, me, signature);
+        return inbox.planStart(start, to, cc, bcc, InboxService.subject(start.subject()), body, who, me, signature);
     }
 
     /**
@@ -250,6 +313,7 @@ public class InboxOutbox {
                 item.mailboxId = plan.mailboxId();
                 item.threadId = plan.threadId();
                 item.replyToMessageId = plan.replyToMessageId();
+                item.forwardOfMessageId = plan.forwardOfMessageId();
                 item.fromEmail = plan.fromEmail();
                 item.fromName = ThreadStore.cut(plan.fromName(), 200);
                 item.toJson = toJson;

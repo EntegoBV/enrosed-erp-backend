@@ -12,11 +12,12 @@ import java.util.List;
  * threadId: the conversation answered in (null: a new one). replyToMessageId: the mail answered (null: none, a new
  * conversation). quote: the mail answered is quoted under the text. signature: FULL (the mailbox's signature), NAME
  * (the sender's name on its own line) or NONE. partyType/partyId: the relation a new conversation is linked to at once.
+ * forwardOfMessageId: the mail passed on under the text (a forward is always a new conversation); null otherwise.
  */
 public record SendPlan(long mailboxId, String fromEmail, String fromName, List<RemoteMail.Address> to,
                        List<RemoteMail.Address> cc, List<RemoteMail.Address> bcc, String subject, Long threadId,
                        Long replyToMessageId, boolean quote, String signature, String body, String partyType,
-                       Long partyId) {
+                       Long partyId, Long forwardOfMessageId) {
     public static final String FULL = "FULL";
     public static final String NAME = "NAME";
     public static final String NONE = "NONE";
@@ -32,6 +33,12 @@ public record SendPlan(long mailboxId, String fromEmail, String fromName, List<R
     /** The same plan answering in another conversation, another mail (the one the item's mail stands in now). */
     SendPlan answering(Long thread, Long mail) {
         return new SendPlan(mailboxId, fromEmail, fromName, to, cc, bcc, subject, thread, mail, quote, signature, body,
-                partyType, partyId);
+                partyType, partyId, forwardOfMessageId);
+    }
+
+    /** The same plan passing this mail on under the text. */
+    SendPlan forwarding(Long mail) {
+        return new SendPlan(mailboxId, fromEmail, fromName, to, cc, bcc, subject, threadId, replyToMessageId, quote, signature,
+                body, partyType, partyId, mail);
     }
 }
