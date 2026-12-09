@@ -1,0 +1,557 @@
+package be.enrosed.inbox;
+
+import be.enrosed.inbox.gmail.GmailException;
+import be.enrosed.shared.NotFoundException;
+import io.quarkus.narayana.jta.QuarkusTransaction;
+import io.quarkus.runtime.StartupEvent;
+import jakarta.annotation.PreDestroy;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Observes;
+import jakarta.inject.Inject;
+import jakarta.ws.rs.BadRequestException;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.io.MemoryUsageSetting;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.rendering.ImageType;
+import org.apache.pdfbox.rendering.PDFRenderer;
+import org.jboss.logging.Logger;
+
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReadParam;
+import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
+
+/**
+ * Round 9 (be-fast; be-contract.md 6.3, be-build.md 8.2 F9): thumbnails of the pictures and PDFs a mail carries.
+ * The first request reads the file from the mailbox once (outside any transaction), makes both sizes from one decode
+ * (s: the long edge at most 320 px, m: 960 px, never larger than the picture), JPEG at quality 0.8, upright by the
+ * camera's EXIF orientation and on white where it was transparent, and keeps them in inbox_thumb; every later request
+ * is a database read. The picture's own size (upright; a PDF: its first page at 72 dpi) goes on the attachment.
+ *
+ * A file that gets no thumbnail (another type, too large, damaged, more than 40 megapixels, a PDF without pages, a
+ * decode that took too long) is marked NONE on the attachment: final, the clients show a tile. The decoding runs on two
+ * daemon threads of this class, at most two files at a time (a third request waits up to 20 s, then BUSY), each
+ * within a time limit, so a hostile file holds neither a request nor the heap: a picture is decoded with source
+ * subsampling (about 4 megapixels at most), a PDF with a bounded stream cache. Once a day the thumbnails of
+ * attachments that are gone are removed.
+ */
+@ApplicationScoped
+public class MailThumbs {
+    private static final Logger LOG = Logger.getLogger(MailThumbs.class);
+    static final String DONE = "DONE";
+    static final String NONE = "NONE";
+    private static final Set<String> PICTURES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
+    private static final String PDF = "application/pdf";
+    private static final long MAX_PICTURE_BYTES = 20L * 1024 * 1024;
+    private static final long MAX_PDF_BYTES = 10L * 1024 * 1024;
+    /** A picture of more pixels gets no thumbnail (as PhotoRenditionService). */
+    private static final long MAX_PIXELS = 40_000_000L;
+    /** What one decode may hold at most, in pixels, after source subsampling. */
+    private static final long DECODED_PIXELS = 4_000_000L;
+    private static final int SMALL_EDGE = 320;
+    private static final int MEDIUM_EDGE = 960;
+    private static final float QUALITY = 0.8f;
+    private static final long PDF_MILLIS = 6_000;
+    private static final long PICTURE_MILLIS = 10_000;
+    private static final long PERMIT_WAIT_MILLIS = 20_000;
+    /** The scratch memory one PDF may use while it is read. */
+    private static final long PDF_MEMORY = 64L * 1024 * 1024;
+    private static final String BUSY_MESSAGE = "De bijlage kon niet uit de mailbox gelezen worden. Probeer het zo opnieuw.";
+    private static final String NO_THUMB_MESSAGE = "Van dit bestand wordt geen voorbeeld gemaakt.";
+
+    @Inject InboxService inbox;
+    @Inject InboxProviders providers;
+    @Inject InboxConfig config;
+
+    /** Two files decode at a time; a permit is given back when its decode really ended, not when a caller gave up. */
+    private final Semaphore permits = new Semaphore(2);
+    private volatile ScheduledThreadPoolExecutor pool;
+
+    /** Whether a thumbnail can be asked for an attachment (Attachment.thumb, ChatFile.thumb). */
+    static boolean offered(String mimeType, long sizeBytes, String thumbState) {
+        if (NONE.equals(thumbState)) return false;
+        String type = InboxService.mimeType(mimeType);
+        if (PICTURES.contains(type)) return sizeBytes <= MAX_PICTURE_BYTES;
+        return PDF.equals(type) && sizeBytes <= MAX_PDF_BYTES;
+    }
+
+    void schedule(@Observes StartupEvent start) {
+        /* The thumbnails of attachments that are gone, once a day (the first ten minutes after a start). */
+        pool().scheduleWithFixedDelay(this::removeOrphans, 10, 24 * 60, TimeUnit.MINUTES);
+    }
+
+    @PreDestroy
+    void stop() {
+        ScheduledThreadPoolExecutor running = pool;
+        if (running != null) running.shutdownNow();
+    }
+
+    private ScheduledThreadPoolExecutor pool() {
+        ScheduledThreadPoolExecutor running = pool;
+        if (running == null) {
+            synchronized (this) {
+                running = pool;
+                if (running == null) {
+                    int[] number = {0};
+                    running = new ScheduledThreadPoolExecutor(3, task -> {
+                        Thread thread = new Thread(task, "inbox-thumbs-" + (++number[0]));
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+                    running.setRemoveOnCancelPolicy(true);
+                    pool = running;
+                }
+            }
+        }
+        return running;
+    }
+
+    void removeOrphans() {
+        try {
+            long removed = QuarkusTransaction.requiringNew().call(() -> InboxThumbEntity.delete(
+                    "attachmentId not in (select a.id from InboxAttachmentEntity a)"));
+            if (removed > 0) LOG.infof("Inbox: %d thumbnails of attachments that are gone were removed", removed);
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the thumbnails of gone attachments were not removed (%s)", failure.getClass().getSimpleName());
+        }
+    }
+
+    /* ---------------------------------------------------------------- the request */
+
+    /** What the database knows of an attachment the caller may see. */
+    private record Found(InboxMailboxEntity mailbox, String messageRemoteId, InboxAttachmentEntity attachment, byte[] stored) {}
+
+    /** A thumbnail made: both sizes and the picture's own size. */
+    record Made(byte[] small, int smallWidth, int smallHeight, byte[] medium, int mediumWidth, int mediumHeight,
+                int width, int height) {}
+
+    /**
+     * The JPEG bytes of one size ("s" or "m"; null is s) of an attachment's thumbnail. 404 (NotFoundException) when
+     * the attachment is gone or not visible; InboxRefusal NO_THUMB (404) when it gets none, BUSY (409) when the
+     * mailbox cannot give the file now, THUMBS_OFF (409) when the switch is off.
+     */
+    public byte[] thumb(long id, String sizeText) {
+        if (!config.thumbsEnabled()) throw new InboxRefusal(InboxCodes.THUMBS_OFF, "Voorbeelden van bijlagen staan uit.");
+        String size = sizeText == null || sizeText.isBlank() ? InboxThumbEntity.SMALL : sizeText.strip().toLowerCase(Locale.ROOT);
+        if (!InboxThumbEntity.SMALL.equals(size) && !InboxThumbEntity.MEDIUM.equals(size)) {
+            throw new BadRequestException("Kies grootte s of m.");
+        }
+        String me = inbox.me();
+        Found found = QuarkusTransaction.requiringNew().call(() -> {
+            InboxAttachmentEntity attachment = InboxAttachmentEntity.findById(id);
+            if (attachment == null) throw new NotFoundException("Bijlage", id);
+            InboxMessageEntity message = InboxMessageEntity.findById(attachment.messageId);
+            InboxMailboxEntity mailbox = message == null ? null : InboxMailboxEntity.findById(message.mailboxId);
+            if (mailbox == null || !InboxService.visibleTo(mailbox, me)) throw new NotFoundException("Bijlage", id);
+            InboxThumbEntity kept = InboxThumbEntity.findById(key(id, size));
+            if (kept != null) return new Found(mailbox, message.remoteId, attachment, kept.bytes);
+            if (!offered(attachment.mimeType, attachment.sizeBytes, attachment.thumbState)) throw noThumb();
+            return new Found(mailbox, message.remoteId, attachment, null);
+        });
+        if (found.stored() != null) return found.stored();
+        if (!InboxMailboxEntity.CONNECTED.equals(found.mailbox().status)) throw busy();
+        boolean pdf = PDF.equals(InboxService.mimeType(found.attachment().mimeType));
+        boolean permitted;
+        try {
+            permitted = permits.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw busy();
+        }
+        if (!permitted) throw busy();
+        byte[] bytes;
+        try {
+            bytes = read(found, id);
+        } catch (RuntimeException failure) {
+            permits.release();
+            throw failure;
+        }
+        long limit = pdf ? MAX_PDF_BYTES : MAX_PICTURE_BYTES;
+        if (bytes == null || bytes.length == 0 || bytes.length > limit) {
+            permits.release();
+            markNone(id, "the file is empty or larger than its limit");
+            throw noThumb();
+        }
+        /* The permit goes back exactly once: by the decode when it ends, or here when the decode never began. */
+        AtomicBoolean claimed = new AtomicBoolean();
+        Future<Made> work;
+        try {
+            work = pool().submit(() -> {
+                if (!claimed.compareAndSet(false, true)) return null;
+                try {
+                    return pdf ? pdf(bytes) : picture(bytes);
+                } finally {
+                    permits.release();
+                }
+            });
+        } catch (RejectedExecutionException stopping) {
+            permits.release();
+            throw busy();
+        }
+        Made made;
+        try {
+            made = work.get(pdf ? PDF_MILLIS : PICTURE_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException slow) {
+            work.cancel(true);
+            if (claimed.compareAndSet(false, true)) permits.release();
+            markNone(id, "the decode took longer than its limit");
+            throw noThumb();
+        } catch (ExecutionException | CancellationException failed) {
+            Throwable cause = failed.getCause() == null ? failed : failed.getCause();
+            markNone(id, cause.getClass().getSimpleName());
+            throw noThumb();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw busy();
+        }
+        if (made == null) {
+            markNone(id, "no picture came out");
+            throw noThumb();
+        }
+        keep(id, made);
+        return InboxThumbEntity.MEDIUM.equals(size) ? made.medium() : made.small();
+    }
+
+    /** The file from its mailbox, outside any transaction (as InboxService.attachment). */
+    private byte[] read(Found found, long id) {
+        try {
+            return providers.of(found.mailbox()).attachment(found.mailbox(), found.messageRemoteId(), found.attachment());
+        } catch (GmailException failure) {
+            providers.failed(found.mailbox().id, failure);
+            if (failure.code() == GmailException.Code.NOT_FOUND) throw new NotFoundException("Bijlage", id);
+            throw busy();
+        } catch (NotFoundException gone) {
+            throw gone;
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: attachment %d not read for its thumbnail (%s)", id, failure.getClass().getSimpleName());
+            throw busy();
+        }
+    }
+
+    /** Both sizes and the picture's size, once (a second request that made them in the same moment reads the first). */
+    private void keep(long id, Made made) {
+        Supplier<Void> work = () -> {
+            Instant now = Instant.now();
+            put(id, InboxThumbEntity.SMALL, made.small(), made.smallWidth(), made.smallHeight(), now);
+            put(id, InboxThumbEntity.MEDIUM, made.medium(), made.mediumWidth(), made.mediumHeight(), now);
+            InboxAttachmentEntity attachment = InboxAttachmentEntity.findById(id);
+            if (attachment != null) {
+                attachment.width = made.width();
+                attachment.height = made.height();
+                attachment.thumbState = DONE;
+            }
+            return null;
+        };
+        try {
+            try {
+                QuarkusTransaction.requiringNew().call(work::get);
+            } catch (RuntimeException first) {
+                if (!ThreadStore.uniqueViolation(first)) throw first;
+                QuarkusTransaction.requiringNew().call(work::get);
+            }
+        } catch (RuntimeException failure) {
+            /* The answer is made all the same; the next request makes it again. */
+            LOG.warnf("Inbox: the thumbnails of attachment %d were not kept (%s)", id, failure.getClass().getSimpleName());
+        }
+    }
+
+    private static void put(long id, String size, byte[] bytes, int width, int height, Instant now) {
+        if (InboxThumbEntity.findById(key(id, size)) != null) return;
+        InboxThumbEntity row = new InboxThumbEntity();
+        row.thumbKey = key(id, size);
+        row.attachmentId = id;
+        row.thumbSize = size;
+        row.width = width;
+        row.height = height;
+        row.bytes = bytes;
+        row.createdAt = now;
+        row.persist();
+    }
+
+    private void markNone(long id, String why) {
+        LOG.infof("Inbox: attachment %d gets no thumbnail (%s)", id, why);
+        try {
+            QuarkusTransaction.requiringNew().run(() -> {
+                InboxAttachmentEntity attachment = InboxAttachmentEntity.findById(id);
+                if (attachment != null && !DONE.equals(attachment.thumbState)) attachment.thumbState = NONE;
+            });
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: attachment %d not marked (%s)", id, failure.getClass().getSimpleName());
+        }
+    }
+
+    static String key(long id, String size) {
+        return id + ":" + size;
+    }
+
+    private static InboxRefusal noThumb() {
+        return InboxRefusal.gone(InboxCodes.NO_THUMB, NO_THUMB_MESSAGE);
+    }
+
+    private static InboxRefusal busy() {
+        return new InboxRefusal(InboxCodes.BUSY, BUSY_MESSAGE);
+    }
+
+    /* ---------------------------------------------------------------- pictures */
+
+    /** A png, jpeg, gif or webp: decoded once, subsampled to about 4 megapixels at most, turned upright. */
+    static Made picture(byte[] bytes) throws IOException {
+        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            if (input == null) throw new IOException("no image stream");
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) throw new IOException("no reader for this picture");
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0 || (long) width * height > MAX_PIXELS) throw new IOException("too many pixels");
+                ImageReadParam param = reader.getDefaultReadParam();
+                int step = subsampling(width, height);
+                if (step > 1) param.setSourceSubsampling(step, step, 0, 0);
+                BufferedImage decoded = reader.read(0, param);
+                if (decoded == null) throw new IOException("nothing decoded");
+                int orientation = jpegExifOrientation(bytes);
+                BufferedImage upright = orient(onWhite(decoded), orientation);
+                boolean turned = orientation >= 5 && orientation <= 8;
+                return made(upright, turned ? height : width, turned ? width : height);
+            } finally {
+                reader.dispose();
+            }
+        }
+    }
+
+    /**
+     * The subsampling that decodes at most about 4 megapixels and, where the picture allows it, at least twice the
+     * medium edge (the rest is scaled down smoothly).
+     */
+    static int subsampling(int width, int height) {
+        int longEdge = Math.max(width, height);
+        int step = Math.max(1, longEdge / (2 * MEDIUM_EDGE));
+        while ((long) (width / step) * (height / step) > DECODED_PIXELS) step++;
+        return step;
+    }
+
+    /* ---------------------------------------------------------------- PDF */
+
+    /** The first page of a PDF, rendered so its long edge is 960 px; its size at 72 dpi is the "picture's" size. */
+    static Made pdf(byte[] bytes) throws IOException {
+        try (PDDocument document = Loader.loadPDF(bytes, "", null, null,
+                MemoryUsageSetting.setupMainMemoryOnly(PDF_MEMORY).streamCache)) {
+            if (document.getNumberOfPages() < 1) throw new IOException("no pages");
+            PDPage page = document.getPage(0);
+            PDRectangle box = page.getCropBox();
+            float pageWidth = box.getWidth();
+            float pageHeight = box.getHeight();
+            int rotation = ((page.getRotation() % 360) + 360) % 360;
+            if (rotation == 90 || rotation == 270) {
+                float swap = pageWidth;
+                pageWidth = pageHeight;
+                pageHeight = swap;
+            }
+            if (!(pageWidth > 0) || !(pageHeight > 0)) throw new IOException("an empty page");
+            float scale = Math.min(4f, MEDIUM_EDGE / Math.max(pageWidth, pageHeight));
+            BufferedImage rendered = new PDFRenderer(document).renderImage(0, scale, ImageType.RGB);
+            if (Thread.currentThread().isInterrupted()) throw new IOException("stopped");
+            return made(rendered, Math.round(pageWidth), Math.round(pageHeight));
+        }
+    }
+
+    /* ---------------------------------------------------------------- both sizes */
+
+    private static Made made(BufferedImage source, int width, int height) throws IOException {
+        BufferedImage medium = scaled(source, MEDIUM_EDGE);
+        BufferedImage small = scaled(medium, SMALL_EDGE);
+        return new Made(jpeg(small), small.getWidth(), small.getHeight(), jpeg(medium), medium.getWidth(), medium.getHeight(),
+                Math.max(1, width), Math.max(1, height));
+    }
+
+    /** At most edge pixels on the long side, never larger: halved smoothly first, the last step bicubic. */
+    static BufferedImage scaled(BufferedImage source, int edge) {
+        int longEdge = Math.max(source.getWidth(), source.getHeight());
+        if (longEdge <= edge) return source;
+        double factor = (double) edge / longEdge;
+        int targetWidth = Math.max(1, (int) Math.round(source.getWidth() * factor));
+        int targetHeight = Math.max(1, (int) Math.round(source.getHeight() * factor));
+        BufferedImage current = source;
+        while (current.getWidth() / 2 >= targetWidth && current.getHeight() / 2 >= targetHeight) {
+            current = draw(current, current.getWidth() / 2, current.getHeight() / 2, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+        }
+        return draw(current, targetWidth, targetHeight, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+    }
+
+    private static BufferedImage draw(BufferedImage source, int width, int height, Object interpolation) {
+        BufferedImage target = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = target.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, interpolation);
+            graphics.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            graphics.drawImage(source, 0, 0, width, height, null);
+        } finally {
+            graphics.dispose();
+        }
+        return target;
+    }
+
+    /** The picture on white (transparency would turn black in a JPEG). */
+    private static BufferedImage onWhite(BufferedImage source) {
+        if (source.getType() == BufferedImage.TYPE_INT_RGB) return source;
+        BufferedImage target = new BufferedImage(source.getWidth(), source.getHeight(), BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = target.createGraphics();
+        try {
+            graphics.setColor(Color.WHITE);
+            graphics.fillRect(0, 0, source.getWidth(), source.getHeight());
+            graphics.drawImage(source, 0, 0, null);
+        } finally {
+            graphics.dispose();
+        }
+        return target;
+    }
+
+    /** Turned and mirrored as EXIF orientation 1..8 says; 0 or 1: as it is. */
+    static BufferedImage orient(BufferedImage source, int orientation) {
+        if (orientation <= 1 || orientation > 8) return source;
+        int width = source.getWidth();
+        int height = source.getHeight();
+        boolean swap = orientation >= 5;
+        AffineTransform turn = new AffineTransform();
+        switch (orientation) {
+            case 2 -> { turn.translate(width, 0); turn.scale(-1, 1); }
+            case 3 -> { turn.translate(width, height); turn.rotate(Math.PI); }
+            case 4 -> { turn.translate(0, height); turn.scale(1, -1); }
+            case 5 -> { turn.rotate(Math.PI / 2); turn.scale(1, -1); }
+            case 6 -> { turn.translate(height, 0); turn.rotate(Math.PI / 2); }
+            case 7 -> { turn.scale(-1, 1); turn.translate(-height, 0); turn.translate(0, width); turn.rotate(3 * Math.PI / 2); }
+            case 8 -> { turn.translate(0, width); turn.rotate(3 * Math.PI / 2); }
+            default -> { return source; }
+        }
+        BufferedImage target = new BufferedImage(swap ? height : width, swap ? width : height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = target.createGraphics();
+        try {
+            graphics.drawImage(source, turn, null);
+        } finally {
+            graphics.dispose();
+        }
+        return target;
+    }
+
+    private static byte[] jpeg(BufferedImage image) throws IOException {
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+        if (!writers.hasNext()) throw new IOException("no JPEG writer");
+        ImageWriter writer = writers.next();
+        try (ByteArrayOutputStream bytes = new ByteArrayOutputStream(); ImageOutputStream output = ImageIO.createImageOutputStream(bytes)) {
+            writer.setOutput(output);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionQuality(QUALITY);
+            writer.write(null, new IIOImage(image, null, null), param);
+            output.flush();
+            return bytes.toByteArray();
+        } finally {
+            writer.dispose();
+        }
+    }
+
+    /* ------------------------------------------------- EXIF orientation (copied from PhotoRenditionService:208) */
+
+    /** The EXIF orientation of a JPEG (1..8); 1 without one, 0 when it cannot be read. Never throws. */
+    static int jpegExifOrientation(byte[] bytes) {
+        if (bytes == null || bytes.length < 4 || unsigned(bytes[0]) != 0xff || unsigned(bytes[1]) != 0xd8) return 0;
+        int offset = 2;
+        while (offset + 4 <= bytes.length) {
+            while (offset < bytes.length && unsigned(bytes[offset]) == 0xff) offset++;
+            if (offset >= bytes.length) return 1;
+            int marker = unsigned(bytes[offset++]);
+            if (marker == 0xd9 || marker == 0xda) return 1;
+            if (marker == 0x01 || marker >= 0xd0 && marker <= 0xd7) continue;
+            if (offset + 2 > bytes.length) return 0;
+            int length = unsigned(bytes[offset]) << 8 | unsigned(bytes[offset + 1]);
+            if (length < 2 || offset + length > bytes.length) return 0;
+            int payload = offset + 2;
+            int payloadLength = length - 2;
+            if (marker == 0xe1 && payloadLength >= 6 && asciiEquals(bytes, payload, "Exif\0\0")) {
+                return exifOrientation(bytes, payload + 6, payloadLength - 6);
+            }
+            offset += length;
+        }
+        return 1;
+    }
+
+    private static int exifOrientation(byte[] bytes, int tiff, int length) {
+        if (length < 8 || tiff < 0 || tiff + length > bytes.length) return 0;
+        boolean little;
+        if (bytes[tiff] == 'I' && bytes[tiff + 1] == 'I') little = true;
+        else if (bytes[tiff] == 'M' && bytes[tiff + 1] == 'M') little = false;
+        else return 0;
+        if (read16(bytes, tiff + 2, little) != 42) return 0;
+        long ifdRelative = read32(bytes, tiff + 4, little);
+        if (ifdRelative < 8 || ifdRelative > length - 2L) return 0;
+        int ifd = tiff + (int) ifdRelative;
+        int count = read16(bytes, ifd, little);
+        if (count < 0 || ifd + 2L + count * 12L > tiff + length) return 0;
+        for (int index = 0; index < count; index++) {
+            int entry = ifd + 2 + index * 12;
+            if (read16(bytes, entry, little) != 0x0112) continue;
+            if (read16(bytes, entry + 2, little) != 3 || read32(bytes, entry + 4, little) != 1) return 0;
+            int orientation = read16(bytes, entry + 8, little);
+            return orientation >= 1 && orientation <= 8 ? orientation : 0;
+        }
+        return 1;
+    }
+
+    private static int read16(byte[] bytes, int offset, boolean little) {
+        if (offset < 0 || offset + 2 > bytes.length) return -1;
+        return little ? unsigned(bytes[offset]) | unsigned(bytes[offset + 1]) << 8
+                : unsigned(bytes[offset]) << 8 | unsigned(bytes[offset + 1]);
+    }
+
+    private static long read32(byte[] bytes, int offset, boolean little) {
+        if (offset < 0 || offset + 4 > bytes.length) return -1;
+        if (little) {
+            return (long) unsigned(bytes[offset]) | (long) unsigned(bytes[offset + 1]) << 8
+                    | (long) unsigned(bytes[offset + 2]) << 16 | (long) unsigned(bytes[offset + 3]) << 24;
+        }
+        return (long) unsigned(bytes[offset]) << 24 | (long) unsigned(bytes[offset + 1]) << 16
+                | (long) unsigned(bytes[offset + 2]) << 8 | unsigned(bytes[offset + 3]);
+    }
+
+    private static boolean asciiEquals(byte[] bytes, int offset, String value) {
+        byte[] expected = value.getBytes(StandardCharsets.ISO_8859_1);
+        if (offset < 0 || offset + expected.length > bytes.length) return false;
+        for (int index = 0; index < expected.length; index++) if (bytes[offset + index] != expected[index]) return false;
+        return true;
+    }
+
+    private static int unsigned(byte value) {
+        return value & 0xff;
+    }
+}

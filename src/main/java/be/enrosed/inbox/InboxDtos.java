@@ -21,7 +21,19 @@ public final class InboxDtos {
 
     public record ThreadPage(List<ThreadRow> items, String nextCursor) {}
 
-    public record Attachment(long id, String fileName, String mimeType, long sizeBytes, boolean inline) {}
+    /**
+     * Round 9 (be-fast, be-contract.md 6.1): width and height of a picture in pixels (as it stands upright; a PDF: its
+     * first page at 72 dpi), known once its first thumbnail was made, else null; thumb: a thumbnail can be asked
+     * (GET /attachments/{id}/thumb): png, jpeg, gif, webp up to 20 MB or pdf up to 10 MB, and no earlier try failed.
+     */
+    public record Attachment(long id, String fileName, String mimeType, long sizeBytes, boolean inline, Integer width,
+                             Integer height, boolean thumb) {
+        /** An attachment row as the shapes show it. */
+        static Attachment of(InboxAttachmentEntity row) {
+            return new Attachment(row.id, row.fileName, row.mimeType, row.sizeBytes, row.inlinePart, row.width, row.height,
+                    MailThumbs.offered(row.mimeType, row.sizeBytes, row.thumbState));
+        }
+    }
 
     /** erpDocumentId/erpDocumentNumber: the sales document the ERP sent with this mail (MailboxRoute), else null. */
     public record Message(long id, String direction, Address from, List<Address> to, List<Address> cc, Instant sentAt,

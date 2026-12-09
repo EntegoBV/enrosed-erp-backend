@@ -491,12 +491,37 @@ public class ThreadStore {
         thread.urgent = InboxMessageEntity.IN.equals(source.direction) && reading.urgent();
     }
 
-    private String kind(InboxThreadEntity thread, List<InboxMessageEntity> all) {
+    /**
+     * INTERNAL without anyone outside; NOTIFICATION for automatic mail nobody linked and we never wrote in; else a
+     * CONVERSATION. Round 9 (be-fast, "Naar Meldingen"): a conversation without a relation whose every incoming mail
+     * (at least one) comes from a sender someone sent to Meldingen is NOTIFICATION also when we wrote in it. A relation's
+     * conversation is never moved by a sender rule. Package-visible: POST /chat/scope judges the conversations again.
+     */
+    String kind(InboxThreadEntity thread, List<InboxMessageEntity> all) {
         if (thread.participants.isBlank()) return InboxThreadEntity.INTERNAL;
         boolean anyOut = all.stream().anyMatch(row -> InboxMessageEntity.OUT.equals(row.direction));
         boolean allInAutomated = all.stream().filter(row -> InboxMessageEntity.IN.equals(row.direction))
                 .allMatch(row -> row.automated);
         if (thread.partyId == null && !anyOut && allInAutomated) return InboxThreadEntity.NOTIFICATION;
+        if (thread.partyId == null || thread.partyType == null) {
+            boolean anyIn = false;
+            boolean allNotice = true;
+            try {
+                for (InboxMessageEntity row : all) {
+                    if (!InboxMessageEntity.IN.equals(row.direction)) continue;
+                    anyIn = true;
+                    if (!senderRules.notice(row.fromEmail)) {
+                        allNotice = false;
+                        break;
+                    }
+                }
+            } catch (RuntimeException failure) {
+                /* Answered from memory; one that throws counts as no rule. */
+                LOG.warnf("Inbox: the sender rules failed (%s); the store judged by itself", failure.getClass().getSimpleName());
+                allNotice = false;
+            }
+            if (anyIn && allNotice) return InboxThreadEntity.NOTIFICATION;
+        }
         return InboxThreadEntity.CONVERSATION;
     }
 
