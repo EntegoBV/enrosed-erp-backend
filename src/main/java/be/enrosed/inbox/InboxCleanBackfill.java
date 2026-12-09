@@ -193,8 +193,9 @@ public class InboxCleanBackfill {
         return MailChain.split(html, plain, automated, subject, files);
     }
 
+    /** Only the letters and digits: a list mark or a blank line more does not make other words. */
     private static String flat(String text) {
-        return text == null ? "" : text.replaceAll("\\s+", "");
+        return text == null ? "" : MailChain.compact(text);
     }
 
     /* ================================================================== the dry run */

@@ -315,6 +315,7 @@ public final class MailChain {
                 if (BLOCKS.contains(tag) && !current.isEmpty()) emit();
                 if ("br".equals(tag)) emit();
                 if (spaced(element)) gap();
+                if ("li".equals(tag)) bullet = bulletOf(element);
                 if ("img".equals(tag)) {
                     media = true;
                     if (first == null) first = element;
@@ -334,6 +335,7 @@ public final class MailChain {
                     current.append(' ');
                 }
                 if (BLOCKS.contains(tag) && !current.isEmpty()) emit();
+                if ("li".equals(tag)) bullet = null;
                 if (spaced(element)) gapAfter = true;
                 if (quoting(element)) quoteDepth--;
                 if ("pre".equals(tag)) preDepth--;
@@ -347,11 +349,20 @@ public final class MailChain {
                 if (element == document.body() && !current.isEmpty()) emit();
             }
 
+            /** The mark of the list item whose first line is still to come ("• ", "2. "), as a mail program draws it. */
+            private String bullet;
+
             private void append(String value, Node from) {
                 if (value.isEmpty()) return;
                 if (first == null && !ZERO_WIDTH.matcher(value).replaceAll("").isBlank()) {
                     first = from;
                     depth = quoteDepth;
+                    if (bullet != null && current.toString().isBlank()) {
+                        current.setLength(0);
+                        current.append(bullet);
+                        value = value.stripLeading();
+                    }
+                    bullet = null;
                 }
                 current.append(value);
             }
@@ -389,12 +400,28 @@ public final class MailChain {
         return model;
     }
 
+    /** "• " for an item of a list, its number for an item of a numbered list ("3. ", from the list's start). */
+    static String bulletOf(Element item) {
+        Element list = item.parent();
+        if (list == null || !"ol".equals(list.tagName())) return "• ";
+        int number = 1;
+        String start = list.attr("start").strip();
+        if (start.matches("\\d{1,4}")) number = Integer.parseInt(start);
+        for (Element sibling : list.children()) {
+            if (sibling == item) break;
+            if ("li".equals(sibling.tagName())) number++;
+        }
+        return number + ". ";
+    }
+
     /**
      * A paragraph with the space a browser puts around it: a p, except Outlook's (class Mso…, whose style sets no
-     * margin; Outlook writes an empty paragraph for a blank line) and one whose style takes the margin away.
+     * margin; Outlook writes an empty paragraph for a blank line), one in a list item, and one whose style takes the
+     * margin away.
      */
     static boolean spaced(Element element) {
         if (!"p".equals(element.tagName())) return false;
+        if (element.parent() != null && "li".equals(element.parent().tagName())) return false;
         if (element.className().startsWith("Mso") || element.className().contains(" Mso")) return false;
         String style = element.attr("style").toLowerCase(Locale.ROOT).replace(" ", "");
         return !(style.contains("margin:0") || style.contains("margin-top:0") && style.contains("margin-bottom:0"));
@@ -1477,10 +1504,15 @@ public final class MailChain {
         return false;
     }
 
-    /** How the "nothing lost" check compares lines: quote marks and angle brackets as spaces, spaces collapsed. */
+    /**
+     * How the "nothing lost" check compares lines: quote marks and angle brackets as spaces, spaces collapsed, a list
+     * mark in front left out (the HTML's "• " is the plain part's "- ").
+     */
     private static String checkFlat(String text) {
-        return flat(text.replace('>', ' ').replace('<', ' '));
+        return LIST_MARK.matcher(flat(text.replace('>', ' ').replace('<', ' '))).replaceFirst("");
     }
+
+    private static final Pattern LIST_MARK = Pattern.compile("^(?:[•\\-*·◦▪]|\\d{1,4}[.)])\\s+");
 
     /** Spaces (also no-break and zero-width ones) collapsed, stripped. */
     static String flat(String text) {
