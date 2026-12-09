@@ -5083,3 +5083,59 @@ contract and the build plan) lives outside this repository, in Emre's round-9 wo
   `INBOX_THUMBS_ENABLED` (true), `INBOX_LEGS_ENABLED` (false), `INBOX_LEGS_REFILE` (false),
   `INBOX_LEGS_REFILE_BATCH` (100).
 - `InboxChats.Shell`, `Search` and `mailSql` are package-visible for the packages that read pages and search one chat.
+
+## Inbox round 9: instant clients (be-fast, 2026-12-10)
+
+What a round-9 client (the new web, the native Enrosed Mail app) uses to stay fast. Every flag defaults to the answer of
+before (checked: 206 answers of the round-8 build and of this one equal, apart from the new fields). Capability words
+`fast` (always) and `thumbs` (`INBOX_THUMBS_ENABLED`).
+
+- **GET /chat flags** (`InboxChats.detail`): `bodies` 0..100 (default 12; at most 12 while `html` is on), `html=0`
+  (no `bodyHtml`: the bodies read selects `case when bodyHtml is null` for `ChatMessage.hasHtml`, never the HTML
+  itself), `files=1` (attachments of every mail whose body is stored, shells too), `thread` (one conversation of the
+  chat; another is a 400). `POST /chat/bodies?html=0` the same. `hasHtml` is the `MessageFast` part.
+- **Stamps**: `stamp` on GET /chat and GET /chats (present even without a value: Quarkus REST hands an empty query
+  value over as null, so the resource asks `UriInfo` whether the flag is there). The stamp is the first 8 bytes of the
+  SHA-256 of the answer as the injected `ObjectMapper` writes it; equal to the one sent: 204. It digests the whole
+  answer, so a changed answer is never a 204 (an empty chat always answers 200: its row says "now").
+  `GET /summary?token=`: `InboxService.summary(known)` computes the change token from the cheap reads first and answers
+  null (204) before the four counts, the due tasks and the chats' figures (7 statements instead of 14). The token also
+  holds the server's offer (capabilities, Claude on or off, the staff accounts), so a 204 never hides a change of
+  configuration; its value therefore changed once in round 9.
+- **Counts** (`Summary.counts`, `InboxChats.Counts`): the same two grouped statements count every filter of the lists
+  (people all/unread/toAnswer/starred/archived, Meldingen all/unread); each equals the rows GET /chats pages through.
+- **ChatRow** (`RowFast`): `changedAt` (newest `updated_at` of the chat's conversations and of its `inbox_chat` row:
+  `grouped` and `listSql` read them), `pinned`, `scopeRule`. A row among the Meldingen never says `toAnswer` (also when
+  a conversation was open before its sender went "Naar Meldingen").
+- **Pin** (`POST /chat/pin`, `inbox_chat.pinned_at/pinned_by`): for the team, at most three (`PIN_LIMIT`); `follow`
+  moves a pin with its chat when the key changes. `GET /chats?withPinned=true` (first page, people, ALL, no q/kind/
+  mailboxId) answers the pinned rows, oldest pin first, without the Afgehandeld ones and without chats the caller does
+  not see.
+- **reopen** on `POST /chat/reminder` (`on: null`): the conversations that waited for a day become OPEN.
+- **"Naar Meldingen"** (`POST /chat/scope`, `inbox_sender_rule`, `SenderRules`): address chats only (`LINKED`
+  otherwise). The rule flags the sender's incoming mails (`automated`; taking it away judges them again from the stored
+  labels and the address: header signals such as List-Unsubscribe are not stored, so such a mail then counts as a
+  person's) and judges their conversations again with `ThreadStore.kind`, which since round 9 also makes a conversation
+  without a relation NOTIFICATION when every incoming mail is from a NOTICE sender, also when we wrote in it.
+  `SenderRules` answers from memory (the table read at most every 30 s in its own transaction, never inside a store's);
+  the rule being stored is told to it for that thread (`storing`), because the store's judgement runs before the commit.
+- **Search and files of one chat**: `ChatSearch` (`GET /chat/search`: `InboxChats.mailSql` per word, newest first,
+  total up to 500, excerpts from the text, else from the earlier mails), `ChatFiles` (`GET /chat/files`: real files of
+  stored mails, newest first, cursor `sentAt|attachment id`). Their chat condition is `ChatSearch.chatSql/chatHql`, the
+  twin of `InboxChats.of`.
+- **Attachments**: `Attachment` gains `width`, `height`, `thumb` (`MailThumbs.offered`: png, jpeg, gif, webp up to
+  20 MB, pdf up to 10 MB, not `thumb_state` NONE). `GET /attachments/{id}?cache=1` (private, a year, immutable, Vary
+  Authorization) and `inline=1` (inline only for the five served types; html, svg and the rest stay attachment and
+  octet-stream). Its 409 carries code `BUSY`.
+- **Thumbnails** (`MailThumbs`, `GET /attachments/{id}/thumb?size=s|m`, `inbox_thumb`): the file is read from the
+  mailbox once, outside a transaction; one decode makes both sizes (320 and 960 px on the long edge, never larger),
+  JPEG 0.8, upright by EXIF, on white. At most two decodes at a time and one WebP or PDF; 6 s (PDF) and 10 s (pictures)
+  limits; pictures with source subsampling (about 4 megapixels decoded at most, refused above 40 megapixels). **Trap:**
+  the WebP decoder the backend ships (TwelveMonkeys 3.12) cannot subsample and holds the whole frame (about 30 MB of
+  heap per megapixel of a lossy WebP; 12 megapixels ran out of a 256 MB heap): a WebP above Full HD (2.1 megapixels)
+  gets no thumbnail. PDFs: page 1 with PDFBox, its pictures subsampled while drawn, a 64 MB stream cache. A failure marks
+  the attachment NONE (final: the client shows a tile); BUSY when the mailbox cannot give the file now. Orphans (gone
+  attachments) are deleted once a day; a removed mailbox deletes its thumbnails first.
+- **CORS**: `quarkus.http.cors.access-control-max-age=2H` (a browser keeps a preflight answer two hours). Response
+  compression is not on: it is fixed at build time and waits until someone has seen whether Railway's edge compresses
+  (a page of 40 text bodies is 67 kB, about 3 kB gzipped).
