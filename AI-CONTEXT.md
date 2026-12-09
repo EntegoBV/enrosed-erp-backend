@@ -5083,3 +5083,57 @@ contract and the build plan) lives outside this repository, in Emre's round-9 wo
   `INBOX_THUMBS_ENABLED` (true), `INBOX_LEGS_ENABLED` (false), `INBOX_LEGS_REFILE` (false),
   `INBOX_LEGS_REFILE_BATCH` (100).
 - `InboxChats.Shell`, `Search` and `mailSql` are package-visible for the packages that read pages and search one chat.
+
+## Inbox round 9: clean (be-clean, 2026-12-09)
+
+One mail, only the writer's words: a bubble shows what this person wrote in this mail; the earlier mails it carries
+come apart, the signature block and a legal footer are taken off. Capability word `clean` (always on).
+
+- **`MailChain.split(html, plain, automated, subject, hasFiles)`** (pure, never throws, linear): reads the sanitised HTML
+  into lines (blocks and br end a line, like `MailHtml.textOf`, plus: whitespace between blocks is no line, Outlook's
+  `<p>&nbsp;</p>` is a blank line, a `<p>` outside Outlook's `Mso` classes stands apart, list items keep "• " or their
+  number, `<pre>` keeps its lines, quoting blockquotes and `>` marks give a depth). One detector for HTML and text: a
+  program's container (`QUOTE_BOXES`: gmail_quote, divRplyFwdMsg, appendonsend, blockquote type=cite, moz-cite-prefix,
+  yahoo_quoted, protonmail_quote, the Outlook mobile containers, also with OWA's `x_` prefix), a header block
+  (`MailWords.LABELS`, three labels, From among the first three, a Sent line with a clock time or a Subject with an
+  address), a separator with "Original Message" or forward words (a bare line of dashes only when a header or an
+  attribution follows), an attribution line (a known verb or an address over a quote; wrapped over up to three lines
+  only when its first line holds a date or an address), a `>` block. Automatic mail: containers only. The first
+  boundary cuts; every further one starts the next part (at most 12, 8,000 characters each, 60,000 together).
+- **States.** `SPLIT`; `NONE` (no earlier mail); `INTERLEAVED` (own text under a deeper quote at the writer's level, or
+  own words pointing down, "zie hieronder", in a reply; a sign-off or signature alone under the quote is not an
+  answer); `WHOLE` (automatic mail without a container; nothing left of a reply without files; the "nothing lost"
+  check failed; any exception). INTERLEAVED and WHOLE take nothing off and leave the HTML as it came.
+- **Old fields keep their meaning.** A reply: `bodyText`/`quotedText` from the plain part cut where the HTML's boundary
+  line stands in it (the underscore line above it included), else from the HTML's text; `hasQuote` exactly when
+  something folds. A forward is content: whole `bodyText`, `quotedText` null, no `data-inbox-quote`.
+- **Stored HTML.** Everything from the boundary on sits in `data-inbox-rest` wrappers, one per ancestor level (a div,
+  a span inside a p or inline element, the attribute on the rows themselves inside table or list structure, so a
+  browser never moves a wrapper); `data-inbox-quote` on them only for a reply (the live web hides exactly that); an `<hr>`
+  right before the boundary goes with it; `data-inbox-part`, `-signature`, `-footer` mark the rest. `MailChain.unmarked`
+  undoes our marks (the clean pass splits from it).
+- **`MailSignature`**: a program's signature block; a `-- ` line; a device line in the last six lines; contact lines
+  under the closing (`MailWords.CLOSINGS`, the closing and up to two name lines right under it stay). Legal footer:
+  trailing paragraphs, the first of 120+ characters with two marker phrases of one language, after a closing or a
+  contact line. Never when no own words would remain.
+- **`CleanStore`** (a `StoreListener`): keeps `in_reply_to`; on a store with new mail or a new body it matches the parts
+  (`chain_json`: `mid`, `lm` local mail, `fc` oldest carrier of the same unmatched part = `repeat` for later ones) by
+  Message-ID (In-Reply-To, then References from the newest back; the native look-up repeats `length(...) <= 400`) when
+  the sender or the first words fit, else within the conversation when both fit. A matched part that holds clearly more
+  words than its mail turns the carrier INTERLEAVED (an answer typed inside an Outlook quote cannot hide).
+- **`ChatClean`**: `MessageClean` for every mail of a page (shell: texts null, chain [], rich false; a body stored before
+  round 9: own text = body text, state null), `ChainPart` with `messageId`/`chatKey` only for visible mailboxes (a
+  loose part's Message-ID is looked up again, sender test included), `startsThread`, `subjectLine`, `inReplyToId`.
+  The row: `thread.preview`/`preview_kind` written in `ThreadStore.aggregate` (TEXT, FILES "name +2", SUBJECT, EMPTY;
+  LONG = TEXT over 400 characters, which may show Claude's line as SUMMARY), cut to 240 bytes (`MailChain.fit`: the local
+  databases are SQL_ASCII and count bytes; a preview that did not fit stopped a store once). `hasHtml` is be-fast's.
+- **Readers**: Claude reads and translates `ChatClean.readable` (own text; a short note with the forwarded mail);
+  signature finds read `withSignature`; the push banner says the row's words; search looks in `quoted_text` only for
+  mail with an unmatched part (`chain_loose`), the excerpt coming from there when it holds more of the words.
+- **Clean pass** (`InboxCleanBackfill`, `INBOX_CLEAN_BACKFILL`, off): newest first, `INBOX_CLEAN_BACKFILL_BATCH` rows and
+  20 MB of HTML a minute, from the stored columns only; `POST /api/inbox/maintenance/clean {limit}` by hand;
+  `GET /api/inbox/maintenance/clean?dry=n` numbers only; at every start while the pass is off one log line with the
+  dry run of the newest 50. A refused row keeps its columns and becomes WHOLE; a kept translation goes only when the
+  own words differ from the old body text. `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
+- Checks live outside the repository (the round-9 work folder): the driver over the fixture mails, the walk section
+  `clean`, an HTML check of the marks.
