@@ -174,7 +174,7 @@ public class ProductChannelPriceService {
         return locationPrice(point, entry, general);
     }
 
-    private static Price locationPrice(StockLocationEntity point, ProductTicaLocationPriceEntity latest, Price general) {
+    static Price locationPrice(StockLocationEntity point, ProductTicaLocationPriceEntity latest, Price general) {
         boolean inherited = latest == null || latest.inherited;
         return new Price("TICA", inherited ? general.priceExclVat() : latest.priceExclVat,
                 inherited ? general.source() : "MANUAL", inherited ? general.unit() : unit(latest.unit),
@@ -276,7 +276,7 @@ public class ProductChannelPriceService {
     }
 
     private static Unit unit(String value) { return value == null ? null : Unit.valueOf(value); }
-    private static Price dto(ProductChannelPriceEntity row) {
+    static Price dto(ProductChannelPriceEntity row) {
         Effective effective = effective(row);
         return new Price("TICA", effective.price(), effective.source(), unit(effective.unit()),
                 row == null ? null : row.observedPrice, row == null ? null : unit(row.observedUnit),
