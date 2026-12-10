@@ -5300,3 +5300,53 @@ said as such.
   go and the row stays as a tombstone of its client id (a repeat after a month answers it; the mail keeps its
   `clientId`). Several servers: sendAt and the claim use each JVM's clock (NTP assumed).
 - **Rollback**: `docs/operations/gmail-inbox.md` section 14 (switch off, no HELD or SENDING row left, then the build).
+
+## Inbox round 9: filing per correspondent, "legs" (be-legs, 2026-12-10)
+
+Emre: "Google wired ook soms mails onderelkaar die moetten ook appart komen." One reading of it: a Gmail conversation in
+which several people wrote stood whole in one chat (the customer's mails moved to the carrier's chat when the carrier
+answered last). Behind `INBOX_LEGS_ENABLED` (off until Emre says so) each mail stands in the chat of who wrote it
+(incoming) or who it was written to (outgoing), and the conversation stays one conversation in Gmail.
+
+- **A leg is an ordinary `inbox_thread` row**: one Gmail conversation can have one row per correspondent. `leg` is null
+  for a conversation of one row (nearly all; exactly the row of before), else the chat key of that row's person on
+  every row of the conversation; `inbox_message.peer_email` is who a mail is with. The unique key is the index
+  `ux_inbox_thread_remote_leg` on `(mailbox_id, remote_id, coalesce(leg, ''))`; the entity names only a plain index (a
+  schema "update" must never put `uk_inbox_thread_remote` back; a dev-only start-up step drops it from H2). Chat keys,
+  `KEY_SQL`, the list, counts and every chat action are unchanged: they already work per row.
+- **The filing** (`LegFiling` decides, `ThreadStore` writes): peer of a mail (incoming its From; outgoing the sender of
+  the mail it answers when that sender is in its To/Cc, else its first To, else its first Cc that is not ours; "" for
+  none); home of a peer (a row someone linked by hand, or the reading while its party exists, keeps its people; else
+  the address's party, the domain's party, else the address chat); adoption (with exactly one relation among the homes,
+  an unknown peer at a public domain or the relation's own stays with it; strangers at another company get their own
+  chat; without a relation every address is a chat); a mail without a peer goes with the mail it answers. One group:
+  one row, leg null, `store` runs as before round 9 (several rows first merge into the oldest: more open state, earlier
+  reminder, assignee, notes, tasks and outbox items kept). Several: each group keeps the row holding most of its mails
+  (a row linked by hand only for its own chat), else a new row that starts with the state of the row its mails came
+  from; groups whose rows would land in one chat after all (a document number in the subject) are one. Legs that change
+  are parked on `~<id>` first so the unique index never sees two rows on one key. Then per row: aggregate (a leg's
+  counterpart: its newest incoming sender, else its newest outgoing mail's peer), `applyParty` (a leg looks at its
+  counterpart and peers only, never at To/Cc-only addresses), kind, state, insights, the listeners, the push.
+- **Fails safe**: a plan that throws is logged by row id and the conversation stays one row; a store with filing that
+  fails is stored once more as one row (`storeInNewTransaction`) and marked (`peer_email = ''`) so the refile pass does
+  not take it up again and again. Filing only ever moves a mail between rows of its own Gmail conversation.
+- **Switching moves no stored mail by itself**: with the switch on a conversation is filed when it is stored (new mail)
+  or by the refile pass; a party change (relink, the rematcher, saved/removed parties, the reading's link, the prospect
+  conversion) refiles a conversation only when it has legs or was filed before (its mails have peers), and only with
+  the switch on. With the switch off legs merge at their next store or in the pass. `ThreadStore.refiles` says which.
+- **The refile pass** (`InboxLegsRefile`, `INBOX_LEGS_REFILE`, 100 a minute, no Gmail call): switch on, the
+  conversations with two or more outside addresses that were not filed (a mail without `peer_email`); switch off, the
+  conversations with legs. By hand `POST /api/inbox/maintenance/refile {limit}` → `{done, changed, left}`; dry run
+  `GET …/refile?dry=n` (numbers only, run in a transaction that is rolled back); a log line of the dry run's totals at
+  every start while filing is on and the pass is off.
+- **Callers** (be-build.md 9.1 L3 to L5): `afterSend` takes the row the sent mail stands in; a conversation Gmail lost
+  goes with all its rows (`deleteConversation`: sync, chat bodies, the old detail); `readHere` and `asRead` look at every
+  row of the Gmail conversation; a legged row tells Gmail its read and star per mail (`messages/batchModify`), never
+  per conversation, also in the echo's fallback; an answer from a legged row takes `replySubject` of its newest mail's
+  own subject (a leg can start at "Fwd:"); the mailbox's conversation count counts Gmail conversations.
+- **What the clients get** (be-contract.md 7): capability `legs` (follows the switch), `ChatMessage.spansChats` on every
+  mail (`ChatLegs`: one read per page, only when a row has a leg), `GET /api/inbox/threads/{id}/whole` →
+  `{items: [{chatKey, chatName, message}]}` (`InboxLegsResource`, shells, oldest first). An answer from a leg goes to
+  that leg's person with the others of the mail answered in copy, and threads in Gmail as always (the row's
+  `remoteId`, In-Reply-To, References).
+- **Rollback**: `docs/operations/gmail-inbox.md` section 15 (switch off, the pass until nothing is left, then the build).
