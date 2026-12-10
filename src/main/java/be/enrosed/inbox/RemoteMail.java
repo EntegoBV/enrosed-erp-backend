@@ -33,20 +33,30 @@ public final class RemoteMail {
 
     /**
      * A mail to send, provider-neutral. The Gmail provider turns it into MIME; the example mailbox stores it. bcc: the
-     * office copy of an ERP customer mail (MailboxRoute); empty for mail written in the mail app.
+     * office copy of an ERP customer mail (MailboxRoute), or the blind copies of a mail sent through the outbox (round
+     * 9); empty otherwise. messageId (round 9): the Message-ID the mail leaves with ("&lt;r9.uuid@domain&gt;"), so a send
+     * whose outcome is unknown can be found again in a sync; null: the mail library makes one up, as before.
      */
     public record Outgoing(String fromName, String fromEmail, List<Address> to, List<Address> cc, List<Address> bcc,
                            String subject, String text, String html, List<File> files, String inReplyTo,
-                           String references, String threadRemoteId) {
+                           String references, String threadRemoteId, String messageId) {
         public Outgoing {
             bcc = bcc == null ? List.of() : List.copyOf(bcc);
+        }
+
+        /** Without a Message-ID of our own (the ERP's customer mail, the old endpoints). */
+        public Outgoing(String fromName, String fromEmail, List<Address> to, List<Address> cc, List<Address> bcc,
+                        String subject, String text, String html, List<File> files, String inReplyTo,
+                        String references, String threadRemoteId) {
+            this(fromName, fromEmail, to, cc, bcc, subject, text, html, files, inReplyTo, references, threadRemoteId, null);
         }
 
         /** Mail written in the mail app: no blind copy. */
         public Outgoing(String fromName, String fromEmail, List<Address> to, List<Address> cc, String subject,
                         String text, String html, List<File> files, String inReplyTo, String references,
                         String threadRemoteId) {
-            this(fromName, fromEmail, to, cc, List.of(), subject, text, html, files, inReplyTo, references, threadRemoteId);
+            this(fromName, fromEmail, to, cc, List.of(), subject, text, html, files, inReplyTo, references, threadRemoteId,
+                    null);
         }
     }
 

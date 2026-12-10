@@ -118,7 +118,9 @@ public class DemoProvider implements MailProvider {
         headers.put("to", join(mail.to()));
         if (!mail.cc().isEmpty()) headers.put("cc", join(mail.cc()));
         headers.put("subject", mail.subject());
-        headers.put("message-id", "<" + UUID.randomUUID() + "@demo.enrosed.test>");
+        /* Round 9: an outbox mail keeps the Message-ID the server gave it, as Gmail would. */
+        headers.put("message-id", mail.messageId() != null && !mail.messageId().isBlank() ? mail.messageId()
+                : "<" + UUID.randomUUID() + "@demo.enrosed.test>");
         if (mail.inReplyTo() != null) headers.put("in-reply-to", mail.inReplyTo());
         if (mail.references() != null) headers.put("references", mail.references());
         List<RemoteMail.Part> parts = new ArrayList<>();

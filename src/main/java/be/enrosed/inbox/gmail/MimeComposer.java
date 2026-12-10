@@ -26,7 +26,9 @@ public final class MimeComposer {
 
     public static byte[] build(RemoteMail.Outgoing mail) {
         try {
-            MimeMessage message = new MimeMessage(SESSION);
+            /* Round 9: a mail of the outbox leaves with the Message-ID the server gave it (found again in a sync). */
+            MimeMessage message = mail.messageId() == null || mail.messageId().isBlank() ? new MimeMessage(SESSION)
+                    : new OwnIdMessage(SESSION, oneLine(mail.messageId()));
             message.setFrom(new InternetAddress(mail.fromEmail(), mail.fromName(), "UTF-8"));
             message.setRecipients(Message.RecipientType.TO, addresses(mail.to()));
             if (!mail.cc().isEmpty()) message.setRecipients(Message.RecipientType.CC, addresses(mail.cc()));
@@ -70,6 +72,24 @@ public final class MimeComposer {
             return out.toByteArray();
         } catch (MessagingException | IOException failure) {
             throw new GmailException(GmailException.Code.FAILED);
+        }
+    }
+
+    /**
+     * A message whose Message-ID is ours: saveChanges() asks updateMessageID() for one, and without this jakarta.mail
+     * writes a random one of its own (what every other mail still gets).
+     */
+    private static final class OwnIdMessage extends MimeMessage {
+        private final String id;
+
+        OwnIdMessage(Session session, String id) {
+            super(session);
+            this.id = id;
+        }
+
+        @Override
+        protected void updateMessageID() throws MessagingException {
+            setHeader("Message-ID", id);
         }
     }
 

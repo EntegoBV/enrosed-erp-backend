@@ -305,6 +305,10 @@ public class InboxMailboxService {
     static void deleteRows(long mailboxId) {
         /* Waits for a store that is running for this mailbox (it holds a shared lock) and keeps new ones out. */
         InboxMailboxEntity.findById(mailboxId, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        /* Round 9 (be-send): the outbox of this mailbox first, its files then its items; a held mail cannot leave from a
+           mailbox that is gone (the worker's claim finds nothing). */
+        InboxOutboxFileEntity.delete("outboxId in (select o.id from InboxOutboxEntity o where o.mailboxId = ?1)", mailboxId);
+        InboxOutboxEntity.delete("mailboxId", mailboxId);
         /* Round 9 (be-fast): the thumbnails of the mailbox's attachments go first (they name the attachments). */
         InboxThumbEntity.delete("attachmentId in (select a.id from InboxAttachmentEntity a where a.messageId in"
                 + " (select m.id from InboxMessageEntity m where m.mailboxId = ?1))", mailboxId);

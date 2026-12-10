@@ -1043,6 +1043,8 @@ public class InboxService {
      * of sender this is the old endpoint: the recipients as given, the mailbox's own address. A chat (choice set) may
      * leave the recipients out for the conversation's own, and sends as one of the mailbox's identities. Whoever names
      * the To gets exactly the copies named with it: the conversation's own copies only go along when nobody chose.
+     * Round 9: planned, composed and delivered in one go (planAnswer, compose, deliver), so this is the mail it always
+     * sent: the conversation's newest mail answered and quoted, the mailbox's full signature, no blind copy.
      */
     Outcome answer(long id, List<String> toTyped, List<String> ccTyped, String bodyTyped, List<Upload> uploads,
                    String stateTyped, LocalDate followUpOn, SenderChoice choice) {
@@ -1057,33 +1059,9 @@ public class InboxService {
         String requested = stateTyped == null ? InboxThreadEntity.WAITING : state(stateTyped);
         record Prepared(InboxMailboxEntity mailbox, RemoteMail.Outgoing mail, String subject) {}
         Prepared prepared = QuarkusTransaction.requiringNew().call(() -> {
-            InboxThreadEntity thread = visibleThread(id, me);
-            InboxMailboxEntity mailbox = sendableMailbox(thread.mailboxId, me);
-            InboxMessageEntity newest = InboxMessageEntity.<InboxMessageEntity>find(
-                    "threadId = ?1 order by sentAt desc, id desc", id).firstResult();
-            List<RemoteMail.Address> sendTo = to;
-            List<RemoteMail.Address> sendCc = cc;
-            if (sendTo == null) {
-                Recipients usual = replyRecipients(thread, newest == null ? null : MailHead.of(newest), store.own());
-                sendTo = sendable(usual.to(), Set.of());
-                if (sendTo.isEmpty()) throw new BusinessRuleException("Kies eerst een adres.");
-                Set<String> taken = sendTo.stream().map(RemoteMail.Address::email).collect(Collectors.toSet());
-                sendCc = sendCc == null ? sendable(usual.cc(), taken)
-                        : sendCc.stream().filter(address -> !taken.contains(address.email())).toList();
-            }
-            From from = !chat ? new From(mailbox.email, fromName(mailbox, who))
-                    : sender(mailbox, choice.address() == null || choice.address().isBlank()
-                            ? defaultSender(mailbox, wroteTo(mailbox, id), me) : choice.address(), who);
-            String subject = ThreadStore.replySubject(thread.subject);
-            String signature = mailbox.signatureText;
-            String text = textBody(body, signature) + (newest == null ? "" : "\n\n" + quoteText(newest));
-            String html = htmlBody(body, signature) + (newest == null ? "" : quoteHtml(newest));
-            String references = newest == null ? null : (nullToEmpty(newest.referencesHeader) + " "
-                    + nullToEmpty(newest.rfcMessageId)).strip();
-            RemoteMail.Outgoing mail = new RemoteMail.Outgoing(from.name(), from.email(), sendTo, sendCc, subject,
-                    text, html, files, newest == null ? null : newest.rfcMessageId,
-                    references == null || references.isBlank() ? null : references, thread.remoteId);
-            return new Prepared(mailbox, mail, subject);
+            SendPlan plan = planAnswer(id, null, to, cc, List.of(), choice, who, me, body, true, SendPlan.FULL);
+            InboxMailboxEntity mailbox = InboxMailboxEntity.findById(plan.mailboxId());
+            return new Prepared(mailbox, compose(plan, mailbox, files, null), plan.subject());
         });
         RemoteMail.Sent sent = send(prepared.mailbox(), prepared.mail());
         Outcome outcome = afterSendSafely(() -> retryOnUniqueViolation(() ->
@@ -1094,15 +1072,163 @@ public class InboxService {
         return outcome;
     }
 
-    /** The addresses of a conversation's usual recipients that a mail can go to, none of those already taken. */
+    /**
+     * Round 9 (be-build.md 7.2 S2): an answer as it is to leave, in the caller's transaction: every refusal and every
+     * choice is made here. replyToMessageId: the mail answered, already checked to stand in this conversation (null:
+     * the conversation's newest mail at this moment, as the old endpoints always did); it fixes the quote, the reply
+     * headers and the usual recipients (decision 6: its sender, or the Reply-To it names, with everyone else of it in
+     * copy; after a mail of ours the same people again). to null: those usual recipients (cc null: its usual copies;
+     * else the copies named, without the To). choice null: the old endpoint (the mailbox's own address). The subject
+     * is the conversation's with a reply mark, or with replyToMessageId that mail's own. bcc: never filled in here; an
+     * address already in To or Cc is not sent a blind copy too. signature: FULL, NAME, NONE, or AUTO (FULL when the
+     * conversation holds no mail of ours yet, else NAME).
+     */
+    SendPlan planAnswer(long threadId, Long replyToMessageId, List<RemoteMail.Address> to, List<RemoteMail.Address> cc,
+                        List<RemoteMail.Address> bcc, SenderChoice choice, ActorRef who, String me, String body,
+                        boolean quote, String signature) {
+        InboxThreadEntity thread;
+        try {
+            thread = visibleThread(threadId, me);
+        } catch (NotFoundException gone) {
+            throw new InboxRefusal(404, InboxCodes.THREAD_GONE, gone.getMessage());
+        }
+        InboxMailboxEntity mailbox = sendableMailbox(thread.mailboxId, me);
+        InboxMessageEntity answered = replyToMessageId == null ? newestOf(thread.id) : InboxMessageEntity.findById(replyToMessageId);
+        if (replyToMessageId != null && (answered == null || !answered.threadId.equals(thread.id))) {
+            throw new InboxRefusal(404, InboxCodes.REPLY_TARGET_GONE, "Het bericht waarop je antwoordt bestaat niet meer.");
+        }
+        List<RemoteMail.Address> sendTo = to;
+        List<RemoteMail.Address> sendCc = cc;
+        if (sendTo == null) {
+            Recipients usual = replyRecipients(thread, answered == null ? null : MailHead.of(answered), store.own());
+            sendTo = sendable(usual.to(), Set.of());
+            if (sendTo.isEmpty()) throw refused(InboxCodes.NO_RECIPIENT, "Kies eerst een adres.");
+            Set<String> taken = sendTo.stream().map(RemoteMail.Address::email).collect(Collectors.toSet());
+            sendCc = sendCc == null ? sendable(usual.cc(), taken)
+                    : sendCc.stream().filter(address -> !taken.contains(address.email())).toList();
+        }
+        From from;
+        if (choice == null) {
+            from = new From(mailbox.email, fromName(mailbox, who));
+        } else {
+            String wrote = replyToMessageId != null && InboxMessageEntity.IN.equals(answered.direction)
+                    ? wroteTo(mailbox, answered.toJson, answered.ccJson) : null;
+            from = chosenSender(mailbox, choice.address() == null || choice.address().isBlank()
+                    ? defaultSender(mailbox, wrote != null ? wrote : wroteTo(mailbox, thread.id), me) : choice.address(), who);
+        }
+        String subject = ThreadStore.replySubject(replyToMessageId == null || answered.subject == null || answered.subject.isBlank()
+                ? thread.subject : answered.subject.strip());
+        String kind = SendPlan.AUTO.equals(signature)
+                ? (InboxMessageEntity.count("threadId = ?1 and direction = ?2", thread.id, InboxMessageEntity.OUT) == 0
+                        ? SendPlan.FULL : SendPlan.NAME)
+                : signature;
+        return new SendPlan(mailbox.id, from.email(), from.name(), sendTo, sendCc, blind(bcc, sendTo, sendCc), subject,
+                thread.id, answered == null ? null : answered.id, quote, kind, body, null, null, null);
+    }
+
+    /** A conversation's newest mail; null for one without mail. */
+    static InboxMessageEntity newestOf(long threadId) {
+        return InboxMessageEntity.<InboxMessageEntity>find("threadId = ?1 order by sentAt desc, id desc", threadId).firstResult();
+    }
+
+    /** The blind copies as typed, without the addresses that get the mail in To or Cc anyway. */
+    private static List<RemoteMail.Address> blind(List<RemoteMail.Address> bcc, List<RemoteMail.Address> to,
+                                                  List<RemoteMail.Address> cc) {
+        if (bcc == null || bcc.isEmpty()) return List.of();
+        Set<String> taken = new HashSet<>();
+        to.forEach(address -> taken.add(address.email()));
+        cc.forEach(address -> taken.add(address.email()));
+        return bcc.stream().filter(address -> !taken.contains(address.email())).toList();
+    }
+
+    /** The sender asked for when this mailbox can send as it; else the refusal with its code (sender() would refuse it). */
+    From chosenSender(InboxMailboxEntity mailbox, String address, ActorRef who) {
+        if (InboxSenders.find(mailbox, json, address) == null) {
+            throw refused(InboxCodes.SENDER_NOT_ALLOWED, "Vanaf dit adres kan deze mailbox niet versturen.");
+        }
+        return sender(mailbox, address, who);
+    }
+
+    /**
+     * Round 9 (be-build.md 7.2 S2): the mail a plan comes to. It reads the mail answered as it is stored now (the
+     * quote, In-Reply-To, References) and uses the mailbox's signature text as it is now. A plan that answers a mail
+     * needs a transaction; a new conversation reads nothing. messageId: the Message-ID it leaves with (the outbox's);
+     * null: the mail library makes one up, as for every mail before round 9. The plan's names of the recipients are for
+     * the screen only: the addresses leave without them, as they always did.
+     */
+    RemoteMail.Outgoing compose(SendPlan plan, InboxMailboxEntity mailbox, List<RemoteMail.File> files, String messageId) {
+        InboxThreadEntity thread = plan.threadId() == null ? null : InboxThreadEntity.findById(plan.threadId());
+        InboxMessageEntity answered = plan.replyToMessageId() == null ? null
+                : InboxMessageEntity.findById(plan.replyToMessageId());
+        String signature = signatureText(plan, mailbox);
+        boolean quoted = plan.quote() && answered != null;
+        String text = textBody(plan.body(), signature) + (quoted ? "\n\n" + quoteText(answered) : "");
+        String html = htmlBody(plan.body(), signature) + (quoted ? quoteHtml(answered) : "");
+        if (plan.forwardOfMessageId() != null) {
+            /* Round 9 (S10): a forward carries the mail it passes on, whole, under the note and the signature. */
+            InboxMessageEntity passed = InboxMessageEntity.findById(plan.forwardOfMessageId());
+            if (passed == null || passed.bodyFetchedAt == null) {
+                throw refused(InboxCodes.NOT_SENT, "Het bericht dat je doorstuurt bestaat niet meer.");
+            }
+            String note = textBody(plan.body(), signature).strip();
+            text = (note.isEmpty() ? "" : note + "\n\n") + forwardText(passed);
+            html = htmlBody(plan.body(), signature) + forwardHtml(passed);
+        }
+        String references = answered == null ? null : (nullToEmpty(answered.referencesHeader) + " "
+                + nullToEmpty(answered.rfcMessageId)).strip();
+        return new RemoteMail.Outgoing(plan.fromName(), plan.fromEmail(), bare(plan.to()), bare(plan.cc()), bare(plan.bcc()),
+                plan.subject(), text, html, files, answered == null ? null : answered.rfcMessageId,
+                references == null || references.isBlank() ? null : references, thread == null ? null : thread.remoteId,
+                messageId);
+    }
+
+    /**
+     * What stands under the typed text: the mailbox's signature (FULL, today's), the sender's name on its own line
+     * (NAME; left out when the text already ends with it), or nothing (NONE).
+     */
+    static String signatureText(SendPlan plan, InboxMailboxEntity mailbox) {
+        return switch (plan.signature()) {
+            case SendPlan.NONE -> null;
+            case SendPlan.NAME -> {
+                String name = plan.fromName() == null ? "" : plan.fromName().strip();
+                yield name.isEmpty() || endsWith(plan.body(), name) ? null : name;
+            }
+            default -> mailbox.signatureText;
+        };
+    }
+
+    /** Whether the last line with words of a text ends with this name (any case). */
+    private static boolean endsWith(String text, String name) {
+        if (text == null) return false;
+        String[] lines = text.strip().split("\n");
+        String last = lines.length == 0 ? "" : lines[lines.length - 1].strip().toLowerCase(Locale.ROOT);
+        return last.endsWith(name.toLowerCase(Locale.ROOT));
+    }
+
+    /** A refusal of the mail app with its code (be-contract.md 4.9) and the sentence it always had. */
+    static InboxRefusal refused(String code, String message) {
+        return new InboxRefusal(code, message);
+    }
+
+    /**
+     * The addresses of a conversation's usual recipients that a mail can go to, none of those already taken. Each keeps
+     * the name its mail gave it (round 9: an outbox item shows exactly who gets it by name, as reply-defaults does);
+     * compose leaves names out of what leaves, so the mail itself is the one it always was.
+     */
     private static List<RemoteMail.Address> sendable(List<Address> usual, Set<String> taken) {
         List<RemoteMail.Address> result = new ArrayList<>();
         Set<String> seen = new HashSet<>(taken);
         for (Address address : usual) {
             String email = MailAddresses.validRecipient(address.email());
-            if (email != null && seen.add(email) && result.size() < MAX_RECIPIENTS) result.add(new RemoteMail.Address(null, email));
+            String name = address.name() == null || address.name().isBlank() ? null : address.name().strip();
+            if (email != null && seen.add(email) && result.size() < MAX_RECIPIENTS) result.add(new RemoteMail.Address(name, email));
         }
         return result;
+    }
+
+    /** Addresses as they leave: the address alone, as every mail of the mail app before round 9 (no display name). */
+    private static List<RemoteMail.Address> bare(List<RemoteMail.Address> addresses) {
+        return addresses.stream().map(address -> new RemoteMail.Address(null, address.email())).toList();
     }
 
     public ThreadDetail compose(ComposeInput input, List<Upload> uploads) {
@@ -1120,7 +1246,9 @@ public class InboxService {
             party = existingParty(partyType(input.party().type()), input.party().id());
         }
         InboxMailboxEntity mailbox = QuarkusTransaction.requiringNew().call(() -> sendableMailbox(input.mailboxId(), me));
-        Outcome outcome = start(mailbox, new From(mailbox.email, fromName(mailbox, who)), to, cc, subject, body, files, party, me);
+        SendPlan plan = new SendPlan(mailbox.id, mailbox.email, fromName(mailbox, who), to, cc, List.of(), subject, null, null,
+                false, SendPlan.FULL, body, party == null ? null : party.type(), party == null ? null : party.id(), null);
+        Outcome outcome = start(plan, mailbox, files, party, me);
         return QuarkusTransaction.requiringNew().call(() -> buildDetail(outcome.threadId(), me));
     }
 
@@ -1135,26 +1263,45 @@ public class InboxService {
     Outcome startFromChat(ChatStart request, List<Upload> uploads) {
         String me = me();
         ActorRef who = actor.current();
-        List<RemoteMail.Address> to;
-        if (request.to() == null || request.to().isEmpty()) {
-            String usual = MailAddresses.validRecipient(request.fallbackTo());
-            if (usual == null) throw new BusinessRuleException("Kies eerst een adres.");
-            to = List.of(new RemoteMail.Address(null, usual));
-        } else {
-            to = recipients(request.to(), true);
-        }
+        List<RemoteMail.Address> to = startRecipients(request);
         List<RemoteMail.Address> cc = recipients(request.cc(), false);
         List<RemoteMail.File> files = files(uploads);
         String body = body(request.body(), files);
         String subject = subject(request.subject());
-        boolean asked = request.from() != null && !request.from().isBlank();
-        record Chosen(InboxMailboxEntity mailbox, From from) {}
+        record Chosen(InboxMailboxEntity mailbox, SendPlan plan) {}
         Chosen chosen = QuarkusTransaction.requiringNew().call(() -> {
-            InboxMailboxEntity mailbox = request.mailboxId() != null ? sendableMailbox(request.mailboxId(), me)
-                    : mailboxFor(request.chatMailboxId(), asked ? request.from() : null, me);
-            return new Chosen(mailbox, sender(mailbox, asked ? request.from() : defaultSender(mailbox, request.wroteTo(), me), who));
+            SendPlan plan = planStart(request, to, cc, List.of(), subject, body, who, me, SendPlan.FULL);
+            return new Chosen(InboxMailboxEntity.findById(plan.mailboxId()), plan);
         });
-        return start(chosen.mailbox(), chosen.from(), to, cc, subject, body, files, request.party(), me);
+        return start(chosen.plan(), chosen.mailbox(), files, request.party(), me);
+    }
+
+    /** Who a chat's new conversation goes to: the addresses typed, else the chat's own address (fallbackTo). */
+    List<RemoteMail.Address> startRecipients(ChatStart request) {
+        if (request.to() == null || request.to().isEmpty()) {
+            String usual = MailAddresses.validRecipient(request.fallbackTo());
+            if (usual == null) throw refused(InboxCodes.NO_RECIPIENT, "Kies eerst een adres.");
+            return List.of(new RemoteMail.Address(null, usual));
+        }
+        return recipients(request.to(), true);
+    }
+
+    /**
+     * Round 9 (be-build.md 7.2 S2): a chat's new conversation as it is to leave, in the caller's transaction: the
+     * mailbox (the one asked for, else mailboxFor), the sender (the one asked for, else defaultSender), the relation it
+     * is linked to at once. to, cc, subject and body already checked; bcc as typed (an address in To or Cc gets no
+     * blind copy too). signature: FULL, NAME or NONE (AUTO is FULL here: there is no mail of ours in it yet).
+     */
+    SendPlan planStart(ChatStart request, List<RemoteMail.Address> to, List<RemoteMail.Address> cc,
+                       List<RemoteMail.Address> bcc, String subject, String body, ActorRef who, String me, String signature) {
+        boolean asked = request.from() != null && !request.from().isBlank();
+        InboxMailboxEntity mailbox = request.mailboxId() != null ? sendableMailbox(request.mailboxId(), me)
+                : mailboxFor(request.chatMailboxId(), asked ? request.from() : null, me);
+        From from = chosenSender(mailbox, asked ? request.from() : defaultSender(mailbox, request.wroteTo(), me), who);
+        InboxDirectory.Party party = request.party();
+        return new SendPlan(mailbox.id, from.email(), from.name(), to, cc, blind(bcc, to, cc), subject, null, null, false,
+                SendPlan.AUTO.equals(signature) ? SendPlan.FULL : signature, body, party == null ? null : party.type(),
+                party == null ? null : party.id(), null);
     }
 
     /**
@@ -1167,14 +1314,14 @@ public class InboxService {
         List<InboxMailboxEntity> connected = visible.stream()
                 .filter(box -> InboxMailboxEntity.CONNECTED.equals(box.status)).toList();
         if (connected.isEmpty()) {
-            throw new BusinessRuleException(visible.isEmpty() ? "Er is nog geen mailbox gekoppeld."
-                    : "Deze mailbox moet opnieuw gekoppeld worden voor er mail kan vertrekken.");
+            throw visible.isEmpty() ? refused(InboxCodes.NO_MAILBOX, "Er is nog geen mailbox gekoppeld.")
+                    : refused(InboxCodes.RECONNECT, "Deze mailbox moet opnieuw gekoppeld worden voor er mail kan vertrekken.");
         }
         InboxMailboxEntity ofChat = connected.stream().filter(box -> box.id.equals(chatMailboxId)).findFirst().orElse(null);
         if (from == null) return ofChat != null ? ofChat : firstMailbox(connected, me);
         if (ofChat != null && InboxSenders.find(ofChat, json, from) != null) return ofChat;
         for (InboxMailboxEntity box : connected) if (InboxSenders.find(box, json, from) != null) return box;
-        throw new BusinessRuleException("Vanaf dit adres kan deze mailbox niet versturen.");
+        throw refused(InboxCodes.SENDER_NOT_ALLOWED, "Vanaf dit adres kan deze mailbox niet versturen.");
     }
 
     /**
@@ -1197,21 +1344,23 @@ public class InboxService {
         return mine == null || mine.value == null || mine.value.isBlank() ? null : mine.value.strip().toLowerCase(Locale.ROOT);
     }
 
-    /** A new conversation leaves; party: tied to it at once, as a link made by hand. */
-    private Outcome start(InboxMailboxEntity mailbox, From from, List<RemoteMail.Address> to, List<RemoteMail.Address> cc,
-                          String subject, String body, List<RemoteMail.File> files, InboxDirectory.Party party, String me) {
-        RemoteMail.Outgoing mail = new RemoteMail.Outgoing(from.name(), from.email(), to, cc, subject,
-                textBody(body, mailbox.signatureText), htmlBody(body, mailbox.signatureText), files, null, null, null);
+    /**
+     * A new conversation leaves (the old endpoints: composed, sent and stored in one go); party: tied to it at once, as
+     * a link made by hand. A new conversation's compose reads nothing, so no transaction is open while Google answers.
+     */
+    private Outcome start(SendPlan plan, InboxMailboxEntity mailbox, List<RemoteMail.File> files, InboxDirectory.Party party,
+                          String me) {
+        RemoteMail.Outgoing mail = compose(plan, mailbox, files, null);
         RemoteMail.Sent sent = send(mailbox, mail);
         return afterSendSafely(() -> retryOnUniqueViolation(() ->
-                afterSend(mailbox, sent, null, InboxThreadEntity.WAITING, null, party, me, subject)));
+                afterSend(mailbox, sent, null, InboxThreadEntity.WAITING, null, party, me, plan.subject())));
     }
 
     /** A typed subject on one line; a new conversation needs one, and it has its length. */
-    private static String subject(String typed) {
+    static String subject(String typed) {
         String subject = typed == null ? "" : typed.replaceAll("[\\r\\n]+", " ").strip();
         if (subject.isEmpty()) throw new BusinessRuleException("Vul een onderwerp in.");
-        if (subject.length() > MAX_SUBJECT_CHARS) throw new BusinessRuleException("Het onderwerp is te lang.");
+        if (subject.length() > MAX_SUBJECT_CHARS) throw refused(InboxCodes.SUBJECT_TOO_LONG, "Het onderwerp is te lang.");
         return subject;
     }
 
@@ -1424,32 +1573,48 @@ public class InboxService {
     }
 
     /** Sending is refused in Dutch (409) when the mailbox is unknown, not visible or not connected. */
-    private InboxMailboxEntity sendableMailbox(Long mailboxId, String me) {
+    InboxMailboxEntity sendableMailbox(Long mailboxId, String me) {
         InboxMailboxEntity mailbox = mailboxId == null ? null : InboxMailboxEntity.findById(mailboxId);
         if (mailbox == null || !visibleTo(mailbox, me)) {
-            throw new BusinessRuleException("Deze mailbox bestaat niet (meer) of je mag er niet uit versturen.");
+            throw refused(InboxCodes.MAILBOX_GONE, "Deze mailbox bestaat niet (meer) of je mag er niet uit versturen.");
         }
         if (!InboxMailboxEntity.CONNECTED.equals(mailbox.status)) {
-            throw new BusinessRuleException("Deze mailbox moet opnieuw gekoppeld worden voor er mail kan vertrekken.");
+            throw refused(InboxCodes.RECONNECT, "Deze mailbox moet opnieuw gekoppeld worden voor er mail kan vertrekken.");
         }
         return mailbox;
     }
 
+    /** The old endpoints' one Gmail call: a refusal keeps the sentence it always had and gains its code (S1). */
     private RemoteMail.Sent send(InboxMailboxEntity mailbox, RemoteMail.Outgoing mail) {
         try {
             return providers.of(mailbox).send(mailbox, mail);
         } catch (GmailException failure) {
             providers.failed(mailbox.id, failure);
-            if (failure.maybeDelivered()) {
+            String code = sendFailure(failure);
+            if (InboxCodes.MAYBE_SENT.equals(code)) {
                 /* A timeout, a broken connection after the request went out, or a 5xx: Google may have sent it. */
-                throw new BusinessRuleException("De mail is mogelijk toch vertrokken. Kijk in Verzonden voor je opnieuw verstuurt.");
+                throw refused(code, "De mail is mogelijk toch vertrokken. Kijk in Verzonden voor je opnieuw verstuurt.");
             }
-            if (failure.needsReconnect()) {
-                throw new BusinessRuleException("De koppeling met Google is verlopen; de mail is niet vertrokken. "
+            if (InboxCodes.RECONNECT.equals(code)) {
+                throw refused(code, "De koppeling met Google is verlopen; de mail is niet vertrokken. "
                         + "Koppel de mailbox opnieuw en verstuur dan.");
             }
-            throw new BusinessRuleException("Versturen is mislukt; de mail is niet vertrokken. Probeer het zo opnieuw.");
+            throw refused(InboxCodes.RATE_LIMITED.equals(code) ? code : InboxCodes.NOT_SENT,
+                    "Versturen is mislukt; de mail is niet vertrokken. Probeer het zo opnieuw.");
         }
+    }
+
+    /**
+     * Round 9 (be-build.md 7.2 S1): what a GmailException of a send comes to, in one place. Only an answer that says
+     * the mail did not leave is a failure; anything that may have reached Google is MAYBE_SENT. NOT_FOUND: Google does
+     * not know the conversation (removed from the mailbox): THREAD_GONE (the old endpoint calls it NOT_SENT).
+     */
+    static String sendFailure(GmailException failure) {
+        if (failure.maybeDelivered()) return InboxCodes.MAYBE_SENT;
+        if (failure.needsReconnect()) return InboxCodes.RECONNECT;
+        if (failure.code() == GmailException.Code.RATE_LIMITED) return InboxCodes.RATE_LIMITED;
+        if (failure.code() == GmailException.Code.NOT_FOUND) return InboxCodes.THREAD_GONE;
+        return InboxCodes.NOT_SENT;
     }
 
     /** After a send that worked, storing must not turn the answer into an error: the mail left either way. */
@@ -1460,12 +1625,12 @@ public class InboxService {
             throw expected;
         } catch (RuntimeException storeFailed) {
             LOG.warnf("Inbox: verstuurde mail niet meteen opgeslagen (%s)", storeFailed.getClass().getSimpleName());
-            throw new BusinessRuleException("De mail is verstuurd; het gesprek verschijnt bij de volgende synchronisatie.");
+            throw refused(InboxCodes.SENT_NOT_STORED, "De mail is verstuurd; het gesprek verschijnt bij de volgende synchronisatie.");
         }
     }
 
     /** The sync may store the same new message in the same moment; a second try in a new transaction reads it. */
-    private static Outcome retryOnUniqueViolation(java.util.function.Supplier<Outcome> work) {
+    static Outcome retryOnUniqueViolation(java.util.function.Supplier<Outcome> work) {
         try {
             return QuarkusTransaction.requiringNew().call(work::get);
         } catch (RuntimeException first) {
@@ -1474,8 +1639,8 @@ public class InboxService {
         }
     }
 
-    private Outcome afterSend(InboxMailboxEntity mailbox, RemoteMail.Sent sent, Long knownThreadId, String state,
-                              LocalDate followUpOn, InboxDirectory.Party party, String me, String subject) {
+    Outcome afterSend(InboxMailboxEntity mailbox, RemoteMail.Sent sent, Long knownThreadId, String state,
+                      LocalDate followUpOn, InboxDirectory.Party party, String me, String subject) {
         Long threadId = knownThreadId;
         List<Long> added = new ArrayList<>();
         if (sent.thread() != null) {
@@ -1486,7 +1651,7 @@ public class InboxService {
             }
         }
         if (threadId == null) {
-            throw new BusinessRuleException("De mail is verstuurd; het gesprek verschijnt bij de volgende synchronisatie.");
+            throw refused(InboxCodes.SENT_NOT_STORED, "De mail is verstuurd; het gesprek verschijnt bij de volgende synchronisatie.");
         }
         InboxThreadEntity thread = InboxThreadEntity.findById(threadId);
         if (thread == null) throw new NotFoundException("Gesprek", threadId);
@@ -1520,23 +1685,26 @@ public class InboxService {
         return new Outcome(threadId, added, read.isEmpty() ? null : new Echo(mailbox, thread.remoteId, read, thread.lastInboundAt));
     }
 
-    private List<RemoteMail.Address> recipients(List<String> typed, boolean required) {
+    /** Typed addresses, each once (any case), at most 50; required: at least one. Refusals carry their code (S1). */
+    static List<RemoteMail.Address> recipients(List<String> typed, boolean required) {
         List<RemoteMail.Address> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         if (typed != null) {
             for (String value : typed) {
                 if (value == null || value.isBlank()) continue;
                 String email = MailAddresses.validRecipient(value);
-                if (email == null) throw new BusinessRuleException("Een van de adressen is ongeldig. Kijk de adressen na.");
+                if (email == null) throw refused(InboxCodes.ADDRESS_INVALID, "Een van de adressen is ongeldig. Kijk de adressen na.");
                 if (seen.add(email)) result.add(new RemoteMail.Address(null, email));
             }
         }
-        if (required && result.isEmpty()) throw new BusinessRuleException("Vul minstens één geldig adres in bij Aan.");
-        if (result.size() > MAX_RECIPIENTS) throw new BusinessRuleException("Te veel adressen voor één mail (hoogstens 50).");
+        if (required && result.isEmpty()) throw refused(InboxCodes.NO_RECIPIENT, "Vul minstens één geldig adres in bij Aan.");
+        if (result.size() > MAX_RECIPIENTS) {
+            throw refused(InboxCodes.TOO_MANY_RECIPIENTS, "Te veel adressen voor één mail (hoogstens 50).");
+        }
         return result;
     }
 
-    private static List<RemoteMail.File> files(List<Upload> uploads) {
+    static List<RemoteMail.File> files(List<Upload> uploads) {
         List<RemoteMail.File> files = new ArrayList<>();
         long total = 0;
         if (uploads != null) {
@@ -1544,7 +1712,7 @@ public class InboxService {
                 if (upload == null || upload.bytes() == null) continue;
                 total += upload.bytes().length;
                 if (total > MAX_ATTACHMENT_BYTES) {
-                    throw new BusinessRuleException("Bijlagen mogen samen hoogstens 25 MB zijn.");
+                    throw refused(InboxCodes.FILES_TOO_LARGE, "Bijlagen mogen samen hoogstens 25 MB zijn.");
                 }
                 files.add(new RemoteMail.File(fileName(upload.fileName()), mimeType(upload.mimeType()), upload.bytes()));
             }
@@ -1552,10 +1720,13 @@ public class InboxService {
         return files;
     }
 
-    private static String body(String body, List<RemoteMail.File> files) {
+    /** The typed text (line ends normalised, trimmed): at most 100,000 characters, not empty without a file. */
+    static String body(String body, List<RemoteMail.File> files) {
         String text = body == null ? "" : body.replace("\r\n", "\n").strip();
-        if (text.length() > MAX_BODY_CHARS) throw new BusinessRuleException("Het bericht is te lang.");
-        if (text.isEmpty() && files.isEmpty()) throw new BusinessRuleException("Schrijf een bericht of voeg een bijlage toe.");
+        if (text.length() > MAX_BODY_CHARS) throw refused(InboxCodes.BODY_TOO_LONG, "Het bericht is te lang.");
+        if (text.isEmpty() && files.isEmpty()) {
+            throw refused(InboxCodes.EMPTY, "Schrijf een bericht of voeg een bijlage toe.");
+        }
         return text;
     }
 
@@ -1581,7 +1752,7 @@ public class InboxService {
         return value.matches("^[a-z0-9.+-]+/[a-z0-9.+-]+$") ? value : "application/octet-stream";
     }
 
-    private String fromName(InboxMailboxEntity mailbox, ActorRef who) {
+    String fromName(InboxMailboxEntity mailbox, ActorRef who) {
         if (mailbox.displayName != null && !mailbox.displayName.isBlank()) return mailbox.displayName.strip();
         return who.displayName();
     }
@@ -1633,6 +1804,54 @@ public class InboxService {
                 + MailHtml.escape(attribution(quoted)) + "<br></div>"
                 + "<blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">"
                 + inner + "</blockquote></div>";
+    }
+
+    /** Round 9 (S10): the header lines of a mail passed on, as Gmail writes them, in Dutch. */
+    private List<String> forwardHead(InboxMessageEntity passed) {
+        String when = DateTimeFormatter.ofPattern("EEE d MMM yyyy 'om' HH:mm", DUTCH)
+                .format(passed.sentAt.atZone(ZONE)).replace(".", "");
+        String who = passed.fromName == null || passed.fromName.isBlank()
+                ? "<" + passed.fromEmail + ">" : passed.fromName + " <" + passed.fromEmail + ">";
+        List<String> to = new ArrayList<>();
+        for (RemoteMail.Address address : MailAddresses.fromJson(json, passed.toJson)) {
+            to.add(address.name() == null || address.name().isBlank() ? address.email() : address.name() + " <" + address.email() + ">");
+        }
+        List<String> lines = new ArrayList<>();
+        lines.add("---------- Doorgestuurd bericht ---------");
+        lines.add("Van: " + who);
+        lines.add("Datum: " + when);
+        lines.add("Onderwerp: " + (passed.subject == null ? "" : passed.subject.strip()));
+        lines.add("Aan: " + String.join(", ", to));
+        return lines;
+    }
+
+    /** The plain text of a forward: the header lines, then the mail whole (its own part and what it carried). */
+    private String forwardText(InboxMessageEntity passed) {
+        String whole = passed.bodyText == null ? MailHtml.unescape(passed.snippet)
+                : passed.bodyText + (passed.quotedText == null ? "" : "\n\n" + passed.quotedText);
+        return String.join("\n", forwardHead(passed)) + "\n\n" + (whole == null ? "" : whole.strip());
+    }
+
+    /** The HTML of a forward: Gmail's own container with the header lines, then the mail whole without any mark of ours. */
+    private String forwardHtml(InboxMessageEntity passed) {
+        String inner;
+        if (passed.bodyHtml != null && !passed.bodyHtml.isBlank()) {
+            inner = MailHtml.withoutMarks(passed.bodyHtml);
+        } else {
+            String whole = passed.bodyText == null ? MailHtml.unescape(passed.snippet)
+                    : passed.bodyText + (passed.quotedText == null ? "" : "\n\n" + passed.quotedText);
+            inner = MailHtml.paragraphs(whole);
+        }
+        StringBuilder head = new StringBuilder();
+        for (String line : forwardHead(passed)) head.append(MailHtml.escape(line)).append("<br>");
+        return "<div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">" + head + "</div><br><br>" + inner + "</div>";
+    }
+
+    /** "Fwd: " in front of a subject, unless it already is a forward's. */
+    static String forwardSubject(String subject) {
+        String bare = subject == null ? "" : subject.strip();
+        if (bare.isEmpty() || ThreadStore.NO_SUBJECT.equals(bare)) return "Fwd:";
+        return bare.toLowerCase(Locale.ROOT).matches("^(fwd?|doorst\\.?|tr|wg)\\s*:.*") ? bare : "Fwd: " + bare;
     }
 
     private static String nullToEmpty(String value) {
