@@ -1925,6 +1925,52 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   `enrosed.finance.reading.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
   `model`, `effort`, `base-url` Anthropic or this machine only). The log
   line names kind, model, time and tokens, never content. No migration.
+- **Extra AI op Bank en Transacties** (2026-12-10, package
+  `be.enrosed.finance.assist`, admin, under `/api/bank-assist`): `GET
+  /status` = `{available}`. `POST /proposals` `{lineIds (1-25), parties
+  [{name, category, vatRegime}] (<= 400)}`: the service reads the lines
+  itself (columns only, short `QuarkusTransaction.requiringNew()`, unknown
+  ids skipped) and Claude gets per line the id, direction, booking day and
+  counterparty + bank text both through `BankAiPrompt.mask` (counterparty
+  cut to 120), plus the Aan wie names with category/regime; never an amount,
+  account or card number. Back per line: merchant, party (only a name sent,
+  else null), category, description (80), explanation (160, "Wat is dit?"),
+  country (ISO), vatRegime, expenseType, bankFee, personal, confidence; an
+  enum outside its list is null and makes confidence LOW. `POST /question`
+  `{question (<= 300), today, parties [names]}`: only those go out; back a
+  filter (direction, from/to, words, parties, categories, min/max, status,
+  show, limit 1-50) that the screen runs over its own data; `understood:
+  false` carries only a title. `BankAssistClient` is the only Anthropic
+  class (`claude-opus-5-5`, effort low, structured output, 30 s + 3 s per
+  proposal line up to 2 min, one retry, no fallbacks); refusal or max_tokens
+  is the calm 409. Errors 400 / 409 / 429 (`per-hour` 120, `per-day` 600 for
+  both endpoints together, in memory). Keys `enrosed.finance.assist.*`
+  (`api-key` = `ANTHROPIC_API_KEY`, `enabled`, `model`, `effort`,
+  `base-url` Anthropic or this machine only). Nothing stored, linked or
+  booked; no migration. Log line `Bank assist: <kind> by <model> in <ms> ms,
+  <in> in, <out> out, stop <reason>`, never content.
+- **Factuur zoeken in je mail** (2026-12-10, `be.enrosed.inbox.MailInvoiceSearch`
+  + `MailInvoiceResource`, admin): `GET /api/mail-invoices/status` =
+  `{available}` (a CONNECTED Gmail mailbox the caller sees, TEAM or his own,
+  and Google configured; no Google call). `GET /api/mail-invoices/search?words=
+  (1-4)&day=&before=(0-120, 60)&after=(0-60, 15)` cleans each word to letters,
+  digits, space and `.&'-` (40 chars) and asks every such mailbox
+  `has:attachment after:<day-before> before:<day+after+1> {"w1" "w2"} -in:chats`
+  (`GmailProvider.searchAttachments`: messages.list maxResults 10, then
+  messages.get format=full per mail, `Caller.PERSON`, the gate; BodyWalk's file
+  list, kept in `GmailMessageCache` with name/type/size for a minute). Offered:
+  PDF, or jpeg/png/webp/gif/heic of >= 15 KB, all <= 20 MB (octet-stream by
+  extension). Answer `{available, hits[<=8], skipped}`; rank invoice word in
+  file name or subject +3, a word in the sender +2, then closest to the day;
+  the same Message-ID in two mailboxes once. A RATE_LIMITED (or otherwise
+  failing) mailbox is skipped; none searched = 429 (all rate limited) or 502;
+  a lost grant goes through `InboxProviders.failed`. `GET /api/mail-invoices/
+  file?mailboxId&messageId&partId` = the bytes of a part the search would
+  offer (visibility, GMAIL + CONNECTED, else 404), type sniffed else as the
+  inbox download, attachment disposition, nosniff, no-store; one Gmail call
+  when the search's read is still cached. Nothing stored, no AI here (the
+  browser sends one file to the invoice reading). Logs: counts, ms, mailbox
+  id and Google's status word only. No migration, no property.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 
@@ -5682,3 +5728,11 @@ lines were not recognised (the earlier mail's part said "onbekend").
   new mail kept whole stays INFO.
 - `MailChain.Result` has a twelfth component `missed` (null except for a "lost" problem); the old eleven-argument
   constructor stays.
+
+## Laadindeling die niet meer past (2026-12-10)
+
+ENR-2026-0043: a laadindeling saved on 5 pallets, the order then grew to 6; the pakbon printed the 5 and left 22 omdozen
+out. `QuoteService.slipUnits` now prints a laadindeling only while `recordFits`: its omdozen per product equal those
+of the order's own pallets (`plannedUnits`: hand pallets, else the automatic ones; when there are none to compare with,
+e.g. pricing throws, the record stands as before). A record that no longer fits stays stored (the ERP says so and
+offers to keep a new one); the pakbon prints the order's pallets. Save rules unchanged (the ERP refuses incomplete lists).

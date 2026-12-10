@@ -325,12 +325,17 @@ public class QuoteService {
      * pallets; else the server's automatic pallets, the same list the planner shows as Automatisch and the
      * freight and the PDF count. A document without goods to pack (an advance invoice) has no automatic
      * pallets, so its slip stays as it was.
+     *
+     * <p>A laadindeling is printed only while it carries exactly the omdozen per product the order's own
+     * pallets carry (2026-12-10, ENR-2026-0043: saved on 5 pallets, the order then grew to 6 and the pakbon
+     * left 22 omdozen out). One that no longer does is kept, but the pakbon prints the order's pallets.</p>
      */
     private java.util.List<SlipUnit> slipUnits(SalesOrder order) {
         if (order.loadMode() != LoadMode.PALLETS) return java.util.List.of();
+        java.util.List<SlipUnit> planned = plannedUnits(order);
         var record = loadRecords == null || !loadRecords.isResolvable() || order.id() == null
                 ? java.util.Optional.<SalesLoadRecords.View>empty() : loadRecords.get().find(order.id());
-        if (record.isPresent() && !record.get().units().isEmpty()) {
+        if (record.isPresent() && !record.get().units().isEmpty() && recordFits(record.get(), planned)) {
             /* The record was checked against the lines when it was saved; a product taken off the order since
                then is no longer printed (what the order still charges is, through pick). */
             Set<Long> onOrder = new HashSet<>();
@@ -345,6 +350,26 @@ public class QuoteService {
             }
             return units;
         }
+        return planned;
+    }
+
+    /**
+     * The laadindeling carries the same omdozen per product as the order's own pallets. Where the order has no
+     * pallets to compare with (nothing priced right now), the laadindeling stands, as before.
+     */
+    private static boolean recordFits(SalesLoadRecords.View record, java.util.List<SlipUnit> planned) {
+        if (planned.isEmpty()) return true;
+        java.util.Map<Long, Integer> kept = new java.util.HashMap<>();
+        for (var unit : record.units())
+            for (var item : unit.items()) if (item.cartons() > 0) kept.merge(item.productId(), item.cartons(), Integer::sum);
+        java.util.Map<Long, Integer> wanted = new java.util.HashMap<>();
+        for (var unit : planned)
+            for (var item : unit.items()) if (item.cartons() > 0) wanted.merge(item.productId(), item.cartons(), Integer::sum);
+        return kept.equals(wanted);
+    }
+
+    /** The order's own pallets for the pakbon: its hand pallets, else the server's automatic ones. */
+    private java.util.List<SlipUnit> plannedUnits(SalesOrder order) {
         if (!order.pallets().isEmpty()) {
             return order.pallets().stream()
                     .map(pallet -> new SlipUnit(pallet.label(), pallet.type(), pallet.heightCm(), pallet.items()))
