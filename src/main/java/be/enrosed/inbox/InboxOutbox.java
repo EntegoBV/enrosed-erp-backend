@@ -289,7 +289,13 @@ public class InboxOutbox {
             try {
                 bytes = providers.of(passed.mailbox()).attachment(passed.mailbox(), passed.remoteId(), attachment);
             } catch (RuntimeException unreadable) {
-                if (unreadable instanceof GmailException failure) providers.failed(passed.mailbox().id, failure);
+                if (unreadable instanceof GmailException failure) {
+                    try {
+                        providers.failed(passed.mailbox().id, failure);
+                    } catch (RuntimeException unrecorded) {
+                        LOG.warnf("Inbox: the mailbox of a forward did not take its failure (%s)", unrecorded.getClass().getSimpleName());
+                    }
+                }
                 throw InboxService.refused(InboxCodes.FORWARD_FILE, "Een bijlage van het doorgestuurde bericht kon niet gelezen "
                         + "worden. Probeer het zo opnieuw.");
             }
@@ -785,13 +791,14 @@ public class InboxOutbox {
         try {
             sent = providers.of(prepared.mailbox()).send(prepared.mailbox(), prepared.mail());
         } catch (GmailException failure) {
-            /* 4. The outcome first; then what the failure says about the mailbox (a lost grant). */
-            recordOutcome(id, InboxService.sendFailure(failure));
+            /* 4. What the failure says about the mailbox (a lost grant) first, so whoever sees the outcome sees the
+                  mailbox's state with it; then the outcome, recorded whatever became of that. */
             try {
                 providers.failed(prepared.mailbox().id, failure);
             } catch (RuntimeException unrecorded) {
                 LOG.warnf("Inbox: the mailbox of outbox item %d did not take its failure (%s)", id, unrecorded.getClass().getSimpleName());
             }
+            recordOutcome(id, InboxService.sendFailure(failure));
             return;
         } catch (RuntimeException unknown) {
             /* Not a refusal from Google: it may have failed after the request went out. Never a second try. */
