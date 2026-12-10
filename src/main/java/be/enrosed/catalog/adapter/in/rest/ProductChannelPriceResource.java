@@ -20,12 +20,14 @@ public class ProductChannelPriceResource {
     }
 
     @PUT @Path("/TICA")
-    public ProductChannelPriceService.Price update(@PathParam("id") long id, ProductChannelPriceService.Change change) {
-        return prices.update(id, change);
+    public ProductChannelPriceService.Price update(@PathParam("id") long id, @QueryParam("location") String location,
+                                                    ProductChannelPriceService.Change change) {
+        return prices.update(id, location, change);
     }
 
     @GET @Path("/TICA/history")
-    public List<ProductChannelPriceService.History> history(@PathParam("id") long id) {
-        return prices.history(id);
+    public List<ProductChannelPriceService.History> history(@PathParam("id") long id,
+                                                         @QueryParam("location") String location) {
+        return prices.history(id, location);
     }
 }

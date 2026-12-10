@@ -3,6 +3,7 @@ package be.enrosed.catalog.application;
 import be.enrosed.catalog.adapter.out.persistence.ProductChannelPriceEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductChannelPriceHistoryEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductEntity;
+import be.enrosed.catalog.adapter.out.persistence.ProductTicaLocationPriceEntity;
 import be.enrosed.catalog.domain.SalesUnit;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.NotFoundException;
@@ -25,7 +26,8 @@ public class ProductChannelPriceService {
     public enum Unit { PIECE, DISPLAY, TICA_ARTICLE }
     public record Price(String channel, BigDecimal priceExclVat, String source, Unit unit,
                         BigDecimal observedPriceExclVat, Unit observedUnit, LocalDateTime observedAt,
-                        Instant updatedAt, BigDecimal manualPriceExclVat, Unit manualUnit) {}
+                        Instant updatedAt, BigDecimal manualPriceExclVat, Unit manualUnit,
+                        String location, boolean inherited) {}
     public record Change(BigDecimal priceExclVat, Unit unit) {}
     public record History(Long id, BigDecimal priceExclVat, String unit, String source,
                           Instant changedAt, String changedBy) {}
@@ -36,11 +38,33 @@ public class ProductChannelPriceService {
 
     public List<Price> prices(long productId) {
         product(productId, false);
-        return List.of(dto(find(productId)));
+        Price general = dto(find(productId));
+        Map<String, ProductTicaLocationPriceEntity> latest = new HashMap<>();
+        for (var entry : entities.createQuery("""
+                from ProductTicaLocationPriceEntity p where p.productId = :product and p.id in (
+                    select max(h.id) from ProductTicaLocationPriceEntity h
+                    where h.productId = :product group by h.locationKey)
+                """, ProductTicaLocationPriceEntity.class).setParameter("product", productId).getResultList()) {
+            latest.put(entry.locationKey, entry);
+        }
+        List<Price> result = new ArrayList<>();
+        result.add(general); // Existing clients read the first TICA row.
+        locationNames().forEach((key, name) -> result.add(locationPrice(name, latest.get(key), general)));
+        return result;
     }
 
-    public List<History> history(long productId) {
+    public List<History> history(long productId, String location) {
         product(productId, false);
+        if (location != null) {
+            return entities.createQuery("""
+                    from ProductTicaLocationPriceEntity p where p.productId = :product and p.locationKey = :location
+                    order by p.id desc
+                    """, ProductTicaLocationPriceEntity.class)
+                    .setParameter("product", productId).setParameter("location", checkedLocationKey(location))
+                    .setMaxResults(100).getResultList().stream()
+                    .map(p -> new History(p.id, p.priceExclVat, p.unit, p.inherited ? "GENERAL" : "MANUAL",
+                            p.changedAt, p.changedBy)).toList();
+        }
         return entities.createQuery("""
                 from ProductChannelPriceHistoryEntity h where h.productId = :product and h.channel = 'TICA'
                 order by h.changedAt desc, h.id desc
@@ -50,7 +74,7 @@ public class ProductChannelPriceService {
     }
 
     @Transactional
-    public Price update(long productId, Change request) {
+    public Price update(long productId, String location, Change request) {
         if (request == null) throw new BusinessRuleException("Geef de TICA-prijs door");
         BigDecimal amount = request.priceExclVat();
         if (amount != null && (amount.signum() < 0 || amount.compareTo(new BigDecimal("1000000000")) >= 0
@@ -60,6 +84,7 @@ public class ProductChannelPriceService {
             throw new BusinessRuleException("Kies de eenheid van de TICA-prijs");
         product(productId, true); // Also serializes first-row creation with the synchronizer.
         ProductChannelPriceEntity row = find(productId);
+        if (location != null) return updateLocation(productId, location, request, dto(row));
         if (row == null) row = create(productId);
         Effective before = effective(row);
         row.manualPrice = amount == null ? null : amount.setScale(4);
@@ -69,6 +94,67 @@ public class ProductChannelPriceService {
             record(row, actor.name());
         }
         return dto(row);
+    }
+
+    private Price updateLocation(long productId, String location, Change request, Price general) {
+        String key = checkedLocationKey(location);
+        String name = locationNames().getOrDefault(key, location.strip());
+        var latest = entities.createQuery("""
+                from ProductTicaLocationPriceEntity p where p.productId = :product and p.locationKey = :location
+                order by p.id desc
+                """, ProductTicaLocationPriceEntity.class)
+                .setParameter("product", productId).setParameter("location", key)
+                .setMaxResults(1).getResultStream().findFirst().orElse(null);
+        Price before = locationPrice(name, latest, general);
+        BigDecimal manual = request.priceExclVat() == null ? null : request.priceExclVat().setScale(4);
+        Unit manualUnit = manual == null ? null : request.unit();
+        if (Objects.equals(manual, before.manualPriceExclVat()) && manualUnit == before.manualUnit()) return before;
+
+        var entry = new ProductTicaLocationPriceEntity();
+        entry.productId = productId;
+        entry.locationKey = key;
+        entry.locationName = name;
+        entry.inherited = manual == null;
+        entry.priceExclVat = entry.inherited ? general.priceExclVat() : manual;
+        Unit effectiveUnit = entry.inherited ? general.unit() : manualUnit;
+        entry.unit = effectiveUnit == null ? null : effectiveUnit.name();
+        entry.changedAt = Instant.now();
+        entry.changedBy = actor.name();
+        entities.persist(entry);
+        return locationPrice(name, entry, general);
+    }
+
+    private SortedMap<String, String> locationNames() {
+        SortedMap<String, String> names = new TreeMap<>();
+        // Prefer the portal spelling, then the stock mapping, then a name entered before the first sale.
+        for (String query : List.of("select distinct s.location from TicaSale s order by s.location",
+                "select distinct l.sourceLocation from TicaStockLocation l order by l.sourceLocation",
+                "select distinct p.locationName from ProductTicaLocationPriceEntity p order by p.locationName")) {
+            for (String name : entities.createQuery(query, String.class).getResultList())
+                names.putIfAbsent(locationKey(name), name);
+        }
+        return names;
+    }
+
+    private static String checkedLocationKey(String name) {
+        String key = locationKey(name);
+        if (name.strip().length() > 160 || key.isBlank() || name.chars().anyMatch(Character::isISOControl))
+            throw new BusinessRuleException("Vul een TICA-locatienaam van maximaal 160 tekens in.");
+        return key;
+    }
+
+    private static String locationKey(String name) {
+        // Portal and manually entered names can differ in prefix, case, punctuation and spacing.
+        String key = name.toLowerCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]+", " ").strip();
+        return key.startsWith("tica ") ? key.substring(5) : key;
+    }
+
+    private static Price locationPrice(String name, ProductTicaLocationPriceEntity latest, Price general) {
+        boolean inherited = latest == null || latest.inherited;
+        return new Price("TICA", inherited ? general.priceExclVat() : latest.priceExclVat,
+                inherited ? general.source() : "MANUAL", inherited ? general.unit() : unit(latest.unit),
+                null, null, null, inherited ? general.updatedAt() : latest.changedAt,
+                inherited ? null : latest.priceExclVat, inherited ? null : unit(latest.unit), name, inherited);
     }
 
     /**
@@ -168,6 +254,6 @@ public class ProductChannelPriceService {
         return new Price("TICA", effective.price(), effective.source(), unit(effective.unit()),
                 row == null ? null : row.observedPrice, row == null ? null : unit(row.observedUnit),
                 row == null ? null : row.observedAt, row == null ? null : row.updatedAt,
-                row == null ? null : row.manualPrice, row == null ? null : unit(row.manualUnit));
+                row == null ? null : row.manualPrice, row == null ? null : unit(row.manualUnit), null, false);
     }
 }

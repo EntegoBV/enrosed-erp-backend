@@ -188,4 +188,5 @@ exec psql \
     --file=/app/migrations/sales-order-pallet-spill-postgresql.sql \
     --file=/app/migrations/catalog-export-load-basis-postgresql.sql \
     --file=/app/migrations/inbox-postgresql.sql \
-    --file=/app/migrations/inbox-round7-postgresql.sql
+    --file=/app/migrations/inbox-round7-postgresql.sql \
+    --file=/app/migrations/product-tica-location-prices-postgresql.sql

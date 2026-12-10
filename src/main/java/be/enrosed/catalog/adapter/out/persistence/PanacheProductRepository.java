@@ -166,6 +166,7 @@ public class PanacheProductRepository implements ProductRepository {
         if (count("select count(s) from TicaSale s where s.productId = :productId or s.stockProductId = :productId", id) > 0
                 || count("select count(m) from StockMovementEntity m where m.productId = :productId and m.ticaSaleId is not null", id) > 0
                 || count("select count(p) from ProductChannelPriceEntity p where p.productId = :productId", id) > 0
+                || count("select count(p) from ProductTicaLocationPriceEntity p where p.productId = :productId", id) > 0
                 || count("select count(p) from ProductChannelPriceHistoryEntity p where p.productId = :productId", id) > 0) {
             throw new be.enrosed.shared.BusinessRuleException(
                     "Dit product heeft TICA-verkopen of kanaalprijshistorie. Zet het inactief om de historie te bewaren.");

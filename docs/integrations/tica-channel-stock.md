@@ -12,7 +12,19 @@ Admin endpoints:
 - `PUT /api/products/{id}/channel-prices/TICA` with `priceExclVat` and `unit`
 - `GET /api/products/{id}/channel-prices/TICA/history`
 
-The effective price is an explicit manual price, or otherwise the latest
+The list starts with the general TICA price, followed by one price for each
+known TICA location. On the PUT and history endpoints, the optional
+`location` query parameter selects a location by name. A manual location
+price takes precedence for that product. Sending a null amount restores
+the general price and unit for that location. Inherited rows have
+`inherited: true` and empty manual price fields.
+
+Locations come from imported TICA sales, TICA stock mappings and
+previously saved location prices. An administrator can set the first
+location price before a sale or stock mapping exists. Location history
+records explicit changes and the general price at the time of a reset.
+
+The effective general price is an explicit manual price, or otherwise the latest
 positive, active TICA sale with zero discount. Its gross line amount divided
 by quantity is the observed unit price, exclusive of VAT. Discounted and
 return rows never replace this observed price. This deliberately avoids
