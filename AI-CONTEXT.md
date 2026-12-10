@@ -5097,8 +5097,9 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   yahoo_quoted, protonmail_quote, the Outlook mobile containers, also with OWA's `x_` prefix), a header block
   (`MailWords.LABELS`, three labels, From among the first three, a Sent line with a clock time or a Subject with an
   address), a separator with "Original Message" or forward words (a bare line of dashes only when a header or an
-  attribution follows), an attribution line (a known verb or an address over a quote; wrapped over up to three lines
-  only when its first line holds a date or an address), a `>` block. Automatic mail: containers only. The first
+  attribution follows), an attribution line (a known verb with an address or a date, or an address right above a
+  quote; wrapped over up to three lines only when its first line holds a date or an address), a `>` block (one that
+  nothing names, with only a sign-off under it, is INTERLEAVED). Automatic mail: containers only. The first
   boundary cuts; every further one starts the next part (at most 12, 8,000 characters each, 60,000 together).
 - **States.** `SPLIT`; `NONE` (no earlier mail); `INTERLEAVED` (own text under a deeper quote at the writer's level, or
   own words pointing down, "zie hieronder", in a reply; a sign-off or signature alone under the quote is not an
