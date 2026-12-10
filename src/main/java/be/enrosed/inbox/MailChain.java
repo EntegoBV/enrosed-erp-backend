@@ -667,9 +667,9 @@ public final class MailChain {
 
     /**
      * An attribution line at index (be-threading 8.2 rule 4), wrapped over up to three lines: it ends in a colon and has
-     * a known verb ("wrote", "schreef", "a écrit", …) with an address, a date or a quote under it; or it sits right
-     * above a quote and holds an address. A wrapped one starts with a line that holds a date or an address, so own
-     * words above it are never taken in.
+     * a known verb ("wrote", "schreef", "a écrit", …) with an address or a date; or it sits right above a quote and
+     * holds an address. A wrapped one starts with a line that holds a date or an address, so own words above it are
+     * never taken in.
      */
     static Mark attribution(List<Line> lines, int index) {
         Line first = lines.get(index);
@@ -700,7 +700,8 @@ public final class MailChain {
                 || MailWords.NUMERIC_DATE.matcher(text).find();
         int below = nextText(lines, end + 1, 1);
         boolean quoteBelow = below >= 0 && lines.get(below).depth > first.depth;
-        if (!((verb && (address || dated || quoteBelow)) || (quoteBelow && address && end - index <= 1))) return null;
+        /* A verb alone is not enough: "Op 12 december schreef ik je over de prijs:" is the writer's own sentence. */
+        if (!((verb && (address || dated)) || (quoteBelow && address && end - index <= 1))) return null;
         Mark mark = new Mark(Signal.ATTRIBUTION, index, end);
         attributionParts(mark, text);
         return mark;
@@ -934,6 +935,12 @@ public final class MailChain {
             }
             int trailing = interleave(cut, marked);
             if (trailing == -2) return whole(html, plain, State.INTERLEAVED, null);
+            /* A block of ">" lines that nothing names (no attribution, header, separator or container) is only an earlier
+               mail when nothing but a signature follows it: "> 5 dozen rood" with "Groeten, Anna" under it is the
+               writer's own way of writing. */
+            boolean named = false;
+            for (Mark mark : marks) if (mark.start == cut && mark.signal != Signal.QUOTE) named = true;
+            if (!named && underKind == MailSignature.Under.SIGNOFF) return whole(html, plain, State.INTERLEAVED, null);
             List<Draft> drafts = drafts(marks, cut, trailing < 0 ? lines.size() : trailing);
             if (drafts.isEmpty()) return none();
             List<Kind> kinds = kinds(drafts);
