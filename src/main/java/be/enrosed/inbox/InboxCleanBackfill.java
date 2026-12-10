@@ -212,13 +212,17 @@ public class InboxCleanBackfill {
 
     /**
      * One stored body split again (be-build.md 12.1 "Source"): the HTML with our marks taken off; the text as body_text
-     * and quoted_text joined. A body whose old split folded only the HTML (has_quote without quoted_text) had no plain
-     * part: its text is then left to the HTML.
+     * and quoted_text joined. A body whose old split folded only the HTML (has_quote without quoted_text) kept in
+     * body_text either the whole plain part (round 7 did not see its quote: Outlook's header block, a newsletter's box)
+     * or, for a mail without a plain part, the HTML's text without the fold. The first is the plain part, recognised by
+     * holding the start of what the HTML folds; the second is no plain part, and the text is left to the HTML.
      */
     static MailChain.Result split(String bodyHtml, String bodyText, String quotedText, boolean hasQuote, boolean automated,
                                   String subject, boolean files) {
         String html = MailChain.unmarked(bodyHtml);
-        String plain = quotedText == null && hasQuote ? null : CleanStore.join(bodyText, quotedText);
+        String plain = quotedText == null && hasQuote
+                ? (MailChain.holdsFolded(bodyHtml, bodyText) ? bodyText : null)
+                : CleanStore.join(bodyText, quotedText);
         return MailChain.split(html, plain, automated, subject, files);
     }
 
