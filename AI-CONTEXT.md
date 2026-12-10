@@ -4730,11 +4730,13 @@ what one conversation does):
   app)**: `GET /chats?scope=people&q=…&withNotices=true` also answers `notices` on its first page: up to 10 Meldingen
   chats holding the words (same `kind` and mailbox, Afgehandeld too, whatever `filter` says), and `hits` from both
   scopes merged newest first (20 at most); `notices` is `[]` in every other case. `ChatRow` adds `scope`
-  (people | notifications: its list's; one chat alone is people when it has a CONVERSATION), `preview` (the web row's
+  (people | notifications: its list's; one chat alone is people when it has a CONVERSATION; since be-fix a chat with a
+  CONVERSATION is people, kind CONVERSATION, in every list), `preview` (the web row's
   second line: the reading's line when kept, else subject · the snippet after it (`afterSubject` = the web's
   `snippetAfterSubject`, matching as its `'iu'` RegExp: İ and ı only themselves); one line, 160 characters),
   `initials` and `hue` (the web's `initials()` and `identityStyle()` on `name`, so both draw the same mark; `hue`
-  lower-cases as the browser's ICU does, Final_Sigma included); `ChatHit.scope` follows its conversation's kind.
+  lower-cases as the browser's ICU does, Final_Sigma included); `ChatHit.scope` follows its conversation's kind (since
+  be-fix: its chat's, as the row).
   `summary.unreadNotices` counts the Meldingen chats with unread mail like `unreadChats` (a second statement in
   `counts()`; `unreadChats` stays the one mail number). A reading's line that only restates the subject
   (`restates()`: lower case, re:/fw:/aw:/antw:/tr:/wg: and punctuation gone, also the part after a lead of at most 6
@@ -5397,6 +5399,10 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   without a note reads `SUBJECT` (or `FILES` when it carries files), never "Enrosed · preserved roses …". A text that
   opens with an earlier mail (`MailChain.opensWithEarlier`: a forward or "original message" separator, a header block)
   has no words for the row; `ChatClean.preview` reads stored words that open so again (from Gmail's first words).
+- **One kind per chat (EE-14)**: a chat with a conversation with people (kind CONVERSATION) is a chat with people in
+  every list: its Meldingen row says kind CONVERSATION and scope people, as its detail (`row(Key)`) and `canSend` do,
+  and a search hit in one of its automatic mails names the people (`InboxChats.withPeople`, one statement per page).
+  It still stands in Meldingen while it holds automatic mail (the counts are unchanged).
 - Checks live outside the repository (`work/mail-r9/run/be-fix`): nested chains of every program and language
   (`chains/make-chains.mjs` + `ChainsProbe`), the stored rows split again (`RowsProbe`), be-clean's offline checks and a
   fuzz count of lines in no text (`FuzzLost`), the walk.

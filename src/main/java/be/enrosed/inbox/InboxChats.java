@@ -481,6 +481,10 @@ public class InboxChats {
     private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope) {
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return List.of();
+        /* Round 9 fix (EE-14): a Meldingen row of a chat that also has a conversation with people reads as the chat
+           does when it is opened (row(Key), canSend): a chat with people. */
+        Set<String> people = SCOPE_NOTIFICATIONS.equals(scope)
+                ? withPeople(aggs.stream().map(Agg::key).toList(), boxes) : Set.of();
         Map<Long, InboxThreadEntity> newest = new HashMap<>();
         for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", ids)) newest.put(thread.id, thread);
         Set<Long> summarised = summarised(newest.values());
@@ -492,9 +496,33 @@ public class InboxChats {
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
             /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
-            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope, own, pending.get(agg.key())));
+            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known,
+                    people.contains(agg.key()) ? SCOPE_PEOPLE : scope, own, pending.get(agg.key())));
         }
         return rows;
+    }
+
+    /**
+     * Round 9 fix (EE-14): one kind per chat, in every list and in its detail. A chat with a conversation with people
+     * (kind CONVERSATION) in these mailboxes is a chat with people wherever it is listed: its detail (row(Key)) reads it
+     * among the people and lets it be answered (canSend). Its Meldingen row says so too (kind CONVERSATION, scope
+     * people), and so does a search hit in one of its automatic mails. Of these keys, the ones with such a conversation;
+     * one statement.
+     */
+    @SuppressWarnings("unchecked")
+    private Set<String> withPeople(Collection<String> keys, List<Long> boxes) {
+        if (keys == null || keys.isEmpty() || boxes == null || boxes.isEmpty()) return Set.of();
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("boxes", boxes);
+        params.put("keys", keys.stream().distinct().toList());
+        params.put("people", InboxThreadEntity.CONVERSATION);
+        String sql = "select distinct x.chat_k from (select " + KEY_SQL + " as chat_k from inbox_thread t"
+                + " where t.mailbox_id in (:boxes) and t.kind = :people) x where x.chat_k in (:keys)";
+        Set<String> found = new HashSet<>();
+        for (Object row : query(sql, params).getResultList()) {
+            found.add((String) (row instanceof Object[] array ? array[0] : row));
+        }
+        return found;
     }
 
     /** ChatSend.rows: the outbox part of each row asked for, by key; nothing when it fails (logged). */
@@ -625,7 +653,10 @@ public class InboxChats {
                 : directory.party(newest.partyType, newest.partyId);
         String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
         String person = person(newest, found, known);
-        String name = found != null ? found.name() : automaticName(newest.kind, person, email, own);
+        /* Round 9 fix (EE-14): a row among the people is a chat with people, also when the list that holds it is
+           Meldingen (rows(): the chat has a conversation with people), as its detail says. */
+        String kind = SCOPE_PEOPLE.equals(scope) ? InboxThreadEntity.CONVERSATION : newest.kind;
+        String name = found != null ? found.name() : automaticName(kind, person, email, own);
         String summary = summarised ? newest.aiSummary.strip() : null;
         if (summary != null && restates(summary, newest.subject)) summary = null;
         boolean archived = agg.archived();
@@ -638,7 +669,7 @@ public class InboxChats {
         boolean toAnswer = agg.open() && !archived
                 && !(SCOPE_NOTIFICATIONS.equals(scope) && SenderRules.NOTIFICATIONS.equals(scopeRule));
         return new ChatRow(agg.key(), name,
-                found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()), person, email, newest.kind,
+                found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()), person, email, kind,
                 newest.lastMessageAt, newest.lastDirection, newest.subject, newest.snippet,
                 summary, agg.unread(), agg.threads(), toAnswer, archived,
                 agg.starred(), newest.hasAttachments, agg.reminderOn(), newest.assignee,
@@ -1182,6 +1213,11 @@ public class InboxChats {
         }
         Map<Who, String> known = knownNames(threadsById.values(), boxes);
         Supplier<ThreadStore.Own> own = ownOnce();
+        /* Round 9 fix (EE-14): a hit in an automatic mail of a chat that also has a conversation with people names the
+           list that chat stands in (the people), as its row and its detail do. */
+        Set<String> people = withPeople(threadsById.values().stream()
+                .filter(thread -> !InboxThreadEntity.CONVERSATION.equals(thread.kind))
+                .map(thread -> Key.of(thread).text()).toList(), boxes);
         List<ChatHit> hits = new ArrayList<>();
         for (Long id : ids) {
             Object[] mail = mails.get(id);
@@ -1191,7 +1227,10 @@ public class InboxChats {
             InboxDirectory.Party party = thread.partyType == null || thread.partyId == null ? null
                     : directory.party(thread.partyType, thread.partyId);
             /* The chat as it is now: its key and its name follow a link made since the search read the mails. */
-            String name = party != null ? party.name() : automaticName(thread.kind, person(thread, null, known),
+            String key = Key.of(thread).text();
+            boolean withPeople = InboxThreadEntity.CONVERSATION.equals(thread.kind) || people.contains(key);
+            String kind = withPeople ? InboxThreadEntity.CONVERSATION : thread.kind;
+            String name = party != null ? party.name() : automaticName(kind, person(thread, null, known),
                     thread.counterpartEmail == null ? "" : thread.counterpartEmail, own);
             String subject = mail[2] == null || ((String) mail[2]).isBlank() ? thread.subject : ((String) mail[2]).strip();
             /* Round 9 (be-clean C8): a word found only in an earlier mail the app does not have shows from there. */
@@ -1200,9 +1239,9 @@ public class InboxChats {
             if (Boolean.TRUE.equals(mail[8]) && quoted != null && holding(quoted, search.words()) > holding(text, search.words())) {
                 text = quoted;
             }
-            hits.add(new ChatHit(id, Key.of(thread).text(), name, subject,
+            hits.add(new ChatHit(id, key, name, subject,
                     excerpt(text, (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6],
-                    InboxThreadEntity.CONVERSATION.equals(thread.kind) ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS));
+                    withPeople ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS));
         }
         return hits;
     }
