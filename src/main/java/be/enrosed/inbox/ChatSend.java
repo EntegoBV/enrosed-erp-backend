@@ -1,5 +1,6 @@
 package be.enrosed.inbox;
 
+import be.enrosed.shared.security.ActorRef;
 import be.enrosed.shared.security.CurrentActor;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -110,14 +111,21 @@ public class ChatSend {
     }
 
     /**
-     * A part of the summary's change token: how many items these mailboxes have and the newest change to any of them,
-     * so every new item, every state it goes through and every item that goes moves the token. "" (nothing added)
-     * while these mailboxes never had one, so the token keeps the value it had before round 9.
+     * A part of the summary's change token: how many items these mailboxes have, and the caller's own items wherever
+     * they are (his summary counts those), and the newest change to any of them, so every new item, every state it goes
+     * through and every item that goes moves the token. "" (nothing added) while there never was one, so the token
+     * keeps the value it had before round 9.
      */
     String mark(List<Long> boxes) {
-        if (boxes == null || boxes.isEmpty()) return "";
-        Object[] row = em.createQuery("select count(o), max(o.updatedAt) from InboxOutboxEntity o where o.mailboxId in :boxes",
-                Object[].class).setParameter("boxes", boxes).getSingleResult();
+        String me = actor.current().username();
+        boolean person = me != null && !me.isBlank() && !ActorRef.SYSTEM.username().equals(me);
+        boolean anyBox = boxes != null && !boxes.isEmpty();
+        if (!anyBox && !person) return "";
+        String where = anyBox && person ? "o.mailboxId in :boxes or o.username = :me" : anyBox ? "o.mailboxId in :boxes" : "o.username = :me";
+        var query = em.createQuery("select count(o), max(o.updatedAt) from InboxOutboxEntity o where " + where, Object[].class);
+        if (anyBox) query.setParameter("boxes", boxes);
+        if (person) query.setParameter("me", me);
+        Object[] row = query.getSingleResult();
         long count = row[0] == null ? 0 : ((Number) row[0]).longValue();
         Instant newest = (Instant) row[1];
         return count == 0 && newest == null ? "" : "outbox:" + count + ":" + newest;

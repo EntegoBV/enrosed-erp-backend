@@ -34,13 +34,30 @@ public class OutboxView {
 
     /**
      * The open items of these mailboxes (GET /outbox, a chat's outbox, the rows' pending): HELD, SENDING, FAILED,
-     * MAYBE_SENT, and SENT while its mail is not stored yet; oldest first.
+     * MAYBE_SENT, and SENT while its mail is not stored yet (for as long as a closed item keeps its words, 30 days:
+     * after that it is only a tombstone of its client id); oldest first.
      */
     List<InboxOutboxEntity> open(Collection<Long> boxes) {
         if (boxes == null || boxes.isEmpty()) return List.of();
         return em.createQuery("select o from InboxOutboxEntity o where o.mailboxId in :boxes and (o.state in :open"
-                        + " or (o.state = :sent and o.sentMessageId is null)) order by o.createdAt, o.id", InboxOutboxEntity.class)
+                        + " or (o.state = :sent and o.sentMessageId is null and o.updatedAt > :since)) order by o.createdAt, o.id",
+                        InboxOutboxEntity.class)
                 .setParameter("boxes", List.copyOf(boxes)).setParameter("open", OPEN).setParameter("sent", SENT)
+                .setParameter("since", Instant.now().minus(InboxOutbox.KEEP_CLOSED))
+                .getResultList();
+    }
+
+    /**
+     * The open items one person sent, whatever their mailbox (as open()): his own items stay his to see and to act on,
+     * also when their mailbox is no longer visible to him (a team mailbox made private by its owner).
+     */
+    List<InboxOutboxEntity> openOf(String username) {
+        if (username == null) return List.of();
+        return em.createQuery("select o from InboxOutboxEntity o where o.username = :me and (o.state in :open"
+                        + " or (o.state = :sent and o.sentMessageId is null and o.updatedAt > :since)) order by o.createdAt, o.id",
+                        InboxOutboxEntity.class)
+                .setParameter("me", username).setParameter("open", OPEN).setParameter("sent", SENT)
+                .setParameter("since", Instant.now().minus(InboxOutbox.KEEP_CLOSED))
                 .getResultList();
     }
 
@@ -107,12 +124,38 @@ public class OutboxView {
 
     static String preview(InboxOutboxEntity item, List<FileRow> files) {
         String line = ThreadStore.oneLine(item.body);
-        if (!line.isEmpty()) return line.length() <= 200 ? line : line.substring(0, 199) + "…";
+        if (!line.isEmpty()) return clip(line, 200);
         if (files != null && !files.isEmpty()) {
-            return files.get(0).fileName() + (files.size() > 1 ? " +" + (files.size() - 1) : "");
+            String more = files.size() > 1 ? " +" + (files.size() - 1) : "";
+            return clip(ThreadStore.oneLine(files.get(0).fileName()), 200 - more.length()) + more;
         }
-        String subject = ThreadStore.oneLine(item.subject);
-        return subject.length() <= 200 ? subject : subject.substring(0, 199) + "…";
+        return clip(ThreadStore.oneLine(item.subject), 200);
+    }
+
+    /**
+     * At most max characters, ending in "…" when cut, never between the two halves of one character (an emoji): a
+     * lone half is written as a bare escape that a strict JSON decoder (Swift's JSONDecoder) refuses, and with it the
+     * whole answer. The same rule as InboxChats.clip for ChatRow.preview.
+     */
+    static String clip(String text, int max) {
+        if (text == null) return "";
+        if (text.length() <= max) return text;
+        int end = max - 1;
+        if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        return text.substring(0, end).stripTrailing() + "…";
+    }
+
+    /**
+     * A value for a column of at most max characters: ThreadStore.safe (no NUL, no lone surrogate half), then cut
+     * without an ellipsis, never between the two halves of one character.
+     */
+    static String fit(String value, int max) {
+        if (value == null) return null;
+        String safe = ThreadStore.safe(value);
+        if (safe.length() <= max) return safe;
+        int end = max;
+        if (Character.isHighSurrogate(safe.charAt(end - 1))) end--;
+        return safe.substring(0, end);
     }
 
     String sentBy(InboxOutboxEntity item) {

@@ -23,14 +23,20 @@ import org.jboss.logging.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -46,13 +52,17 @@ import static be.enrosed.inbox.InboxOutboxEntity.*;
  * - Never twice. An item is claimed by one atomic update (HELD to SENDING where the hold is over); only the claimer
  *   calls Gmail, once (postOnce: no second try anywhere below). The outcome is recorded first, in a transaction of its
  *   own, before anything is stored. Nothing retries by itself: a retry is the sender's own call, and only after Gmail
- *   said no. The client id is unique per user in the database, and a repeat with the same id answers the first item.
+ *   said no. The client id is unique per user in the database and its row is never deleted (a closed item older than
+ *   30 days keeps its id and state, only its words go), and any request of a client id that is stored by then answers
+ *   that first item, whatever else the request would have been refused for.
  * - Never lost. Text and files are in the database from the answer on. FAILED and MAYBE_SENT items stay until their
- *   sender acts; the summary counts them.
+ *   sender acts, and the sender always reaches his own items (also when their mailbox is no longer his to see); the
+ *   summary counts them.
  * - Never to someone unseen. Recipients, sender, subject and the mail answered are fixed at acceptance and in the
  *   answer; mail that arrives during the hold changes nothing about where it goes.
  * - When unsure, say so. Every outcome that is not a clear "no" from Gmail is MAYBE_SENT (a timeout, a 5xx, a server
- *   that died mid-call: recovery turns SENDING into MAYBE_SENT after stale-seconds); only a found mail makes it SENT.
+ *   that died mid-call: recovery turns SENDING into MAYBE_SENT after stale-seconds, never while this process still
+ *   waits for that very call); only a found mail makes it SENT.
  *
  * The worker is a ScheduledExecutorService of two daemon threads owned here, not the Quarkus scheduler: it must also
  * run where that one is off. Recovery runs at start and every 15 s from the same executor.
@@ -68,9 +78,23 @@ public class InboxOutbox {
     private static final int MAX_TEXT_CHARS = 100_000;
     private static final Duration DUPLICATE_WINDOW = Duration.ofSeconds(60);
     private static final Duration RECOVERY_EVERY = Duration.ofSeconds(15);
-    private static final Duration KEEP_CLOSED = Duration.ofDays(30);
+    /** After this a closed item (SENT, CANCELLED, DISMISSED) keeps only its client id and state: a tombstone. */
+    static final Duration KEEP_CLOSED = Duration.ofDays(30);
+    /** How often the closed items older than KEEP_CLOSED are emptied (and once at start). */
+    private static final Duration PRUNE_EVERY = Duration.ofMinutes(10);
     private static final Duration SHUTDOWN_WAIT = Duration.ofSeconds(25);
+    /** How long a request waits for the sender's lock around the duplicate guard, the limit and the insert. */
+    private static final Duration LOCK_WAIT = Duration.ofSeconds(30);
+    /** A timer runs a few milliseconds after its time; this much is never "late" (max-late-minutes may be 0 locally). */
+    private static final Duration LATE_GRACE = Duration.ofSeconds(5);
+    /**
+     * A send of this process is never called MAYBE_SENT while it still runs, but not for ever: a Gmail call gives up
+     * well within this (token 20 s, the gate 15 s, 120 s a try, a second try only after a 401, a thread read).
+     */
+    private static final Duration IN_FLIGHT_CAP = Duration.ofMinutes(10);
     private static final List<String> CLOSED = List.of(SENT, CANCELLED, DISMISSED);
+    /** The states in which a found mail turns an item into SENT; DISMISSED stays (and is linked), SENT is SENT. */
+    static final List<String> FOUND_BECOMES_SENT = List.of(HELD, SENDING, FAILED, MAYBE_SENT, CANCELLED);
 
     @Inject InboxService inbox;
     @Inject InboxChats chats;
@@ -84,8 +108,20 @@ public class InboxOutbox {
     @Inject ObjectMapper json;
 
     private ScheduledThreadPoolExecutor worker;
-    /** The items this process has a timer for: recovery leaves those to their timer. */
-    private final Set<Long> armed = ConcurrentHashMap.newKeySet();
+    /**
+     * The timers of this process, by item: each timer has a token of its own and removes only its own entry, so a
+     * timer armed again (an early fire, a retry) is never taken out by the one before it. Recovery leaves these items
+     * to their timer.
+     */
+    private final ConcurrentHashMap<Long, Object> timers = new ConcurrentHashMap<>();
+    /**
+     * The items whose one Gmail call this process makes right now (from the claim to the end of the send), each with
+     * a token of its call: a retried item's next call is never unmarked by the end of the one before.
+     */
+    private final ConcurrentHashMap<Long, Object> inFlight = new ConcurrentHashMap<>();
+    /** One lock per sender: the duplicate guard, the limit and the insert of one person never run side by side here. */
+    private final ConcurrentHashMap<String, ReentrantLock> senders = new ConcurrentHashMap<>();
+    private volatile Instant lastPrune;
     private volatile boolean stopping;
 
     @PostConstruct
@@ -132,11 +168,19 @@ public class InboxOutbox {
     /** What a plan made of the input, with the chat it was written in. */
     private record Planned(SendPlan plan, String chatKey) {}
 
+    /** The item a POST came to: the one it stored, or the first one of its client id (repeated). */
+    private record Stored(long id, Instant sendAt, boolean repeated) {}
+
     /**
      * Accepts a mail for sending after its hold (be-build.md 7.2 S3). The order keeps mail safe: a repeat of a client
      * id answers its first item before anything else (also when the outbox was switched off since, so a client never
      * falls back to a second, synchronous send of the same mail); then the refusals of contract 4.9, all before
-     * anything is stored; then the item and its files in one transaction; then its timer.
+     * anything is stored; then the item and its files in one transaction; then its answer; then its timer.
+     *
+     * A repeat can also arrive while the first request is still on its way (a forward reads its files from Gmail
+     * first, which takes seconds: just when a client times out and repeats). Whatever then refuses the repeat (the
+     * duplicate guard, the limit, a forwarded file, the mailbox), the client id is looked up once more: when the first
+     * request stored it by now, the repeat answers that item. A 409 never stands for a client id that has an item.
      */
     public OutboxDtos.OutboxAnswer accept(OutboxDtos.OutboxInput input, List<Upload> uploads) {
         if (input == null) throw new BadRequestException("Er ontbreekt een bericht.");
@@ -146,8 +190,29 @@ public class InboxOutbox {
         if (!CLIENT_ID.matcher(clientId).matches()) {
             throw invalid("De clientId moet 8 tot 64 tekens zijn uit A-Z, a-z, 0-9 en . _ : -.");
         }
-        OutboxDtos.OutboxAnswer repeat = repeated(me, clientId);
-        if (repeat != null) return repeat;
+        Long first = firstOf(me, clientId);
+        if (first != null) return answerOf(first, true, me);
+        Stored stored;
+        try {
+            stored = acceptNew(input, uploads, clientId, who, me);
+        } catch (RuntimeException refused) {
+            Long meanwhile = firstQuietly(me, clientId);
+            if (meanwhile == null) throw refused;
+            LOG.infof("Inbox: a repeat of outbox item %d came in while the first was stored (%s); answered as a repeat",
+                    meanwhile, refused.getClass().getSimpleName());
+            return answerOf(meanwhile, true, me);
+        }
+        /* The answer before the timer, so it shows the item as stored (HELD, also with a hold of 0); the timer in any
+           case (a failed answer leaves a stored item, which must still leave: the client repeats and is answered). */
+        try {
+            return answerOf(stored.id(), stored.repeated(), me);
+        } finally {
+            if (!stored.repeated()) arm(stored.id(), stored.sendAt());
+        }
+    }
+
+    /** Everything a new item needs, refused before anything is stored: the input, the plan, then the item itself. */
+    private Stored acceptNew(OutboxDtos.OutboxInput input, List<Upload> uploads, String clientId, ActorRef who, String me) {
         if (!config.outboxEnabled()) throw InboxService.refused(InboxCodes.OUTBOX_OFF, "Versturen met wachttijd staat uit.");
         Long forward = input.forwardOfMessageId();
         if (forward != null && (input.threadId() != null || input.replyToMessageId() != null)) {
@@ -288,38 +353,48 @@ public class InboxOutbox {
     }
 
     /**
-     * The item and its files in one transaction, after the duplicate guard and the limit (be-build.md 7.2 S3). A second
-     * request with the same client id loses on the unique key and answers the first item (repeated).
+     * The item and its files in one transaction (be-build.md 7.2 S3), under the sender's lock: the client id looked up
+     * again (a request of the same id that was stored meanwhile is this one's first item), the duplicate guard, the
+     * limit of open items, the insert. The lock makes two requests of one person in this process run the three one
+     * after the other, so two sends of the same text under two client ids cannot both pass the guard; between two
+     * server instances the unique key still decides for one client id (the loser answers the first item).
      */
-    private OutboxDtos.OutboxAnswer store(String clientId, Planned planned, List<RemoteMail.File> files, int hold, String dutch,
-                                          boolean allowDuplicate, ActorRef who, String me) {
+    private Stored store(String clientId, Planned planned, List<RemoteMail.File> files, int hold, String dutch,
+                         boolean allowDuplicate, ActorRef who, String me) {
         SendPlan plan = planned.plan();
-        Long id;
+        ReentrantLock lock = senders.computeIfAbsent(me, ignored -> new ReentrantLock());
+        boolean locked = false;
         try {
-            id = QuarkusTransaction.requiringNew().call(() -> {
+            locked = lock.tryLock(LOCK_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        if (!locked) LOG.warn("Inbox: an outbox item is stored without its sender's lock (it was held too long)");
+        try {
+            return QuarkusTransaction.requiringNew().call(() -> {
+                InboxOutboxEntity earlier = InboxOutboxEntity.<InboxOutboxEntity>find("username = ?1 and clientId = ?2", me, clientId)
+                        .firstResult();
+                if (earlier != null) return new Stored(earlier.id, earlier.sendAt, true);
                 Instant now = Instant.now();
-                String toJson = MailAddresses.toJson(json, plan.to());
-                String ccJson = MailAddresses.toJson(json, plan.cc());
-                String bccJson = MailAddresses.toJson(json, plan.bcc());
-                if (!allowDuplicate) duplicateGuard(me, planned.chatKey(), toJson, ccJson, bccJson, plan.body(), files.size(), now);
+                if (!allowDuplicate) duplicateGuard(me, planned.chatKey(), plan, files.size(), now);
                 if (InboxOutboxEntity.count("username = ?1 and state in ?2", me, OutboxView.OPEN) >= MAX_OPEN_PER_USER) {
                     throw InboxService.refused(InboxCodes.TOO_MANY_PENDING, "Er staan al te veel mails klaar. Wacht tot ze vertrokken zijn.");
                 }
                 InboxOutboxEntity item = new InboxOutboxEntity();
                 item.clientId = clientId;
                 item.username = me;
-                item.displayName = ThreadStore.cut(who.displayName(), 200);
+                item.displayName = OutboxView.fit(who.displayName(), 200);
                 item.chatKey = planned.chatKey();
                 item.mailboxId = plan.mailboxId();
                 item.threadId = plan.threadId();
                 item.replyToMessageId = plan.replyToMessageId();
                 item.forwardOfMessageId = plan.forwardOfMessageId();
                 item.fromEmail = plan.fromEmail();
-                item.fromName = ThreadStore.cut(plan.fromName(), 200);
-                item.toJson = toJson;
-                item.ccJson = ccJson;
-                item.bccJson = bccJson;
-                item.subject = ThreadStore.cut(plan.subject(), 500);
+                item.fromName = OutboxView.fit(plan.fromName(), 200);
+                item.toJson = MailAddresses.toJson(json, plan.to());
+                item.ccJson = MailAddresses.toJson(json, plan.cc());
+                item.bccJson = MailAddresses.toJson(json, plan.bcc());
+                item.subject = OutboxView.fit(plan.subject(), 500);
                 item.body = ThreadStore.safe(plan.body());
                 item.dutchText = ThreadStore.safe(dutch);
                 item.quote = plan.quote();
@@ -338,38 +413,55 @@ public class InboxOutbox {
                     InboxOutboxFileEntity row = new InboxOutboxFileEntity();
                     row.outboxId = item.id;
                     row.position = position++;
-                    row.fileName = ThreadStore.cut(file.fileName(), 300);
-                    row.mimeType = ThreadStore.cut(file.mimeType(), 150);
+                    row.fileName = OutboxView.fit(file.fileName(), 300);
+                    row.mimeType = OutboxView.fit(file.mimeType(), 150);
                     row.sizeBytes = file.bytes().length;
                     row.bytes = file.bytes();
                     row.persist();
                 }
                 InboxOutboxEntity.flush();
-                return item.id;
+                return new Stored(item.id, item.sendAt, false);
             });
         } catch (RuntimeException failed) {
             if (!ThreadStore.uniqueViolation(failed)) throw failed;
-            /* The same client id came in twice at the same moment: the first one stored is the item. */
-            OutboxDtos.OutboxAnswer first = repeated(me, clientId);
-            if (first != null) return first;
-            throw failed;
+            /* The same client id came in twice at the same moment (two instances): the first one stored is the item. */
+            Long first = firstOf(me, clientId);
+            if (first == null) throw failed;
+            return new Stored(first, null, true);
+        } finally {
+            if (locked) lock.unlock();
         }
-        InboxOutboxEntity stored = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.findById(id));
-        arm(stored.id, stored.sendAt);
-        return answerOf(id, false, me);
     }
 
-    /** The same sender, chat, recipients, text and number of files within a minute under another client id. */
-    private static void duplicateGuard(String me, String chatKey, String toJson, String ccJson, String bccJson, String body,
-                                       int files, Instant now) {
-        List<InboxOutboxEntity> recent = InboxOutboxEntity.list("username = ?1 and chatKey = ?2 and createdAt > ?3 and state in ?4",
-                me, chatKey, now.minus(DUPLICATE_WINDOW), List.of(HELD, SENDING, SENT, MAYBE_SENT));
+    /**
+     * The same sender, chat, recipients (by address, any case, any order), text and number of files within a minute
+     * under another client id. sendAt is never before createdAt, so its bound only lets the state index do the work.
+     */
+    private void duplicateGuard(String me, String chatKey, SendPlan plan, int files, Instant now) {
+        Instant since = now.minus(DUPLICATE_WINDOW);
+        List<InboxOutboxEntity> recent = InboxOutboxEntity.list(
+                "username = ?1 and chatKey = ?2 and createdAt > ?3 and sendAt > ?3 and state in ?4",
+                me, chatKey, since, List.of(HELD, SENDING, SENT, MAYBE_SENT));
+        String body = ThreadStore.safe(plan.body());
         for (InboxOutboxEntity item : recent) {
-            if (item.toJson.equals(toJson) && item.ccJson.equals(ccJson) && item.bccJson.equals(bccJson)
-                    && item.body.equals(body) && InboxOutboxFileEntity.count("outboxId", item.id) == files) {
+            if (Objects.equals(item.body, body) && emails(item.toJson).equals(emails(plan.to()))
+                    && emails(item.ccJson).equals(emails(plan.cc())) && emails(item.bccJson).equals(emails(plan.bcc()))
+                    && InboxOutboxFileEntity.count("outboxId", item.id) == files) {
                 throw InboxService.refused(InboxCodes.DUPLICATE, "Dezelfde mail staat al klaar of is net vertrokken.");
             }
         }
+    }
+
+    private Set<String> emails(String stored) {
+        return emails(MailAddresses.fromJson(json, stored));
+    }
+
+    private static Set<String> emails(List<RemoteMail.Address> addresses) {
+        Set<String> found = new TreeSet<>();
+        for (RemoteMail.Address address : addresses) {
+            if (address.email() != null) found.add(address.email().strip().toLowerCase(Locale.ROOT));
+        }
+        return found;
     }
 
     /** The Message-ID a mail of the outbox leaves with: found again in a sync whatever happened to the call. */
@@ -378,46 +470,81 @@ public class InboxOutbox {
         return "<r9." + UUID.randomUUID() + "@" + (domain == null || domain.isBlank() ? "enrosed.be" : domain) + ">";
     }
 
-    /** The caller's item of this client id as it stands now, as a repeat; null when there is none. */
-    private OutboxDtos.OutboxAnswer repeated(String me, String clientId) {
-        Long id = QuarkusTransaction.requiringNew().call(() -> {
+    /** The caller's item of this client id (in any state), or null. */
+    private Long firstOf(String me, String clientId) {
+        return QuarkusTransaction.requiringNew().call(() -> {
             InboxOutboxEntity found = InboxOutboxEntity.<InboxOutboxEntity>find("username = ?1 and clientId = ?2", me, clientId)
                     .firstResult();
             return found == null ? null : found.id;
         });
-        return id == null ? null : answerOf(id, true, me);
     }
 
-    /** POST /outbox's answer: the item (with now), its chat's row (null when the chat has none), repeated. */
+    /** firstOf when something else already went wrong: a failure here keeps the first failure (null). */
+    private Long firstQuietly(String me, String clientId) {
+        try {
+            return firstOf(me, clientId);
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    /**
+     * POST /outbox's answer: the item (with now), its chat's row (null when the chat has none, or when that row cannot
+     * be made: the item is what the client needs to undo), repeated.
+     */
     private OutboxDtos.OutboxAnswer answerOf(long id, boolean repeated, String me) {
-        return QuarkusTransaction.requiringNew().call(() -> {
-            InboxOutboxEntity item = InboxOutboxEntity.findById(id);
-            OutboxDtos.OutboxItem shown = view.item(item, view.files(List.of(id)).get(id), me, Instant.now());
-            return new OutboxDtos.OutboxAnswer(shown, chats.outboxRow(shown.chatKey(), me), repeated);
-        });
+        OutboxDtos.OutboxItem shown = shown(id, me);
+        return new OutboxDtos.OutboxAnswer(shown, rowOf(shown.chatKey(), me), repeated);
+    }
+
+    /** A chat's row for the caller in a transaction of its own; null when there is none or it cannot be made (logged). */
+    private ChatDtos.ChatRow rowOf(String key, String me) {
+        try {
+            return QuarkusTransaction.requiringNew().call(() -> chats.outboxRow(key, me));
+        } catch (RuntimeException failed) {
+            LOG.warnf("Inbox: the chat row of an outbox answer could not be made (%s); answered without it",
+                    failed.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private static InboxRefusal invalid(String sentence) {
         return InboxService.refused(InboxCodes.INVALID, sentence);
     }
 
+    private static InboxRefusal gone() {
+        return new InboxRefusal(404, InboxCodes.OUTBOX_GONE, "Deze mail bestaat niet (meer).");
+    }
+
     /* ================================================================== the other calls */
 
-    /** GET /outbox/{id}: the item, its stored mail once it left and is stored, its chat's row. */
+    /**
+     * GET /outbox/{id}: the item, its stored mail once it left and is stored, its chat's row. The mail and the row are
+     * extras, each made on its own (null when they cannot be: the item is the answer).
+     */
     public OutboxDtos.OutboxStatus status(long id) {
         String me = inbox.me();
-        return QuarkusTransaction.requiringNew().call(() -> {
+        OutboxDtos.OutboxItem shown = QuarkusTransaction.requiringNew().call(() -> {
             InboxOutboxEntity item = visible(id, me);
-            OutboxDtos.OutboxItem shown = view.item(item, view.files(List.of(id)).get(id), me, Instant.now());
-            ChatDtos.ChatMessage message = SENT.equals(item.state) && item.sentMessageId != null
-                    ? chats.outboxMessage(item.sentMessageId, me) : null;
-            return new OutboxDtos.OutboxStatus(shown, message, chats.outboxRow(shown.chatKey(), me));
+            return view.item(item, view.files(List.of(id)).get(id), me, Instant.now());
         });
+        ChatDtos.ChatMessage message = null;
+        if (SENT.equals(shown.state()) && shown.messageId() != null) {
+            try {
+                message = QuarkusTransaction.requiringNew().call(() -> chats.outboxMessage(shown.messageId(), me));
+            } catch (RuntimeException failed) {
+                LOG.warnf("Inbox: the stored mail of outbox item %d could not be read (%s); answered without it", id,
+                        failed.getClass().getSimpleName());
+            }
+        }
+        return new OutboxDtos.OutboxStatus(shown, message, rowOf(shown.chatKey(), me));
     }
 
     /**
-     * GET /outbox: the open items of the mailboxes the caller sees (mine: only the caller's); with clientId the caller's
-     * item of that id in any state (0 or 1), for a client that crashed between sending the call and reading its answer.
+     * GET /outbox: the open items of the mailboxes the caller sees, and the caller's own open items wherever they are
+     * (a mailbox that is no longer his to see keeps his failed mail reachable: he must be able to read and dismiss
+     * it); mine: only the caller's. With clientId the caller's item of that id in any state (0 or 1), for a client
+     * that crashed between sending the call and reading its answer.
      */
     public OutboxDtos.OutboxList list(boolean mine, String clientId) {
         String me = inbox.me();
@@ -427,8 +554,14 @@ public class InboxOutbox {
             if (clientId != null && !clientId.isBlank()) {
                 items = InboxOutboxEntity.list("username = ?1 and clientId = ?2", me, clientId.strip());
             } else {
-                items = new ArrayList<>(view.open(inbox.visibleMailboxes(me).stream().map(box -> box.id).toList()));
+                Map<Long, InboxOutboxEntity> found = new LinkedHashMap<>();
+                for (InboxOutboxEntity item : view.open(inbox.visibleMailboxes(me).stream().map(box -> box.id).toList())) {
+                    found.put(item.id, item);
+                }
+                for (InboxOutboxEntity item : view.openOf(me)) found.putIfAbsent(item.id, item);
+                items = new ArrayList<>(found.values());
                 if (mine) items.removeIf(item -> !item.username.equals(me));
+                items.sort(Comparator.comparing((InboxOutboxEntity item) -> item.createdAt).thenComparing(item -> item.id));
             }
             Map<Long, List<OutboxView.FileRow>> files = view.files(items.stream().map(item -> item.id).toList());
             return new OutboxDtos.OutboxList(items.stream().map(item -> view.item(item, files.get(item.id), me, now)).toList(), now);
@@ -451,7 +584,8 @@ public class InboxOutbox {
 
     /**
      * POST /outbox/{id}/retry: only a FAILED item Gmail clearly did not send (retryable) goes back to HELD, to leave
-     * now; the same item and client id, so no second mail can come of it. Never in MAYBE_SENT.
+     * now; the same item and client id, so no second mail can come of it. Never in MAYBE_SENT. The answer is read
+     * before the timer is set, so it shows HELD with sendAt now (the contract's answer), not the worker's next state.
      */
     public OutboxDtos.OutboxItem retry(long id) {
         String me = inbox.me();
@@ -461,8 +595,11 @@ public class InboxOutbox {
                 "state = ?1, sendAt = ?2, updatedAt = ?2, errorCode = null, errorMessage = null, retryable = null"
                         + " where id = ?3 and state = ?4 and retryable = true", HELD, now, id, FAILED));
         if (done == 0) throw InboxService.refused(InboxCodes.NOT_RETRYABLE, "Deze mail kan niet opnieuw verstuurd worden.");
-        arm(id, now);
-        return shown(id, me);
+        try {
+            return shown(id, me);
+        } finally {
+            arm(id, now);
+        }
     }
 
     /** DELETE /outbox/{id}: a FAILED or MAYBE_SENT item off the screen (DISMISSED); the answer still carries the text. */
@@ -502,21 +639,29 @@ public class InboxOutbox {
         });
     }
 
-    /** The first words of a text on one line, at most about 140 characters, cut at a word. */
+    /**
+     * The first words of a text on one line, at most about 140 characters, cut at a word; never between the two
+     * halves of one character (a lone half makes the JSON unreadable for a strict decoder such as Swift's).
+     */
     static String excerpt(String text) {
         String line = ThreadStore.oneLine(text);
         if (line.length() <= 140) return line;
         int space = line.lastIndexOf(' ', 140);
-        return line.substring(0, space > 70 ? space : 140) + "…";
+        int end = space > 70 ? space : 140;
+        if (Character.isHighSurrogate(line.charAt(end - 1))) end--;
+        return line.substring(0, end) + "…";
     }
 
-    /** The item when the caller may see its mailbox; else 404 OUTBOX_GONE. */
+    /**
+     * The item when the caller sent it (his own items are always his to see and act on, also when their mailbox is
+     * no longer visible to him), or when the caller may see its mailbox; else 404 OUTBOX_GONE.
+     */
     private InboxOutboxEntity visible(long id, String me) {
         InboxOutboxEntity item = InboxOutboxEntity.findById(id);
-        InboxMailboxEntity mailbox = item == null ? null : InboxMailboxEntity.findById(item.mailboxId);
-        if (mailbox == null || !InboxService.visibleTo(mailbox, me)) {
-            throw new InboxRefusal(404, InboxCodes.OUTBOX_GONE, "Deze mail bestaat niet (meer).");
-        }
+        if (item == null) throw gone();
+        if (item.username.equals(me)) return item;
+        InboxMailboxEntity mailbox = InboxMailboxEntity.findById(item.mailboxId);
+        if (mailbox == null || !InboxService.visibleTo(mailbox, me)) throw gone();
         return item;
     }
 
@@ -530,6 +675,7 @@ public class InboxOutbox {
     private OutboxDtos.OutboxItem shown(long id, String me) {
         return QuarkusTransaction.requiringNew().call(() -> {
             InboxOutboxEntity item = InboxOutboxEntity.findById(id);
+            if (item == null) throw gone();
             return view.item(item, view.files(List.of(id)).get(id), me, Instant.now());
         });
     }
@@ -538,23 +684,25 @@ public class InboxOutbox {
 
     /** A timer for this item at its sendAt (at once when that has come); one per item in this process. */
     void arm(long id, Instant sendAt) {
-        if (stopping || !armed.add(id)) return;
-        long delay = Math.max(0, Duration.between(Instant.now(), sendAt).toMillis());
+        if (stopping) return;
+        Object timer = new Object();
+        if (timers.putIfAbsent(id, timer) != null) return;
+        long delay = sendAt == null ? 0 : Math.max(0, Duration.between(Instant.now(), sendAt).toMillis());
         try {
-            worker.schedule(() -> fire(id), delay, TimeUnit.MILLISECONDS);
+            worker.schedule(() -> fire(id, timer), delay, TimeUnit.MILLISECONDS);
         } catch (RejectedExecutionException goingDown) {
-            armed.remove(id);
+            timers.remove(id, timer);
         }
     }
 
-    private void fire(long id) {
+    private void fire(long id, Object timer) {
         try {
-            if (!stopping) deliver(id);
+            if (!stopping) deliver(id, timer);
         } catch (Throwable failure) {
             /* Whatever happened, nothing is tried again here: recovery looks at the item's state. */
             LOG.warnf("Inbox: outbox item %d: the worker stopped (%s)", id, failure.getClass().getSimpleName());
         } finally {
-            armed.remove(id);
+            timers.remove(id, timer);
         }
     }
 
@@ -565,18 +713,61 @@ public class InboxOutbox {
 
     /**
      * One item at its time (be-build.md 7.2 S4): claim, compose, the one Gmail call, the outcome recorded first, then
-     * the mail stored as the sender.
+     * the mail stored as the sender. The claim also holds the rule of max-late-minutes: a timer that runs that much
+     * late (two slow sends before it, a long pause of the machine) sends nothing; the item becomes FAILED EXPIRED, as
+     * after a server that was away (after a long gap the user decides).
      */
-    private void deliver(long id) {
+    private void deliver(long id, Object timer) {
         Instant now = Instant.now();
-        /* 1. The claim: one statement, its own transaction. Zero rows: cancelled, taken by another instance, or early. */
+        Instant oldest = now.minus(config.outboxMaxLate()).minus(LATE_GRACE);
+        /* 1. The claim: one statement, its own transaction. Zero rows: cancelled, taken by another instance, early or
+              too late. */
         int claimed = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.update(
-                "state = ?1, attemptAt = ?2, attempts = attempts + 1, updatedAt = ?2 where id = ?3 and state = ?4 and sendAt <= ?2",
-                SENDING, now, id, HELD));
+                "state = ?1, attemptAt = ?2, attempts = attempts + 1, updatedAt = ?2 where id = ?3 and state = ?4"
+                        + " and sendAt <= ?2 and sendAt >= ?5",
+                SENDING, now, id, HELD, oldest));
         if (claimed == 0) {
-            rearmWhenEarly(id);
+            unclaimed(id, timer, oldest);
             return;
         }
+        /* The item is this process's call now: the timer's work is done (a retry later arms a new one), and recovery
+           leaves it SENDING while the call runs. */
+        timers.remove(id, timer);
+        Object call = new Object();
+        inFlight.put(id, call);
+        try {
+            send(id);
+        } finally {
+            inFlight.remove(id, call);
+        }
+    }
+
+    /**
+     * A timer that found nothing to claim. Too late: FAILED EXPIRED (still only from HELD). Early (a clock that
+     * moved): armed again for its time. Anything else (cancelled, taken by another instance) is left alone; an item
+     * still HELD and due without a timer is armed by recovery within 15 s.
+     */
+    private void unclaimed(long id, Object timer, Instant oldest) {
+        try {
+            InboxOutboxEntity item = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.findById(id));
+            if (item == null || !HELD.equals(item.state)) return;
+            if (item.sendAt.isBefore(oldest)) {
+                int expired = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.update(
+                        "state = ?1, errorCode = ?2, errorMessage = ?3, retryable = true, updatedAt = ?4 where id = ?5"
+                                + " and state = ?6 and sendAt < ?7",
+                        FAILED, InboxCodes.EXPIRED, message(InboxCodes.EXPIRED), Instant.now(), id, HELD, oldest));
+                if (expired > 0) LOG.warnf("Inbox: outbox item %d came to its turn too late: EXPIRED", id);
+            } else if (item.sendAt.isAfter(Instant.now())) {
+                timers.remove(id, timer);
+                arm(id, item.sendAt);
+            }
+        } catch (RuntimeException unreadable) {
+            /* Recovery looks at it. */
+        }
+    }
+
+    /** Steps 2 to 6 of a claimed item: compose, the one Gmail call, the outcome first, then the mail stored. */
+    private void send(long id) {
         /* 2. Compose in a transaction, after checking the mailbox, the sender and the conversation again. */
         Prepared prepared;
         try {
@@ -594,8 +785,13 @@ public class InboxOutbox {
         try {
             sent = providers.of(prepared.mailbox()).send(prepared.mailbox(), prepared.mail());
         } catch (GmailException failure) {
-            providers.failed(prepared.mailbox().id, failure);
+            /* 4. The outcome first; then what the failure says about the mailbox (a lost grant). */
             recordOutcome(id, InboxService.sendFailure(failure));
+            try {
+                providers.failed(prepared.mailbox().id, failure);
+            } catch (RuntimeException unrecorded) {
+                LOG.warnf("Inbox: the mailbox of outbox item %d did not take its failure (%s)", id, unrecorded.getClass().getSimpleName());
+            }
             return;
         } catch (RuntimeException unknown) {
             /* Not a refusal from Google: it may have failed after the request went out. Never a second try. */
@@ -607,19 +803,6 @@ public class InboxOutbox {
         recordSent(id, sent);
         /* 5. and 6. The mail stored as the sender would have stored it, then the reads it made echoed. */
         stored(id, prepared, sent);
-    }
-
-    /** A timer that fired before the item's time (a clock that moved) arms it again; anything else is left alone. */
-    private void rearmWhenEarly(long id) {
-        try {
-            InboxOutboxEntity item = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.findById(id));
-            if (item != null && HELD.equals(item.state) && item.sendAt.isAfter(Instant.now())) {
-                armed.remove(id);
-                arm(id, item.sendAt);
-            }
-        } catch (RuntimeException unreadable) {
-            /* Recovery arms it. */
-        }
     }
 
     /**
@@ -681,7 +864,8 @@ public class InboxOutbox {
 
     /**
      * An outcome that is not "sent", recorded alone: FAILED with its code, or MAYBE_SENT. From SENDING, or over a
-     * MAYBE_SENT that recovery wrote while the call still ran (a clear "no" from Gmail is the better knowledge).
+     * MAYBE_SENT that recovery wrote after the call ran past the in-flight cap (a clear "no" from Gmail is the better
+     * knowledge).
      */
     private void recordOutcome(long id, String code) {
         String state = InboxCodes.MAYBE_SENT.equals(code) ? MAYBE_SENT : FAILED;
@@ -697,18 +881,22 @@ public class InboxOutbox {
         }
     }
 
-    /** Gmail took it: SENT with Gmail's id, before anything else (from SENDING, or over a MAYBE_SENT of recovery). */
+    /**
+     * Gmail took it: SENT with Gmail's id, before anything else (from SENDING, or over a MAYBE_SENT of recovery). An
+     * item that is neither (dismissed by its sender meanwhile, or made SENT by a mail the sync found) keeps its state
+     * and the Gmail id it already knows; only an empty one is filled.
+     */
     private void recordSent(long id, RemoteMail.Sent sent) {
         try {
             QuarkusTransaction.requiringNew().run(() -> {
                 Instant now = Instant.now();
+                String remote = ThreadStore.cut(sent.messageRemoteId(), 64);
                 int done = InboxOutboxEntity.update("state = ?1, sentRemoteId = ?2, sentAt = ?3, updatedAt = ?3, errorCode = null,"
-                        + " errorMessage = null, retryable = null where id = ?4 and state in ?5", SENT,
-                        ThreadStore.cut(sent.messageRemoteId(), 64), now, id, List.of(SENDING, MAYBE_SENT));
+                        + " errorMessage = null, retryable = null where id = ?4 and state in ?5", SENT, remote, now, id,
+                        List.of(SENDING, MAYBE_SENT));
                 if (done == 0) {
-                    /* Dismissed by its sender meanwhile: it stays off the screen, but the mail can be linked. */
-                    InboxOutboxEntity.update("sentRemoteId = ?1, sentAt = ?2, updatedAt = ?2 where id = ?3",
-                            ThreadStore.cut(sent.messageRemoteId(), 64), now, id);
+                    InboxOutboxEntity.update("sentRemoteId = coalesce(sentRemoteId, ?1), sentAt = coalesce(sentAt, ?2),"
+                            + " updatedAt = ?2 where id = ?3", remote, now, id);
                 }
             });
             LOG.infof("Inbox: outbox item %d left", id);
@@ -741,19 +929,29 @@ public class InboxOutbox {
         if (outcome != null && outcome.read() != null) inbox.echoRead(List.of(outcome.read()));
     }
 
-    /** In afterSend's transaction: the item knows its mail, the mail its blind copies, its Dutch text and its sender. */
+    /**
+     * In afterSend's transaction: the item knows its mail (unless it already knows another mail of Gmail's, which only a
+     * mail that left twice can cause), the mail its blind copies, its Dutch text and its sender. The mail is stored
+     * by Gmail's own answer, so an item whose outcome could not be written (still SENDING, or MAYBE_SENT by now)
+     * becomes SENT here, with that Gmail id.
+     */
     private void link(long id, Prepared prepared, RemoteMail.Sent sent) {
         InboxMessageEntity mail = InboxMessageEntity.<InboxMessageEntity>find("mailboxId = ?1 and remoteId = ?2",
                 prepared.mailbox().id, sent.messageRemoteId()).firstResult();
         if (mail == null) return;
         Instant now = Instant.now();
+        String remote = ThreadStore.cut(sent.messageRemoteId(), 64);
         if (mail.sentBy == null) mail.sentBy = prepared.username();
         if (prepared.bccJson() != null && !"[]".equals(prepared.bccJson()) && mail.bccJson == null) mail.bccJson = prepared.bccJson();
         if (prepared.dutch() != null && mail.translationNl == null) {
             mail.translationNl = prepared.dutch();
             mail.translationAt = now;
         }
-        InboxOutboxEntity.update("sentMessageId = ?1, sentThreadId = ?2, updatedAt = ?3 where id = ?4", mail.id, mail.threadId, now, id);
+        InboxOutboxEntity.update("sentMessageId = ?1, sentThreadId = ?2, updatedAt = ?3 where id = ?4"
+                + " and (sentRemoteId is null or sentRemoteId = ?5)", mail.id, mail.threadId, now, id, remote);
+        InboxOutboxEntity.update("state = ?1, sentRemoteId = coalesce(sentRemoteId, ?2), sentAt = coalesce(sentAt, ?3),"
+                + " errorCode = null, errorMessage = null, retryable = null, updatedAt = ?3 where id = ?4 and state in ?5",
+                SENT, remote, now, id, List.of(SENDING, MAYBE_SENT));
         InboxOutboxFileEntity.update("bytes = null where outboxId = ?1", id);
     }
 
@@ -787,29 +985,41 @@ public class InboxOutbox {
 
     /* ================================================================== recovery */
 
+    /**
+     * Recovery's periodic run must never end: a ScheduledThreadPoolExecutor drops every later run of a task that
+     * threw once, so everything is caught here, an Error too (logged by its class).
+     */
     private void recoverSafely() {
         try {
             recover();
-        } catch (RuntimeException failed) {
+        } catch (Throwable failed) {
             LOG.warnf("Inbox: outbox recovery failed (%s); it runs again in 15 s", failed.getClass().getSimpleName());
         }
     }
 
     /**
      * At start and every 15 s (be-build.md 7.2 S5):
-     * - SENDING whose Gmail call began more than stale-seconds ago: MAYBE_SENT. Never a second call.
+     * - SENDING whose Gmail call began more than stale-seconds ago: MAYBE_SENT. Never a second call. A call this
+     *   process is still making is left SENDING (up to IN_FLIGHT_CAP): its own outcome follows.
      * - HELD whose time came and that no timer of this process holds: more than max-late-minutes late, FAILED EXPIRED
      *   (after a long gap the user decides); else it leaves now. HELD still in its hold: a timer at its time.
-     * - The file bytes of SENT, CANCELLED and DISMISSED items go; such items go after 30 days. FAILED and MAYBE_SENT
-     *   items are never removed here.
+     * - The file bytes of SENT, CANCELLED and DISMISSED items go. After 30 days such an item keeps only what answers a
+     *   repeat of its client id (id, client id, state, the mail it became); its words, addresses and files go. FAILED
+     *   and MAYBE_SENT items are never touched here.
      */
     void recover() {
         if (stopping) return;
         Instant now = Instant.now();
         Instant stale = now.minus(config.outboxStale());
-        int maybe = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.update(
-                "state = ?1, errorCode = ?2, errorMessage = ?3, retryable = false, updatedAt = ?4 where state = ?5 and attemptAt < ?6",
-                MAYBE_SENT, InboxCodes.MAYBE_SENT, message(InboxCodes.MAYBE_SENT), now, SENDING, stale));
+        Instant cap = stale.minus(IN_FLIGHT_CAP);
+        List<Long> busy = List.copyOf(inFlight.keySet());
+        int maybe = QuarkusTransaction.requiringNew().call(() -> busy.isEmpty()
+                ? InboxOutboxEntity.update("state = ?1, errorCode = ?2, errorMessage = ?3, retryable = false, updatedAt = ?4"
+                        + " where state = ?5 and attemptAt < ?6",
+                        MAYBE_SENT, InboxCodes.MAYBE_SENT, message(InboxCodes.MAYBE_SENT), now, SENDING, stale)
+                : InboxOutboxEntity.update("state = ?1, errorCode = ?2, errorMessage = ?3, retryable = false, updatedAt = ?4"
+                        + " where state = ?5 and attemptAt < ?6 and (id not in ?7 or attemptAt < ?8)",
+                        MAYBE_SENT, InboxCodes.MAYBE_SENT, message(InboxCodes.MAYBE_SENT), now, SENDING, stale, busy, cap));
         if (maybe > 0) LOG.warnf("Inbox: %d outbox item(s) got no outcome in time: MAYBE_SENT", maybe);
         List<Object[]> held = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.getEntityManager()
                 .createQuery("select o.id, o.sendAt from InboxOutboxEntity o where o.state = :held", Object[].class)
@@ -818,7 +1028,7 @@ public class InboxOutbox {
         for (Object[] row : held) {
             long id = (Long) row[0];
             Instant sendAt = (Instant) row[1];
-            if (armed.contains(id)) continue;
+            if (timers.containsKey(id)) continue;
             if (sendAt.isBefore(late)) {
                 int expired = QuarkusTransaction.requiringNew().call(() -> InboxOutboxEntity.update(
                         "state = ?1, errorCode = ?2, errorMessage = ?3, retryable = true, updatedAt = ?4 where id = ?5 and state = ?6",
@@ -828,13 +1038,21 @@ public class InboxOutbox {
                 arm(id, sendAt);
             }
         }
-        QuarkusTransaction.requiringNew().run(() -> {
-            InboxOutboxFileEntity.update("bytes = null where bytes is not null and outboxId in"
-                    + " (select o.id from InboxOutboxEntity o where o.state in ?1)", CLOSED);
+        QuarkusTransaction.requiringNew().run(() -> InboxOutboxFileEntity.update("bytes = null where bytes is not null and outboxId in"
+                + " (select o.id from InboxOutboxEntity o where o.state in ?1)", CLOSED));
+        Instant pruned = lastPrune;
+        if (pruned == null || !now.isBefore(pruned.plus(PRUNE_EVERY))) {
+            lastPrune = now;
             Instant old = now.minus(KEEP_CLOSED);
-            InboxOutboxFileEntity.delete("outboxId in (select o.id from InboxOutboxEntity o where o.state in ?1 and o.updatedAt < ?2)",
-                    CLOSED, old);
-            InboxOutboxEntity.delete("state in ?1 and updatedAt < ?2", CLOSED, old);
-        });
+            int emptied = QuarkusTransaction.requiringNew().call(() -> {
+                InboxOutboxFileEntity.delete("outboxId in (select o.id from InboxOutboxEntity o where o.state in ?1 and o.updatedAt < ?2)",
+                        CLOSED, old);
+                /* The row stays: a repeat of its client id (a phone that was away for weeks) answers it and sends nothing. */
+                return InboxOutboxEntity.update("body = '', dutchText = null, subject = null, toJson = '[]', ccJson = '[]',"
+                        + " bccJson = '[]' where state in ?1 and updatedAt < ?2 and (body <> '' or dutchText is not null"
+                        + " or subject is not null or toJson <> '[]' or ccJson <> '[]' or bccJson <> '[]')", CLOSED, old);
+            });
+            if (emptied > 0) LOG.infof("Inbox: %d closed outbox item(s) older than 30 days kept only their client id", emptied);
+        }
     }
 }

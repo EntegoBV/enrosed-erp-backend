@@ -1104,7 +1104,8 @@ public class InboxService {
      * Round 9 (be-build.md 7.2 S2): the mail a plan comes to. It reads the mail answered as it is stored now (the
      * quote, In-Reply-To, References) and uses the mailbox's signature text as it is now. A plan that answers a mail
      * needs a transaction; a new conversation reads nothing. messageId: the Message-ID it leaves with (the outbox's);
-     * null: the mail library makes one up, as for every mail before round 9.
+     * null: the mail library makes one up, as for every mail before round 9. The plan's names of the recipients are for
+     * the screen only: the addresses leave without them, as they always did.
      */
     RemoteMail.Outgoing compose(SendPlan plan, InboxMailboxEntity mailbox, List<RemoteMail.File> files, String messageId) {
         InboxThreadEntity thread = plan.threadId() == null ? null : InboxThreadEntity.findById(plan.threadId());
@@ -1126,8 +1127,8 @@ public class InboxService {
         }
         String references = answered == null ? null : (nullToEmpty(answered.referencesHeader) + " "
                 + nullToEmpty(answered.rfcMessageId)).strip();
-        return new RemoteMail.Outgoing(plan.fromName(), plan.fromEmail(), plan.to(), plan.cc(), plan.bcc(), plan.subject(),
-                text, html, files, answered == null ? null : answered.rfcMessageId,
+        return new RemoteMail.Outgoing(plan.fromName(), plan.fromEmail(), bare(plan.to()), bare(plan.cc()), bare(plan.bcc()),
+                plan.subject(), text, html, files, answered == null ? null : answered.rfcMessageId,
                 references == null || references.isBlank() ? null : references, thread == null ? null : thread.remoteId,
                 messageId);
     }
@@ -1160,15 +1161,25 @@ public class InboxService {
         return new InboxRefusal(code, message);
     }
 
-    /** The addresses of a conversation's usual recipients that a mail can go to, none of those already taken. */
+    /**
+     * The addresses of a conversation's usual recipients that a mail can go to, none of those already taken. Each keeps
+     * the name its mail gave it (round 9: an outbox item shows exactly who gets it by name, as reply-defaults does);
+     * compose leaves names out of what leaves, so the mail itself is the one it always was.
+     */
     private static List<RemoteMail.Address> sendable(List<Address> usual, Set<String> taken) {
         List<RemoteMail.Address> result = new ArrayList<>();
         Set<String> seen = new HashSet<>(taken);
         for (Address address : usual) {
             String email = MailAddresses.validRecipient(address.email());
-            if (email != null && seen.add(email) && result.size() < MAX_RECIPIENTS) result.add(new RemoteMail.Address(null, email));
+            String name = address.name() == null || address.name().isBlank() ? null : address.name().strip();
+            if (email != null && seen.add(email) && result.size() < MAX_RECIPIENTS) result.add(new RemoteMail.Address(name, email));
         }
         return result;
+    }
+
+    /** Addresses as they leave: the address alone, as every mail of the mail app before round 9 (no display name). */
+    private static List<RemoteMail.Address> bare(List<RemoteMail.Address> addresses) {
+        return addresses.stream().map(address -> new RemoteMail.Address(null, address.email())).toList();
     }
 
     public ThreadDetail compose(ComposeInput input, List<Upload> uploads) {
