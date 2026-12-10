@@ -1949,6 +1949,28 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   `base-url` Anthropic or this machine only). Nothing stored, linked or
   booked; no migration. Log line `Bank assist: <kind> by <model> in <ms> ms,
   <in> in, <out> out, stop <reason>`, never content.
+- **Factuur zoeken in je mail** (2026-12-10, `be.enrosed.inbox.MailInvoiceSearch`
+  + `MailInvoiceResource`, admin): `GET /api/mail-invoices/status` =
+  `{available}` (a CONNECTED Gmail mailbox the caller sees, TEAM or his own,
+  and Google configured; no Google call). `GET /api/mail-invoices/search?words=
+  (1-4)&day=&before=(0-120, 60)&after=(0-60, 15)` cleans each word to letters,
+  digits, space and `.&'-` (40 chars) and asks every such mailbox
+  `has:attachment after:<day-before> before:<day+after+1> {"w1" "w2"} -in:chats`
+  (`GmailProvider.searchAttachments`: messages.list maxResults 10, then
+  messages.get format=full per mail, `Caller.PERSON`, the gate; BodyWalk's file
+  list, kept in `GmailMessageCache` with name/type/size for a minute). Offered:
+  PDF, or jpeg/png/webp/gif/heic of >= 15 KB, all <= 20 MB (octet-stream by
+  extension). Answer `{available, hits[<=8], skipped}`; rank invoice word in
+  file name or subject +3, a word in the sender +2, then closest to the day;
+  the same Message-ID in two mailboxes once. A RATE_LIMITED (or otherwise
+  failing) mailbox is skipped; none searched = 429 (all rate limited) or 502;
+  a lost grant goes through `InboxProviders.failed`. `GET /api/mail-invoices/
+  file?mailboxId&messageId&partId` = the bytes of a part the search would
+  offer (visibility, GMAIL + CONNECTED, else 404), type sniffed else as the
+  inbox download, attachment disposition, nosniff, no-store; one Gmail call
+  when the search's read is still cached. Nothing stored, no AI here (the
+  browser sends one file to the invoice reading). Logs: counts, ms, mailbox
+  id and Google's status word only. No migration, no property.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 
