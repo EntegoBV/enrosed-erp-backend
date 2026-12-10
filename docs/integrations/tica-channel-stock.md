@@ -12,17 +12,21 @@ Admin endpoints:
 - `PUT /api/products/{id}/channel-prices/TICA` with `priceExclVat` and `unit`
 - `GET /api/products/{id}/channel-prices/TICA/history`
 
-The list starts with the general TICA price, followed by one price for each
-known TICA location. On the PUT and history endpoints, the optional
-`location` query parameter selects a location by name. A manual location
-price takes precedence for that product. Sending a null amount restores
-the general price and unit for that location. Inherited rows have
-`inherited: true` and empty manual price fields.
+The list starts with the general TICA price, followed by every active ERP
+sales point, including new ones without sales or stock mappings. On PUT
+and history endpoints, `stockLocationId` selects the sales point by its
+stable ERP ID. A manual price takes precedence for that product. Sending
+a null amount restores the current general price and unit for that point.
 
-Locations come from imported TICA sales, TICA stock mappings and
-previously saved location prices. An administrator can set the first
-location price before a sale or stock mapping exists. Location history
-records explicit changes and the general price at the time of a reset.
+A price keeps its sales-point ID across renames. Deactivated or repurposed
+points with history for the product remain available for read-only review.
+History records the effective general price at the time of each reset.
+
+Earlier name-based price records are attached to a sales-point ID when an
+explicit TICA stock mapping, or otherwise a unique ERP name or code, resolves
+the identity. Conflicting overrides and ambiguous or unmatched names retain
+their original history as read-only entries. The old `location` query
+parameter can read these names and can update an unambiguous active point.
 
 The effective general price is an explicit manual price, or otherwise the latest
 positive, active TICA sale with zero discount. Its gross line amount divided

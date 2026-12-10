@@ -5,6 +5,7 @@ import be.enrosed.catalog.adapter.out.persistence.StockLocationEntity;
 import be.enrosed.catalog.adapter.out.persistence.StockMovementEntity;
 import be.enrosed.catalog.application.StockService;
 import be.enrosed.catalog.application.ProductChannelPriceService;
+import be.enrosed.catalog.application.TicaPriceLocations;
 import be.enrosed.catalog.domain.StockLocation;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.NotFoundException;
@@ -30,9 +31,12 @@ public class TicaStockService {
     private final StockService stock;
     private final ObjectMapper json;
     private final ProductChannelPriceService channelPrices;
+    private final TicaPriceLocations priceLocations;
 
-    public TicaStockService(EntityManager entities, StockService stock, ObjectMapper json, ProductChannelPriceService channelPrices) {
+    public TicaStockService(EntityManager entities, StockService stock, ObjectMapper json,
+                            ProductChannelPriceService channelPrices, TicaPriceLocations priceLocations) {
         this.entities = entities; this.stock = stock; this.json = json; this.channelPrices = channelPrices;
+        this.priceLocations = priceLocations;
     }
 
     public record LocationDto(String sourceLocation, Long stockLocationId, String stockLocationName, boolean locked) {}
@@ -135,6 +139,7 @@ public class TicaStockService {
         settings.stockEnabled = request.enabled(); settings.stockFromDate = request.fromDate();
         settings.syncRequested = true;
         entities.flush();
+        priceLocations.bindLegacyPrices();
         channelPrices.refreshTicaPrices();
         return settings();
     }
