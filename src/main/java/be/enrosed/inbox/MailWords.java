@@ -76,8 +76,9 @@ public final class MailWords {
 
     private static Map<String, Role> labels() {
         Map<String, Role> map = new LinkedHashMap<>();
-        for (String word : List.of("from", "van", "de", "von", "da", "kimden", "od", "από", "发件人", "寄件者", "från", "fra",
-                "lähettäjä", "от")) map.put(word, Role.FROM);
+        /* "gönderen": Turkish Outlook's From (version 4: "Gönderen: / Gönderildi: / Kime: / Konu:"). */
+        for (String word : List.of("from", "van", "de", "von", "da", "kimden", "gönderen", "od", "από", "发件人", "寄件者", "från",
+                "fra", "lähettäjä", "от")) map.put(word, Role.FROM);
         for (String word : List.of("sent", "date", "verzonden", "datum", "envoyé", "envoyé le", "gesendet", "gesendet am",
                 "enviado", "enviado el", "enviada", "enviada em", "fecha", "data", "inviato", "gönderilen", "gönderildi",
                 "tarih", "wysłano", "αποστολή", "στάλθηκε", "ημερομηνία", "发送时间", "日期", "时间", "時間", "寄件日期", "skickat",

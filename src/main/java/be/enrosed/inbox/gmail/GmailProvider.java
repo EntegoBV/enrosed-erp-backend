@@ -5,6 +5,7 @@ import be.enrosed.inbox.InboxConfig;
 import be.enrosed.inbox.InboxMailboxEntity;
 import be.enrosed.inbox.InboxThreadEntity;
 import be.enrosed.inbox.MailAddresses;
+import be.enrosed.inbox.MailCharset;
 import be.enrosed.inbox.MailProvider;
 import be.enrosed.inbox.RemoteMail;
 import be.enrosed.inbox.SyncBackoff;
@@ -15,7 +16,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
 import java.math.BigInteger;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -32,8 +32,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Gmail over its REST API. A sync tick reads the history since the last one (or, for a new mailbox, one page of the
@@ -61,7 +59,6 @@ public class GmailProvider implements MailProvider {
             + "&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=References"
             + "&metadataHeaders=In-Reply-To&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id"
             + "&metadataHeaders=Precedence&metadataHeaders=Auto-Submitted";
-    private static final Pattern CHARSET = Pattern.compile("charset\\s*=\\s*\"?([^\";\\s]+)", Pattern.CASE_INSENSITIVE);
 
     private final GmailClient client;
     private final ThreadStore store;
@@ -492,30 +489,24 @@ public class GmailProvider implements MailProvider {
             }
             String data = part.path("body").path("data").asText(null);
             if (data == null) return;
-            if ("text/plain".equals(mime) && text == null) text = decode(data, headers.get("content-type"));
-            else if ("text/html".equals(mime) && html == null) html = decode(data, headers.get("content-type"));
+            if ("text/plain".equals(mime) && text == null) text = decode(data, headers.get("content-type"), false);
+            else if ("text/html".equals(mime) && html == null) html = decode(data, headers.get("content-type"), true);
         }
     }
 
-    static String decode(String base64url, String contentType) {
+    /**
+     * A text part's words (version 4, 2026-12-10): MailCharset reads bytes that are UTF-8 as UTF-8 also where the part
+     * declares an old single-byte charset (Outlook with a Gmail account, Turkish Windows), and repairs text that was
+     * double-encoded before it was sent. html: the part is text/html.
+     */
+    static String decode(String base64url, String contentType, boolean html) {
         byte[] bytes;
         try {
             bytes = Base64.getUrlDecoder().decode(base64url.strip());
         } catch (IllegalArgumentException damaged) {
             return null;
         }
-        Charset charset = StandardCharsets.UTF_8;
-        if (contentType != null) {
-            Matcher matcher = CHARSET.matcher(contentType);
-            if (matcher.find()) {
-                try {
-                    charset = Charset.forName(matcher.group(1).strip());
-                } catch (RuntimeException unknown) {
-                    charset = StandardCharsets.UTF_8;
-                }
-            }
-        }
-        return new String(bytes, charset);
+        return MailCharset.decode(bytes, contentType, html);
     }
 
     /* ------------------------------------------------------- other operations */

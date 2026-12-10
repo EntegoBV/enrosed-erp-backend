@@ -42,6 +42,13 @@ import java.util.function.Supplier;
  * touched: the parts are matched again and the row's words recomputed; its updated_at moves once. In a batch of the
  * pass each conversation is written as soon as it is done and leaves memory (be-final): a batch holds the mails of
  * one conversation at a time, however long its chains.
+ *
+ * Version 4 (2026-12-10, broken letters): before a row is split again, its stored text columns are repaired where they
+ * hold UTF-8 read as a single-byte charset (CleanStore.repair, MailCharset), and a repaired row keeps the repaired
+ * columns also when it is kept whole. The log says per batch "N split again, M kept whole, R repaired, K waiting"; a
+ * mail kept whole is logged per mail at DEBUG only, and per batch at most five of them as the shape of the line the
+ * check could not place and their mail programs' marks (MailChain.shape, MailChain.clients: never a letter or digit of
+ * a mail).
  */
 @ApplicationScoped
 public class InboxCleanBackfill {
@@ -85,6 +92,24 @@ public class InboxCleanBackfill {
     /** What a pass did: rows split again, rows still waiting. */
     public record Done(int done, long left) {}
 
+    /** At most this many kept-whole mails per batch are logged with the shape of their first line not placed. */
+    private static final int SHAPES_PER_BATCH = 5;
+
+    /** What one batch did, for its log line (version 4): rows split, rows kept whole, rows repaired, up to 5 shapes. */
+    static final class Tally {
+        int split;
+        int whole;
+        int repaired;
+        final List<String> shapes = new ArrayList<>();
+
+        void add(Tally other) {
+            split += other.split;
+            whole += other.whole;
+            repaired += other.repaired;
+            for (String shape : other.shapes) if (shapes.size() < SHAPES_PER_BATCH) shapes.add(shape);
+        }
+    }
+
     /** One row of a dry run: numbers only, never text. */
     public record DryRow(long id, String stateBefore, String stateAfter, int ownCharsBefore, int ownCharsAfter,
                          int quotedChars, int parts, int matched, int signatureChars, int footerChars, boolean lossless) {}
@@ -102,8 +127,8 @@ public class InboxCleanBackfill {
         Instant next = nextLook;
         if (next != null && Instant.now().isBefore(next)) return;
         try {
-            Done done = run(config.cleanBackfillBatch());
-            if (done.done() > 0) LOG.infof("Inbox clean pass: %d mails split again, %d waiting", done.done(), done.left());
+            /* run() logs one line per batch. */
+            run(config.cleanBackfillBatch());
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox clean pass stopped for now (%s)", reason(failure));
         }
@@ -136,8 +161,10 @@ public class InboxCleanBackfill {
             List<Long> ids = QuarkusTransaction.requiringNew().call(() -> waiting(size));
             if (ids.isEmpty()) break;
             found = true;
-            Step step = batch(ids);
+            Tally tally = new Tally();
+            Step step = batch(ids, tally);
             done += step.done();
+            log(tally);
             if (step.done() == 0 || step.halted()) break;
         }
         long left = QuarkusTransaction.requiringNew().call(this::left);
@@ -171,15 +198,34 @@ public class InboxCleanBackfill {
     /** What one batch did: the rows written (split again or kept whole), and whether the run stops after it. */
     private record Step(int done, boolean halted) {}
 
+    /** A batch's lines (version 4): its numbers, and the shapes of up to five mails it kept whole. */
+    private void log(Tally tally) {
+        String waiting;
+        try {
+            waiting = String.valueOf(QuarkusTransaction.requiringNew().call(this::left));
+        } catch (RuntimeException failure) {
+            waiting = "?";
+        }
+        LOG.infof("Inbox clean pass: %d split again, %d kept whole, %d repaired, %s waiting", tally.split, tally.whole,
+                tally.repaired, waiting);
+        if (!tally.shapes.isEmpty()) {
+            LOG.infof("Inbox clean pass: kept whole, the first line the check could not place (shape only): %s",
+                    String.join("; ", tally.shapes));
+        }
+    }
+
     /**
      * One batch in one transaction. When that fails, row by row, each row in its own transaction: a row whose split
      * throws is kept whole, for good (it would throw every time); a row that the database or the transaction did not
      * take keeps every column as it was and waits for the next run, and after WAITS_IN_A_ROW of those in a row the
      * run ends (the database is away, or the application is stopping).
      */
-    private Step batch(List<Long> ids) {
+    private Step batch(List<Long> ids, Tally tally) {
         try {
-            return new Step(QuarkusTransaction.requiringNew().call(() -> splitAgain(ids, true)), false);
+            Tally all = new Tally();
+            Step step = new Step(QuarkusTransaction.requiringNew().call(() -> splitAgain(ids, true, all)), false);
+            tally.add(all);
+            return step;
         } catch (RuntimeException failure) {
             /* One row can hold a batch up (its split throws, a lock on it, a value refused): row by row. */
             LOG.warnf("Inbox clean pass: a batch failed (%s); row by row", reason(failure));
@@ -190,7 +236,9 @@ public class InboxCleanBackfill {
             if (stopping) return new Step(done, true);
             RuntimeException failure;
             try {
-                done += QuarkusTransaction.requiringNew().call(() -> splitAgain(List.of(id), true));
+                Tally row = new Tally();
+                done += QuarkusTransaction.requiringNew().call(() -> splitAgain(List.of(id), true, row));
+                tally.add(row);
                 waits = 0;
                 continue;
             } catch (RuntimeException rowFailure) {
@@ -200,7 +248,9 @@ public class InboxCleanBackfill {
             if (split != null && !stopping) {
                 LOG.warnf("Inbox clean pass: mail %d kept as it was (its split failed: %s)", id, reason(split.getCause()));
                 try {
-                    done += QuarkusTransaction.requiringNew().call(() -> keepWhole(id));
+                    int kept = QuarkusTransaction.requiringNew().call(() -> keepWhole(id));
+                    done += kept;
+                    tally.whole += kept;
                     waits = 0;
                     continue;
                 } catch (RuntimeException notKept) {
@@ -258,7 +308,7 @@ public class InboxCleanBackfill {
      */
     int splitAgainNow(List<Long> ids) {
         if (ids == null || ids.isEmpty() || !config.cleanEnabled()) return 0;
-        return splitAgain(ids, false);
+        return splitAgain(ids, false, new Tally());
     }
 
     /**
@@ -273,7 +323,7 @@ public class InboxCleanBackfill {
      * them whole, and an Outlook conversation grows with every answer). splitAgainNow runs inside a request's
      * transaction, whose entities stay as they are.
      */
-    private int splitAgain(List<Long> ids, boolean passOwn) {
+    private int splitAgain(List<Long> ids, boolean passOwn, Tally tally) {
         Instant now = Instant.now();
         Set<Long> threads = new LinkedHashSet<>();
         Set<Long> fresh = new LinkedHashSet<>();
@@ -281,7 +331,7 @@ public class InboxCleanBackfill {
         for (Long id : ids) {
             InboxMessageEntity row = em.find(InboxMessageEntity.class, id);
             if (row == null || row.bodyFetchedAt == null) continue;
-            computing(() -> resplit(row, now));
+            computing(() -> resplit(row, now, tally));
             threads.add(row.threadId);
             fresh.add(row.id);
             done++;
@@ -307,17 +357,25 @@ public class InboxCleanBackfill {
     }
 
     /** One row split again from its stored columns, its new columns set on it (in memory: no database call here). */
-    private static void resplit(InboxMessageEntity row, Instant now) {
+    private static void resplit(InboxMessageEntity row, Instant now, Tally tally) {
         /* What a kept translation was made of: the own words of a row an earlier splitter wrote (since round 9 Claude
            reads and translates ownText), else the body text (a row stored before round 9: round 7 translated it whole,
            signature included). CleanStore.translationStays decides; a mail sent with "Vertaal" keeps the writer's
-           Dutch. */
-        String before = row.chainV != null && row.ownText != null ? row.ownText : row.bodyText;
+           Dutch. Version 4: those words are compared repaired as well, so a repair alone (the same words, read right)
+           takes no translation away. */
+        String before = MailCharset.repair(row.chainV != null && row.ownText != null ? row.ownText : row.bodyText);
+        /* Version 4: broken letters repaired first; a repaired row keeps the repaired columns, also when kept whole. */
+        if (CleanStore.repair(row)) tally.repaired++;
         MailChain.Result result = split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote, row.automated,
                 row.subject, row.hasAttachments, row.fromName);
         if (result.problem() != null) {
             /* The check refused: the old columns stay, the mail is shown whole. */
-            LOG.infof("Inbox clean pass: mail %d kept whole (%s)", row.id, result.problem());
+            LOG.debugf("Inbox clean pass: mail %d kept whole (%s)", row.id, result.problem());
+            tally.whole++;
+            if (tally.shapes.size() < SHAPES_PER_BATCH) {
+                tally.shapes.add("mail " + row.id + " " + result.problem() + " " + (result.missed() == null ? "-" : result.missed())
+                        + " [" + MailChain.clients(row.bodyHtml) + "]");
+            }
             row.ownText = ThreadStore.cut(result.ownText() == null ? "" : result.ownText(), ThreadStore.MAX_TEXT_CHARS);
             row.signatureText = null;
             row.footerText = null;
@@ -329,6 +387,7 @@ public class InboxCleanBackfill {
             row.ownRich = result.rich();
         } else {
             CleanStore.write(row, result, now);
+            tally.split++;
         }
         if (row.translationNl != null && !CleanStore.translationStays(row, before)) {
             row.translationNl = null;
@@ -365,6 +424,9 @@ public class InboxCleanBackfill {
                 () -> database(() -> ChatClean.fileNames(newest.id)));
         thread.preview = words.text();
         thread.previewKind = words.kind();
+        /* Version 4: Gmail's first words of the newest mail, as the row keeps them, repaired too. */
+        String snippet = MailCharset.repair(thread.snippet);
+        if (snippet != null && !snippet.equals(thread.snippet)) thread.snippet = snippet;
         /* Open screens read the conversation again. */
         thread.updatedAt = now;
     }
@@ -480,10 +542,12 @@ public class InboxCleanBackfill {
                     + " where m.id = :id", Object[].class).setParameter("id", id).getResultList();
             if (found.isEmpty()) continue;
             Object[] row = found.get(0);
-            String bodyText = (String) row[3];
+            /* Version 4: split as the pass would, after the repair of broken letters. */
+            String bodyText = MailCharset.repair((String) row[3]);
             String ownBefore = row[10] != null ? (String) row[10] : bodyText;
-            MailChain.Result result = split((String) row[2], bodyText, (String) row[4], Boolean.TRUE.equals(row[5]),
-                    Boolean.TRUE.equals(row[6]), (String) row[7], Boolean.TRUE.equals(row[8]), (String) row[11]);
+            MailChain.Result result = split(MailCharset.repairHtml((String) row[2]), bodyText, MailCharset.repair((String) row[4]),
+                    Boolean.TRUE.equals(row[5]), Boolean.TRUE.equals(row[6]), (String) row[7], Boolean.TRUE.equals(row[8]),
+                    (String) row[11]);
             int hits = result.parts().isEmpty() ? 0 : matchedCount(id, (Long) row[1], result, own);
             boolean fine = result.problem() == null;
             String after = fine ? result.state().name() : MailChain.State.WHOLE.name();

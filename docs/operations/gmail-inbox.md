@@ -174,19 +174,37 @@ The pass runs by itself after a deploy (since the release of 2026-12-10). A newe
 one wrote: the pass takes every stored body whose version (`chain_v`) is older than the cleaner's, so after the deploy
 of version 3 (long Outlook answers no longer stay one block with every earlier mail and signature in it; an answer of
 only a file no longer reads as the signature, and a short note above an Outlook signature stays the mail's words) it
-takes every mail stored before, also what the old backend stores during the switch. What to see in the Railway log:
+takes every mail stored before, also what the old backend stores during the switch.
 
-- At the start: "Inbox clean pass on (INBOX_CLEAN_BACKFILL): 1234 stored bodies wait to be split again by version 3,
+**Version 4 (2026-12-10, broken letters such as "GÃ¶nderen" for "Gönderen" or "â€“" for "–").** Some mail programs
+(Outlook with a Gmail account, Turkish Windows) declare an old charset (iso-8859-*, windows-125*, us-ascii) for text
+that is UTF-8, and some send text that was read wrongly once already. New mail: a part whose declared charset is such
+a one-byte charset and whose bytes are valid UTF-8 is read as UTF-8; text that holds UTF-8 read as windows-1252 or
+ISO-8859-1 is read back, but only when the whole text is such text, so a genuine "Café", "SÃO PAULO" or a German "Ä"
+never changes. Stored mail: the pass takes every row again (version 4, the rows kept whole included), repairs the
+stored body (HTML, text, the quoted text and Gmail's first words) the same way before it splits it, and keeps the
+repaired text also when the mail stays whole. A letter that the wrong read had lost already (a "?" in a diamond) stays
+lost; only the closing quote ” is put back. Turkish Outlook's "Gönderen:" is now known as the sender of an earlier
+mail, so that part names who wrote it. What to see in the Railway log:
+
+- At the start: "Inbox clean pass on (INBOX_CLEAN_BACKFILL): 1234 stored bodies wait to be split again by version 4,
   up to 200 a minute, newest first".
-- Every minute while mail waits: "Inbox clean pass: 200 mails split again, 1034 waiting", down to 0 (about 200 a
-  minute: 10,000 mails take under an hour).
-- Then: "Inbox clean pass: nothing waits for version 3; the next look in 30 minutes". From then on it looks every half
+- Every minute while mail waits, one line per batch: "Inbox clean pass: 190 split again, 10 kept whole, 7 repaired,
+  1034 waiting", down to 0 (about 200 a minute: 10,000 mails take under an hour). "repaired" counts the mails whose
+  broken letters were put right.
+- When a batch kept mails whole, one more line with at most five of them: "Inbox clean pass: kept whole, the first
+  line the check could not place (shape only): mail 123 lost (check) rest "Aaaaaaa: Aaaa aaaa <aaaa@aaaa.aaa>"
+  [MsoNormal divRplyFwdMsg]; ...". The shape writes every letter as a or A and every digit as 9 (never a word of the
+  mail); own, rest, part or plain-only says where that line stood (the writer's own part, below the cut, inside an
+  earlier mail, only in the plain-text part), and the names in brackets are the mail programs' marks the HTML carries.
+- Then: "Inbox clean pass: nothing waits for version 4; the next look in 30 minutes". From then on it looks every half
   hour, which costs one small count; a mail that waits again (stored by an old backend) is taken at the next look.
-- A mail whose cleaning goes wrong stays as it was: "mail N kept whole (lost ...)" (the check found a line that would
-  get lost) or "mail N kept as it was (its split failed: ...)": the mail is then shown whole, as before round 9, and
-  is not tried again. "mail N waits for the next run (...)" means the database did not take it at that moment (a lock,
-  a lost connection, a restart): nothing of it changed and the next run tries again. Only numbers and kinds of errors
-  are logged, never words of a mail.
+- A mail whose cleaning goes wrong stays as it was: the per-mail line "mail N kept whole (lost ...)" (the check found a
+  line that would get lost) is written at DEBUG only since version 4 (the batch line counts it), "mail N kept as it was
+  (its split failed: ...)" at WARN: the mail is then shown whole, as before round 9, and is not tried again. "mail N
+  waits for the next run (...)" means the database did not take it at that moment (a lock, a lost connection, a
+  restart): nothing of it changed and the next run tries again. Only numbers and kinds of errors are logged, never
+  words of a mail.
 
 Each batch is its own transaction: a restart or a deploy in the middle loses nothing (the batch that was running is
 simply done again). To look at what the pass would do without it writing: `GET /api/inbox/maintenance/clean?dry=20`
@@ -196,8 +214,8 @@ hand. To stop the pass: set `INBOX_CLEAN_BACKFILL=false` (the backend restarts w
 writes "Inbox clean pass off (INBOX_CLEAN_BACKFILL=false): N stored bodies wait ..." and, while mail waits, the dry run
 of the newest 50 ("Inbox clean dry run on the newest 50 of 1234 stored bodies the pass would split again: states
 {SPLIT=12, NONE=38}, lossless 50, ..."). A variable set in Railway belongs in `.railway/railway.ts` before the next
-`railway config apply`. A kept Dutch translation stays when the words did not change, also when the pass only takes a
-signature or footer off them (a mail from before round 9 was translated whole, signature included); it goes only when
+`railway config apply`. A kept Dutch translation stays when the words did not change (version 4 compares them with the
+broken letters repaired on both sides), also when the pass only takes a signature or footer off them (a mail from before round 9 was translated whole, signature included); it goes only when
 the bubble's words gained words or the old text held an earlier mail ("Vertaal" makes it again). A mail that went out
 always keeps it: there it is the writer's own Dutch, sent with "Vertaal".
 
