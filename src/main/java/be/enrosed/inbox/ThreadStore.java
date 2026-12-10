@@ -495,9 +495,20 @@ public class ThreadStore {
      * INTERNAL without anyone outside; NOTIFICATION for automatic mail nobody linked and we never wrote in; else a
      * CONVERSATION. Round 9 (be-fast, "Naar Meldingen"): a conversation without a relation whose every incoming mail
      * (at least one) comes from a sender someone sent to Meldingen is NOTIFICATION also when we wrote in it. A relation's
-     * conversation is never moved by a sender rule. Package-visible: POST /chat/scope judges the conversations again.
+     * conversation is never moved by a sender rule, and its new mails keep the store's own judgement of whether they
+     * are automatic (a rule flagged them in newMessage before the relation was known; SenderRules kept that judgement):
+     * a rule never touches a chat of a relation. That happens here, after applyParty and before anything of the store
+     * reads the flag (state, insights, the push, the listeners). Package-visible: POST /chat/scope judges the
+     * conversations again.
      */
     String kind(InboxThreadEntity thread, List<InboxMessageEntity> all) {
+        if (thread.partyId != null && thread.partyType != null) {
+            try {
+                senderRules.keepOwnJudgement(all);
+            } catch (RuntimeException failure) {
+                LOG.warnf("Inbox: the store's own judgement was not given back (%s)", failure.getClass().getSimpleName());
+            }
+        }
         if (thread.participants.isBlank()) return InboxThreadEntity.INTERNAL;
         boolean anyOut = all.stream().anyMatch(row -> InboxMessageEntity.OUT.equals(row.direction));
         boolean allInAutomated = all.stream().filter(row -> InboxMessageEntity.IN.equals(row.direction))
