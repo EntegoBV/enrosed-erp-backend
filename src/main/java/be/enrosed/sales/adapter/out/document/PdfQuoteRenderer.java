@@ -262,7 +262,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         if (declaration != null && declaration.replaceCustomsLine()) customsLine = null;
         String customerNote = customer == null ? null : nonBlank(customer.invoiceNote(), null);
         String dueDateText = DocumentText.date(order.invoiceDueDate(), language);
-        String paymentReference = PaymentReference.normalized(order.number());
+        /* A concept invoice or credit note has no number until it leaves: no reference to pay on yet. */
+        boolean draftNumber = order.awaitsNumber();
+        String paymentReference = draftNumber ? "-" : PaymentReference.normalized(order.number());
         String paymentInstruction = null;
         String iban = null;
         String claimAmount = null;
@@ -300,7 +302,8 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         }
 
         String html = quoteTemplate
-                .data("order", order)
+                /* The preview of a concept reads "Concept" (in the document's language) where the number goes. */
+                .data("order", draftNumber ? order.withNumber(text.get("draft")) : order)
                 .data("priced", priced)
                 .data("customer", customer)
                 .data("portalUrl", portalUrl)
@@ -419,7 +422,8 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                         + (language == Language.NL ? "" : "?lang=en"))
                 .render();
 
-        return new Document(fileSafe(order.number()) + ".pdf", fonts.render(html), "application/pdf");
+        return new Document((draftNumber ? fileSafe(text.get("draft")) + (order.id() == null ? "" : "-" + order.id())
+                : fileSafe(order.number())) + ".pdf", fonts.render(html), "application/pdf");
     }
 
     /** Older milestone invoices stored generated payment instructions beside the buyer's notes. */

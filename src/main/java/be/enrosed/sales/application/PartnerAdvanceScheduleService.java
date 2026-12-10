@@ -225,7 +225,7 @@ public class PartnerAdvanceScheduleService {
         for (var row : current) if (row.invoiceId() != null && !seen.contains(row.id())) {
             if (fixedRows.contains(row.id()))
                 throw new BusinessRuleException("Een termijn met een factuur moet in het betalingsplan behouden blijven");
-            throw new BusinessRuleException("Termijn met conceptfactuur " + invoiceNumber(row.invoiceId())
+            throw new BusinessRuleException("Termijn met conceptfactuur" + invoiceNumber(row.invoiceId())
                     + " kan niet weg; verdeel het bedrag over de bestaande termijnen of verwijder eerst het concept.");
         }
         if (!replacement.isEmpty() && replacement.stream().allMatch(row -> row.percentage() != null)
@@ -284,7 +284,7 @@ public class PartnerAdvanceScheduleService {
         for (var row : revisedConcepts) {
             var previous = existing.get(row.id());
             SalesOrder revised = sales.reviseScheduledPartnerAdvance(purchase, previous.invoiceId(), row.label(), row.amountEur(), row.dueDate());
-            audit(purchase, "Conceptfactuur " + revised.number() + " aangepast: € " + euro(previous.amountEur())
+            audit(purchase, "Conceptfactuur" + (revised.number() == null ? "" : " " + revised.number()) + " aangepast: € " + euro(previous.amountEur())
                     + " → € " + euro(row.amountEur()) + " (" + row.label() + ")");
         }
         audit(purchase, "Voorschotplan vastgelegd: € " + sumRows(replacement) + " van partnerbijdrage € " + agreement.agreedAmountEur());
@@ -345,7 +345,7 @@ public class PartnerAdvanceScheduleService {
         SalesOrder invoice = sales.createScheduledPartnerAdvance(purchase, row.id(), row.label(), row.amountEur(), row.dueDate(), notes, sourceQuoteId);
         schedules.save(new PartnerAdvanceSchedules.Row(row.id(), purchaseId, row.position(), row.label(), row.percentage(),
                 row.amountEur(), row.dueDate(), invoice.id()));
-        audit(purchase, "Voorschotfactuur " + invoice.number() + " aangemaakt voor " + row.label() + ": € " + row.amountEur());
+        audit(purchase, "Voorschotfactuur " + invoice.numberOrConcept() + " aangemaakt voor " + row.label() + ": € " + row.amountEur());
         return invoice;
     }
 
@@ -443,7 +443,8 @@ public class PartnerAdvanceScheduleService {
     public boolean isScheduledTerm(long invoiceId) { return schedules.forInvoice(invoiceId) != null; }
 
     private String invoiceNumber(long invoiceId) {
-        return orders.findById(invoiceId).map(SalesOrder::number).orElse("#" + invoiceId);
+        /* A concept made since 2026-12-10 has no number yet: the sentence then simply says "conceptfactuur". */
+        return orders.findById(invoiceId).map(order -> order.number() == null ? "" : " " + order.number()).orElse(" #" + invoiceId);
     }
 
     private static String euro(BigDecimal amount) {

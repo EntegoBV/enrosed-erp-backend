@@ -881,7 +881,8 @@ public class ThreadStore {
         /* A rule someone set for this sender ("Naar Meldingen", "Dit is een persoon") goes before our own judgement. */
         Boolean rule = out ? null : senderRule(row.fromEmail);
         row.automated = !out && (rule != null ? rule : automated(message, row.fromEmail));
-        row.snippet = cut(oneLine(MailHtml.unescape(message.snippet())), 400);
+        /* Version 4: Gmail makes its first words from the part as the part declares it, broken letters included. */
+        row.snippet = cut(oneLine(MailCharset.repair(MailHtml.unescape(message.snippet()))), 400);
         row.hasAttachments = message.likelyAttachments();
         row.createdAt = now;
         tell("created", threadId, listener -> listener.created(row, message));

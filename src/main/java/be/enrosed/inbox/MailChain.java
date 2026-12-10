@@ -48,9 +48,11 @@ public final class MailChain {
      * loses its signature (EE-6), Portuguese "Enviada:" and more Outlook mobile device lines. 3 (the same day, after
      * the reviews of that fix): an unmarked signature under no words comes off only when it starts with the sender's
      * name (a note above it stays), Gmail's *bold* in a plain part is no word, the Turkish "-----Özgün İleti-----", and
-     * the stored HTML keeps the line break before the rest inside a paragraph.
+     * the stored HTML keeps the line break before the rest inside a paragraph. 4 (2026-12-10, broken letters): the
+     * clean pass repairs stored bodies that hold UTF-8 read as a single-byte charset (MailCharset) before it splits
+     * them, and takes every row again, the ones kept whole included; Turkish Outlook's "Gönderen:" is a From label.
      */
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
 
     public enum Kind { REPLY, FORWARD }
 
@@ -64,10 +66,18 @@ public final class MailChain {
      * One result fills every body column: body_html, body_text, quoted_text, has_quote, own_text, signature_text,
      * footer_text, own_rich, chain_state and the parts for chain_json. problem: null, or why the mail was answered
      * WHOLE after all (the "nothing lost" check failed, or the splitter met something it did not expect): the caller
-     * logs it with the row's id.
+     * logs it with the row's id. missed (version 4): for a "lost" problem, where the first line the check could not
+     * place stood (own, rest, part or plain-only) and its shape (MailChain.shape: no letter or digit of the mail), for
+     * the log; else null.
      */
     public record Result(State state, String html, String bodyText, String quotedText, boolean hasQuote, String ownText,
-                         String signatureText, String footerText, boolean rich, List<Part> parts, String problem) {}
+                         String signatureText, String footerText, boolean rich, List<Part> parts, String problem,
+                         String missed) {
+        public Result(State state, String html, String bodyText, String quotedText, boolean hasQuote, String ownText,
+                      String signatureText, String footerText, boolean rich, List<Part> parts, String problem) {
+            this(state, html, bodyText, quotedText, hasQuote, ownText, signatureText, footerText, rich, parts, problem, null);
+        }
+    }
 
     /** At most this many characters of one earlier mail go in its part (its whole text stays in quotedText). */
     static final int PART_CHARS = 8_000;
@@ -115,7 +125,7 @@ public final class MailChain {
             "(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), )?\\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \\d{4} \\d{2}:\\d{2}(?::\\d{2})? [+-]\\d{4}");
     /* One line of a row's words: where an earlier mail starts inside Gmail's first words (be-contract.md 3.7). */
     private static final Pattern EARLIER_IN_LINE = Pattern.compile(
-            "(?:(?<=\\s)|^)(?:(?:from|van|de|von|da|kimden|od|από|发件人)\\s*[:：]\\s.{1,160}?\\s(?:sent|date|verzonden|datum|envoyé|gesendet|enviado|data|inviato|gönderilen|gönderildi|tarih|wysłano|αποστολή|στάλθηκε|发送时间)\\s*[:：]"
+            "(?:(?<=\\s)|^)(?:(?:from|van|de|von|da|kimden|gönderen|od|από|发件人)\\s*[:：]\\s.{1,160}?\\s(?:sent|date|verzonden|datum|envoyé|gesendet|enviado|data|inviato|gönderilen|gönderildi|tarih|wysłano|αποστολή|στάλθηκε|发送时间)\\s*[:：]"
                     + "|(?:on|op|le|am|el|em|il)\\s.{4,160}?\\s(?:wrote|schreef|het volgende geschreven|a\\s+écrit|schrieb|escribió|escreveu|ha scritto)\\b"
                     + "|-{5,}|_{8,}|begin forwarded message)",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
@@ -1130,6 +1140,10 @@ public final class MailChain {
         private List<Line> lines;
         private List<Line> plainLines;
         private boolean fromHtml;
+        /** Where the own part ends in lines (-1: no boundary). */
+        private int cut = -1;
+        /** The line the last failed check could not place: where it stood and its shape (Result.missed). */
+        private String missed;
 
         Splitter(String html, String plain, boolean automated, String subject, boolean hasFiles, String sender) {
             this.html = html == null || html.isBlank() ? null : html;
@@ -1153,6 +1167,7 @@ public final class MailChain {
             List<Mark> marks = marks(lines, fromHtml ? model.quotes : null, automated);
             if (fromHtml && marks.isEmpty() && plainLines != null && !automated) marks = borrowFromPlain();
             int cut = marks.isEmpty() ? -1 : marks.get(0).start;
+            this.cut = cut;
             if (cut < 0) return none();
 
             /* Where text marks of the rest stand (header, attribution, separator lines are no one's words). */
@@ -1219,7 +1234,7 @@ public final class MailChain {
             Result result = split(markedHtml, forward ? new String[] {wholeText(true), null} : oldTexts(cut, true),
                     foldable, ownText, signature, footer, rich, parts);
             String misplaced = placed(result, own, under, drafts);
-            if (misplaced != null) return whole(html, plain, State.WHOLE, "lost (" + misplaced + ")");
+            if (misplaced != null) return whole(html, plain, State.WHOLE, "lost (" + misplaced + ")", missed);
             if (lossless(result)) return result;
             if (fromHtml && plainLines != null) {
                 /* The plain part says less than the HTML in a place no earlier mail's part covers (a header block
@@ -1229,7 +1244,7 @@ public final class MailChain {
                 Result fromTheHtml = split(markedHtml, htmlTexts, foldable, ownText, signature, footer, rich, parts);
                 if (lossless(fromTheHtml) && keepsPlain(fromTheHtml)) return fromTheHtml;
             }
-            return whole(html, plain, State.WHOLE, "lost (check)");
+            return whole(html, plain, State.WHOLE, "lost (check)", missed);
         }
 
         /** A SPLIT result with the old texts {bodyText, quotedText}; foldable: the HTML's rest could be marked. */
@@ -1262,8 +1277,8 @@ public final class MailChain {
             Result result = new Result(State.NONE, markedHtml, bodyText, null, false, ownText,
                     blankToNull(found.signature(own)), blankToNull(found.footer(own)), rich, List.of(), null);
             String misplaced = placed(result, own, List.of(), List.of());
-            if (misplaced != null) return whole(html, plain, State.WHOLE, "lost (" + misplaced + ")");
-            return lossless(result) ? result : whole(html, plain, State.WHOLE, "lost (check)");
+            if (misplaced != null) return whole(html, plain, State.WHOLE, "lost (" + misplaced + ")", missed);
+            return lossless(result) ? result : whole(html, plain, State.WHOLE, "lost (check)", missed);
         }
 
         /* ---------------------------------------------------------- the plain part tells where the HTML's boundary is */
@@ -1633,19 +1648,27 @@ public final class MailChain {
          * misses one (for the log line, never a word of the mail): the mail is answered WHOLE.
          */
         private String placed(Result result, List<Line> own, List<Line> under, List<Draft> drafts) {
-            if (!within(own, result.ownText(), result.signatureText(), result.footerText())) return "own part";
-            if (!within(under, result.ownText(), result.signatureText(), result.footerText())) return "under the quote";
+            if (!within("own", own, result.ownText(), result.signatureText(), result.footerText())) return "own part";
+            if (!within("rest", under, result.ownText(), result.signatureText(), result.footerText())) return "under the quote";
             List<Part> parts = result.parts();
             for (int index = 0; index < drafts.size() && index < parts.size(); index++) {
                 if (parts.get(index).truncated()) break;
-                if (!within(drafts.get(index).lines, parts.get(index).text())) return "part " + index;
+                if (!within("part", drafts.get(index).lines, parts.get(index).text())) return "part " + index;
             }
             return null;
         }
 
-        /** Every line with words of lines stands in one of texts (as the D10 check compares them). */
-        private static boolean within(List<Line> lines, String... texts) {
-            if (lines.isEmpty()) return true;
+        /** Every line with words of lines stands in one of texts (as the D10 check compares them); else the first is missed. */
+        private boolean within(String where, List<Line> lines, String... texts) {
+            Line line = notWithin(lines, texts);
+            if (line == null) return true;
+            missed = where + " \"" + shape(line.text) + "\"";
+            return false;
+        }
+
+        /** The first line with words of lines that stands in none of texts, or null. */
+        private static Line notWithin(List<Line> lines, String... texts) {
+            if (lines.isEmpty()) return null;
             Set<String> have = new HashSet<>();
             StringBuilder corpus = new StringBuilder();
             for (String text : texts) {
@@ -1661,9 +1684,9 @@ public final class MailChain {
                 if (line.blank()) continue;
                 String flat = checkFlat(line.text);
                 if (flat.isEmpty() || flat.matches("[-_=*~.·•]+") || have.contains(flat) || all.contains(flat)) continue;
-                return false;
+                return line;
             }
-            return true;
+            return null;
         }
 
         /**
@@ -1679,7 +1702,11 @@ public final class MailChain {
          */
         private boolean lossless(Result result) {
             String[] texts = texts(result);
-            return covered(fromHtml ? lines : plainLines, texts, false);
+            List<Line> input = fromHtml ? lines : plainLines;
+            int at = uncovered(input, texts, false);
+            if (at < 0) return true;
+            missed = (cut >= 0 && at >= cut ? "rest" : "own") + " \"" + shape(input.get(at).text) + "\"";
+            return false;
         }
 
         /**
@@ -1689,7 +1716,11 @@ public final class MailChain {
          * are no words of the mail.
          */
         private boolean keepsPlain(Result result) {
-            return plainLines == null || covered(plainLines, texts(result), true);
+            if (plainLines == null) return true;
+            int at = uncovered(plainLines, texts(result), true);
+            if (at < 0) return true;
+            missed = "plain-only \"" + shape(plainLines.get(at).text) + "\"";
+            return false;
         }
 
         private static String[] texts(Result result) {
@@ -1700,8 +1731,8 @@ public final class MailChain {
             return texts.toArray(new String[0]);
         }
 
-        /** Every line with words of lines stands in one of texts (as D10 compares them). */
-        private static boolean covered(List<Line> lines, String[] texts, boolean withoutTargets) {
+        /** The index of the first line with words of lines that stands in none of texts (as D10 compares them), or -1. */
+        private static int uncovered(List<Line> lines, String[] texts, boolean withoutTargets) {
             Set<String> have = new HashSet<>();
             StringBuilder corpus = new StringBuilder();
             for (String text : texts) {
@@ -1713,13 +1744,14 @@ public final class MailChain {
                 corpus.append(checkFlat(text)).append(' ');
             }
             String all = corpus.toString();
-            for (Line line : lines) {
+            for (int index = 0; index < lines.size(); index++) {
+                Line line = lines.get(index);
                 String flat = checkFlat(withoutTargets ? TARGETS.matcher(line.text).replaceAll("") : line.text);
                 if (flat.isEmpty() || flat.matches("[-_=*~.·•]+") || have.contains(flat)) continue;
                 if (all.contains(flat)) continue;
-                return false;
+                return index;
             }
-            return true;
+            return -1;
         }
     }
 
@@ -1740,6 +1772,11 @@ public final class MailChain {
      * part. The HTML stays as it came.
      */
     static Result whole(String html, String plain, State state, String problem) {
+        return whole(html, plain, state, problem, null);
+    }
+
+    /** As above; missed: the line the check could not place, for the log (Result.missed). */
+    static Result whole(String html, String plain, State state, String problem, String missed) {
         String cleanPlain = plain == null || plain.isBlank() ? null : MailHtml.trimBlank(plain);
         String ownText = null;
         boolean rich = false;
@@ -1753,7 +1790,55 @@ public final class MailChain {
         if (ownText == null || ownText.isEmpty()) ownText = cleanPlain == null ? "" : cleanPlain;
         String bodyText = cleanPlain != null ? cleanPlain : ownText;
         return new Result(state, html, bodyText.isEmpty() ? null : bodyText, null, false, ownText, null, null, rich, List.of(),
-                problem);
+                problem, problem == null ? null : missed);
+    }
+
+    /* ================================================================== for the log: shapes, never words */
+
+    /** The marks a line's shape keeps as they are; every other character that is no letter, digit or space is "?". */
+    private static final String SHAPE_MARKS = ".,:;!?()[]<>/@-_'\"&|=+*#%";
+
+    /**
+     * A line's shape for a log line (version 4): every letter "a" (upper case "A"), every digit "9", white space one
+     * space, the marks of SHAPE_MARKS as they are, anything else "?"; at most 40 characters. No letter or digit of the
+     * mail survives it.
+     */
+    static String shape(String text) {
+        StringBuilder out = new StringBuilder(40);
+        String value = text == null ? "" : text.strip();
+        int index = 0;
+        while (index < value.length() && out.length() < 40) {
+            int point = value.codePointAt(index);
+            index += Character.charCount(point);
+            char mark;
+            if (Character.isLetter(point)) mark = Character.isUpperCase(point) || Character.isTitleCase(point) ? 'A' : 'a';
+            else if (Character.isDigit(point)) mark = '9';
+            else if (Character.isWhitespace(point) || Character.isSpaceChar(point)) mark = ' ';
+            else if (point < 0x80 && SHAPE_MARKS.indexOf(point) >= 0) mark = (char) point;
+            else mark = '?';
+            if (mark == ' ' && (out.isEmpty() || out.charAt(out.length() - 1) == ' ')) continue;
+            out.append(mark);
+        }
+        return out.toString().strip();
+    }
+
+    /** The mail programs whose marks an HTML body carries (names of this list only, for the log). */
+    private static final List<String> CLIENT_MARKS = List.of("MsoNormal", "WordSection1", "divRplyFwdMsg", "appendonsend",
+            "OutlookMessageHeader", "OLK_SRC_BODY_SECTION", "ms-outlook-mobile", "elementToProof", "divtagdefaultwrapper",
+            "gmail_quote", "gmail_attr", "gmail_signature", "Apple-interchange-newline", "AppleOriginalContents",
+            "AppleMailSignature", "moz-cite-prefix", "moz-signature", "moz-forward-container", "yahoo_quoted",
+            "protonmail_quote", "zmail_extra", "isReplyContent", "divNeteaseMailCard");
+
+    /** The client marks of CLIENT_MARKS an HTML body holds, separated by spaces; "no html" or "none". */
+    static String clients(String html) {
+        if (html == null || html.isBlank()) return "no html";
+        StringBuilder out = new StringBuilder();
+        for (String mark : CLIENT_MARKS) {
+            if (!html.contains(mark)) continue;
+            if (!out.isEmpty()) out.append(' ');
+            out.append(mark);
+        }
+        return out.isEmpty() ? "none" : out.toString();
     }
 
     /**

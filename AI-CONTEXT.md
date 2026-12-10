@@ -5603,3 +5603,40 @@ uses `idx_inbox_attachment_message`).
   (default false) and only while `INBOX_CLEAN_BACKFILL` runs. **Production only on Emre's go.**
 - Checked on the ux stack (`work/mail-r9/run/ux/be/RESULT.md`) against the Anthropic stand-in: it proves the requests
   and the checks, not what a real model writes.
+
+## Inbox round 9: broken letters, cleaner version 4 (be-v4, 2026-12-10)
+
+Emre saw "GÃ¶nderen" for "Gönderen", "HakkÄ±nda" for "Hakkında" and "â€“" for "–" in his mails: UTF-8 bytes read as
+windows-1252/1254 or ISO-8859-1 (`work/mail-r9/run/be-v4`). They also broke the splitter: Turkish Outlook's header
+lines were not recognised (the earlier mail's part said "onbekend").
+
+- **`MailCharset`** (new, pure). `decode(bytes, contentType, html)`, used by `GmailProvider.decode`: a part declared
+  us-ascii, iso-8859-*, windows-125* (or a charset Java does not know) whose bytes hold a byte >= 0x80 and decode as
+  strict UTF-8 (`CodingErrorAction.REPORT`) is read as UTF-8; us-ascii text that is no UTF-8 is read as windows-1252;
+  everything else as declared, as before. Then every text part goes through `repair` / `repairHtml`: text that holds
+  UTF-8 written in windows-1252 / ISO-8859-1 characters (plus windows-1254's six Turkish letters) is read back, only
+  when the WHOLE text is such text (every character above ASCII in a complete, valid UTF-8 sequence) and the result
+  holds fewer such sequences (`markers`); up to three rounds (text broken twice). Genuine text never qualifies ("Café",
+  "SÃO PAULO", "Äpfel", "Århus", "Âge", a lone "Ã"). A U+FFFD where the old read lost a byte (windows-1252 has no 81,
+  8D, 8F, 90, 9D; windows-1254 also no 8E, 9E) makes its sequence one U+FFFD, except "â€" + U+FFFD, which becomes ”
+  (E2 80 9D). Inside a sequence a no-break space may stand as "&nbsp;" (the sanitiser's HTML; a repaired one is
+  written "&nbsp;" again) or as a space (a body text the store made from HTML, which also joined it with the next
+  space: "Bien Ã vous" gives "Bien à vous"); such sequences are repaired but never counted as markers, so a genuine
+  "Ã" before a no-break space starts nothing. A letter cut at the very end (Gmail's first words, a capped body) goes.
+  `ThreadStore.newMessage` repairs Gmail's snippet the same way (Gmail makes it from the part as declared).
+- **Version 4** (`MailChain.VERSION`): the clean pass takes every stored row again, the ones kept whole included.
+  `CleanStore.repair(row)` repairs `body_html`, `body_text`, `quoted_text` and `snippet` (Gmail's first words, made by
+  Gmail from the same wrongly read part) before the split; `own_text`, `signature_text`, `footer_text` and `chain_json`
+  are made again from them, and a repaired row keeps the repaired columns also when it stays WHOLE. The thread's
+  `snippet` is repaired in `matchAgain`. `CleanStore.interleave` and `splitAgainForFlag` repair first too (both move a
+  row to the current version). The translation rule decides as before; `before` (the words the Dutch was made from) is
+  compared repaired, so a repair alone takes no translation away.
+- **Turkish Outlook**: "gönderen" is a From label (`MailWords.LABELS`, and `MailChain.EARLIER_IN_LINE`).
+- **Log**: "kept whole" per mail is DEBUG; per batch one INFO line "Inbox clean pass: N split again, M kept whole, R
+  repaired, K waiting", and when it kept mails whole one more with at most five of them: the problem, `Result.missed`
+  (where the first line the check could not place stood: own, rest, part or plain-only, and its `MailChain.shape`:
+  letters a/A, digits 9, a few marks, else ?, at most 40) and `MailChain.clients` (the mail programs' marks the HTML
+  holds: MsoNormal, divRplyFwdMsg, gmail_quote, ...). Never a letter or digit of a mail. The store's own line for a
+  new mail kept whole stays INFO.
+- `MailChain.Result` has a twelfth component `missed` (null except for a "lost" problem); the old eleven-argument
+  constructor stays.

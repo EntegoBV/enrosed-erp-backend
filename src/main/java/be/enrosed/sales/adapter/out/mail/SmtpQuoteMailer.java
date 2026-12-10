@@ -359,7 +359,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         String recipient = salesCopy.map(String::strip).filter(value -> !value.isEmpty()).orElse(null);
         if (recipient == null) return;
         try {
-            String subject = "Offerte " + order.number() + " verzonden naar "
+            String subject = "Offerte " + order.numberOrConcept() + " verzonden naar "
                     + (notBlank(customer.company()) ? customer.company() : customer.email());
             String html = salesCopyHtml(order, customer, portalUrl, personalMessage, deliveryLines,
                     summary == null ? Summary.none() : summary);

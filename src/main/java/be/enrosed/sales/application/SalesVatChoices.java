@@ -174,7 +174,7 @@ public class SalesVatChoices {
            its own check says so, and the refusal undoes this change. */
         if (invoiceDeclarations != null && invoiceDeclarations.isResolvable())
             invoiceDeclarations.get().validateForIssue(order, customer);
-        activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", Long.toString(id), order.number(),
+        activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", Long.toString(id), order.numberOrConceptLabel(),
                 before.needsConfirm() ? "Btw-regeling gewijzigd na een eerdere uitgifte" : "Btw-regeling gewijzigd", List.of(
                         new ActivityChangeDto("vatChoice", "Btw-regeling", label(before.route()), label(wanted))));
         return view(order, customer, country);

@@ -111,6 +111,37 @@ public class CleanStore implements StoreListener {
         row.ownRich = result.rich();
     }
 
+    /**
+     * Version 4 (2026-12-10, broken letters): the columns the store wrote from a mail's decoded parts, repaired where
+     * they hold UTF-8 read as a single-byte charset (MailCharset): body_html, body_text, quoted_text, and Gmail's first
+     * words (snippet, which Gmail made from the same wrongly read part). The split's own columns (own_text,
+     * signature_text, footer_text, chain_json) are made again from these by whoever calls this. True when one changed.
+     */
+    static boolean repair(InboxMessageEntity row) {
+        boolean changed = false;
+        String html = MailCharset.repairHtml(row.bodyHtml);
+        if (!Objects.equals(html, row.bodyHtml)) {
+            row.bodyHtml = html;
+            changed = true;
+        }
+        String text = MailCharset.repair(row.bodyText);
+        if (!Objects.equals(text, row.bodyText)) {
+            row.bodyText = text;
+            changed = true;
+        }
+        String quoted = MailCharset.repair(row.quotedText);
+        if (!Objects.equals(quoted, row.quotedText)) {
+            row.quotedText = quoted;
+            changed = true;
+        }
+        String snippet = MailCharset.repair(row.snippet);
+        if (!Objects.equals(snippet, row.snippet)) {
+            row.snippet = snippet;
+            changed = true;
+        }
+        return changed;
+    }
+
     /** chain_json of a split, every part still unmatched. */
     static String partsJson(MailChain.Result result) {
         List<StoredPart> parts = new ArrayList<>(result.parts().size());
@@ -145,10 +176,11 @@ public class CleanStore implements StoreListener {
      */
     static boolean splitAgainForFlag(InboxMessageEntity row, Instant now) {
         if (!splitMisfits(row)) return false;
+        String before = MailCharset.repair(row.ownText == null ? "" : row.ownText);
+        repair(row);
         MailChain.Result result = InboxCleanBackfill.split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote,
                 row.automated, row.subject, row.hasAttachments, row.fromName);
         if (result.problem() != null || (!row.automated && result.state() == MailChain.State.WHOLE)) return false;
-        String before = row.ownText == null ? "" : row.ownText;
         write(row, result, now);
         if (row.translationNl != null && !translationStays(row, before)) {
             row.translationNl = null;
@@ -182,6 +214,8 @@ public class CleanStore implements StoreListener {
      * its plain part said it, as cut before).
      */
     static void interleave(InboxMessageEntity row, Instant now) {
+        /* Version 4: a row stored before it is repaired here too, as its chain_v moves to this version. */
+        repair(row);
         String text = join(row.bodyText, row.quotedText);
         write(row, MailChain.interleaved(MailChain.unmarked(row.bodyHtml), text), now);
     }

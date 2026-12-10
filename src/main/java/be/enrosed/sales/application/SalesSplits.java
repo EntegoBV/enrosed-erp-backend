@@ -127,10 +127,10 @@ public class SalesSplits {
         sales.copyCustomerRequest(plan.source(), later);
         for (SalesOrder document : List.of(first, later)) {
             events.add(new QuoteEvent(null, document.id(), QuoteEvent.Type.OPGEMAAKT, group.createdAt, null, false,
-                    "Bestelling opgesplitst: " + first.number() + " en " + later.number(),
+                    "Bestelling opgesplitst: " + first.numberOrConcept() + " en " + later.numberOrConcept(),
                     "Deel 1: " + plan.preview().current().quantity() + " stuks; deel 2: " + plan.preview().later().quantity()
                             + " stuks. Deel 2 wacht op voorraad. Er is niets verstuurd of afgeboekt."));
-            activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", document.id().toString(), document.number(),
+            activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", document.id().toString(), document.numberOrConceptLabel(),
                     "Bestelling verdeeld in twee leveringen");
         }
         return new Result(group.id, first, later);
@@ -226,7 +226,7 @@ public class SalesSplits {
                 throw new BusinessRuleException("Er is nog onvoldoende bevestigde voorraad om deze levering vrij te geven");
         }
         part.waitingForStock = false;
-        activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", order.id().toString(), order.number(), "Uitgestelde levering vrijgegeven voor planning");
+        activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", order.id().toString(), order.numberOrConceptLabel(), "Uitgestelde levering vrijgegeven voor planning");
         return order;
     }
 

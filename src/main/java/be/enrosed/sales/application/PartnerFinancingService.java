@@ -279,7 +279,7 @@ public class PartnerFinancingService {
                 creditedAdvance, basis == null ? Money.money(ZERO) : basis, reconciliation.totals().forecastExternalEur(), pct,
                 agreedShare == null ? Money.money(ZERO) : agreedShare, over, overInclVat,
                 target == null ? null : target.invoiceId(), List.copyOf(options), purchase.displayName(),
-                pendingCredit, pendingCredits.stream().map(SalesOrder::number).toList(),
+                pendingCredit, pendingCredits.stream().map(SalesOrder::numberOrConceptLabel).distinct().toList(),
                 suggestedCredit, Money.money(suggestedCredit.add(Money.percentOf(suggestedCredit, vatRate))),
                 Money.money(wanted.subtract(suggestedCredit)), shortValue);
     }
