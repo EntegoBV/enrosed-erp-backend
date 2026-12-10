@@ -272,11 +272,30 @@ thread id>'`.
 
 Going back: `INBOX_LEGS_ENABLED=false` and deploy (nothing moves by itself), then the refile pass as above (dry run
 first: every conversation with legs going back to one row) until `left` is 0. Only then, if wanted, a build before
-round 9. Should an older build meet legs anyway, it moves every new mail into the first row it finds and leaves the
-others; after its next sync remove the empty rows (their notes and tasks first lose the row, as a removed conversation's
-do): `update inbox_note set thread_id = null where thread_id in (select t.id from inbox_thread t where not exists
-(select 1 from inbox_message m where m.thread_id = t.id))`, the same for `inbox_task`, then `delete from inbox_thread
-t where not exists (select 1 from inbox_message m where m.thread_id = t.id)`. The unique index of the migration
+round 9. Should an older build meet legs anyway, it moves every mail of a conversation it stores into the first row it
+finds and leaves the other rows of that conversation without mails. After its next sync remove those rows. Their notes,
+tasks and outbox items first go to the row of the same Gmail conversation that holds its mails: a note or a task made
+on a conversation without a relation has no other way to be seen. Run it as one transaction; it holds new mail back for
+that moment, so no mail can arrive in a row while it is removed:
+
+```sql
+begin;
+set local lock_timeout = '15s';
+lock table inbox_message in share mode;
+create temporary table legs_empty on commit drop as
+  select e.id, (select min(k.id) from inbox_thread k where k.mailbox_id = e.mailbox_id and k.remote_id = e.remote_id
+                  and exists (select 1 from inbox_message m where m.thread_id = k.id)) as survivor
+  from inbox_thread e where not exists (select 1 from inbox_message m where m.thread_id = e.id);
+update inbox_note n set thread_id = x.survivor from legs_empty x where n.thread_id = x.id;
+update inbox_task k set thread_id = x.survivor from legs_empty x where k.thread_id = x.id;
+update inbox_outbox o set thread_id = x.survivor from legs_empty x where o.thread_id = x.id;
+update inbox_outbox o set sent_thread_id = x.survivor from legs_empty x where o.sent_thread_id = x.id;
+delete from inbox_thread t using legs_empty x where t.id = x.id;
+commit;
+```
+
+A row without a survivor (a conversation whose every mail is gone) leaves its notes and tasks without a row
+(`thread_id` null). Run it again until it deletes nothing. The unique index of the migration
 (`ux_inbox_thread_remote_leg`) keeps protecting against a double row while `leg` is empty.
 
 ## What breaks a connection, and how to repair it

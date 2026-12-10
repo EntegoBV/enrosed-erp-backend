@@ -5322,18 +5322,37 @@ answered last). Behind `INBOX_LEGS_ENABLED` (off until Emre says so) each mail s
   chat; without a relation every address is a chat); a mail without a peer goes with the mail it answers. One group:
   one row, leg null, `store` runs as before round 9 (several rows first merge into the oldest: more open state, earlier
   reminder, assignee, notes, tasks and outbox items kept). Several: each group keeps the row holding most of its mails
-  (a row linked by hand only for its own chat), else a new row that starts with the state of the row its mails came
-  from; groups whose rows would land in one chat after all (a document number in the subject) are one. Legs that change
-  are parked on `~<id>` first so the unique index never sees two rows on one key. Then per row: aggregate (a leg's
-  counterpart: its newest incoming sender, else its newest outgoing mail's peer), `applyParty` (a leg looks at its
-  counterpart and peers only, never at To/Cc-only addresses), kind, state, insights, the listeners, the push.
-- **Fails safe**: a plan that throws is logged by row id and the conversation stays one row; a store with filing that
-  fails is stored once more as one row (`storeInNewTransaction`) and marked (`peer_email = ''`) so the refile pass does
-  not take it up again and again. Filing only ever moves a mail between rows of its own Gmail conversation.
+  (a row linked by hand only for its own chat), else a new row; groups whose rows would land in one chat after all (a
+  document number in the subject) are one. Legs that change are parked on `~<id>` first so the unique index never sees
+  two rows on one key. Then per row: aggregate (a leg's counterpart: its newest incoming sender, else its newest
+  outgoing mail's peer), `applyParty` (a leg looks at its counterpart and peers only, never at To/Cc-only addresses),
+  kind, state, insights, the listeners, the push.
+- **State of a part whose mails changed** (a new part, or one that gained or lost mails in this filing; review F4/F5):
+  the most open state of the rows its mails stood in (of two that wait the earlier reminder; an assignee when it has
+  none), so a "Te beantwoorden" that moves along never closes; but OPEN only when the part's newest mail is not ours (a
+  part that holds our answer last waits), unless no part of the conversation would stay open. A part whose mails did
+  not change keeps its own state. A row that receives mails of another part (split, join, merge) takes the Afgehandeld
+  mark off its chat when it is still to do or unread (the mark compares incoming times only, so older mail would hide).
+- **Fails safe** (review F2): with the switch on, a store that fails is tried once more with filing; the last try stores
+  the mails without filing: a conversation of one row as before round 9, one with parts keeps its parts (never merged
+  because something failed; `storeParts`: a new mail goes to the part holding its writer's mail, else the part of the
+  mail it answers, else the oldest; its peer stays null, so the next store files it). A plan that throws does the same
+  (one row: stored as one row, peers ""). The refile pass leaves a conversation it cannot plan as it is and marks its
+  unfiled mails `''`. Filing only ever moves a mail between rows of its own Gmail conversation.
 - **Switching moves no stored mail by itself**: with the switch on a conversation is filed when it is stored (new mail)
   or by the refile pass; a party change (relink, the rematcher, saved/removed parties, the reading's link, the prospect
-  conversion) refiles a conversation only when it has legs or was filed before (its mails have peers), and only with
-  the switch on. With the switch off legs merge at their next store or in the pass. `ThreadStore.refiles` says which.
+  conversion, a hand link) refiles a conversation only when it has legs or was filed before as one row of two or more
+  people (two or more distinct peers; one person's conversation is looked up as always), and only with the switch on.
+  A refile of a conversation that stays one row looks its party up again (review F1). With the switch off legs merge at
+  their next store or in the pass. `ThreadStore.refiles` says which.
+- **Party changes from the ERP** (`InboxPartyChanges.saved/removed`, inside the ERP's transaction): the look-ups stay in
+  that transaction; the refiles run after its commit (an `AFTER_SUCCESS` observer, off the thread, one transaction per
+  conversation, one retry, failures logged by id), so a sync that changes the same conversation never fails the ERP's
+  save (review F3).
+- **A hand link** (`POST /chat/party`, old `POST /threads/{id}/party`) files the linked parts' conversations again with
+  the switch on, so two parts that now stand in one chat become one at once, also with remember NONE; the old endpoint
+  answers the detail of the row that now holds the linked part's mails when that part was joined into an older one
+  (review F6).
 - **The refile pass** (`InboxLegsRefile`, `INBOX_LEGS_REFILE`, 100 a minute, no Gmail call): switch on, the
   conversations with two or more outside addresses that were not filed (a mail without `peer_email`); switch off, the
   conversations with legs. By hand `POST /api/inbox/maintenance/refile {limit}` → `{done, changed, left}`; dry run
@@ -5349,4 +5368,6 @@ answered last). Behind `INBOX_LEGS_ENABLED` (off until Emre says so) each mail s
   `{items: [{chatKey, chatName, message}]}` (`InboxLegsResource`, shells, oldest first). An answer from a leg goes to
   that leg's person with the others of the mail answered in copy, and threads in Gmail as always (the row's
   `remoteId`, In-Reply-To, References).
-- **Rollback**: `docs/operations/gmail-inbox.md` section 15 (switch off, the pass until nothing is left, then the build).
+- **Rollback**: `docs/operations/gmail-inbox.md` section 15 (switch off, the pass until nothing is left, then the build;
+  should an older build meet legs, its SQL moves the notes, tasks and outbox items of the rows it emptied to the row of
+  the same Gmail conversation that holds the mails before it removes them, in one transaction that holds new mail back).
