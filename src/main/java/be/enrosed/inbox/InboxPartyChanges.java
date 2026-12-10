@@ -1,17 +1,24 @@
 package be.enrosed.inbox;
 
+import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.event.Event;
+import jakarta.enterprise.event.Observes;
+import jakarta.enterprise.event.TransactionPhase;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
 import org.jboss.logging.Logger;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * What the mail app does when the ERP changes someone it knows by address: today a contact (be.enrosed.contact; Emre,
@@ -23,6 +30,12 @@ import java.util.Set;
  * Both methods run inside the caller's transaction, after the caller flushed its own change. The sync's rematch
  * (InboxRematcher) does the same a minute later, but only for the newest conversations without a party: in a mailbox
  * of years an accountant added today would get this month's mail and not the rest.
+ *
+ * Round 9 (be-legs, review F3): a Gmail conversation filed per correspondent is filed again as a whole (refile), which
+ * moves mail between rows and removes rows. That never runs inside the ERP's transaction: a sync that changes the same
+ * conversation in the same moment would make the ERP's own save fail. It runs once the ERP's change is in, each
+ * conversation in a transaction of its own, off the request's thread; one that fails is logged by id and left to its
+ * next store (which files it with the new address book) or the next party change.
  */
 @ApplicationScoped
 public class InboxPartyChanges {
@@ -31,6 +44,13 @@ public class InboxPartyChanges {
     @Inject InboxDirectory directory;
     @Inject ThreadStore store;
     @Inject EntityManager em;
+    @Inject Event<Refile> refiles;
+
+    /** Round 9 (be-legs, review F3): the Gmail conversations a party change files again once the change is in. */
+    public record Refile(String type, long id, List<Conversation> conversations) {}
+
+    /** One Gmail conversation: its mailbox and Gmail's id of it. */
+    public record Conversation(long mailboxId, String remoteId) {}
 
     /**
      * A party was added or changed. addresses: when its addresses changed, every one it had before or has now (else
@@ -55,8 +75,8 @@ public class InboxPartyChanges {
         Set<Long> looked = new HashSet<>();
         int moved = 0;
         /* Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent is filed again as a whole: the
-           address may move mail between its parts (ThreadStore.refiles says which). */
-        java.util.List<InboxThreadEntity> refile = new java.util.ArrayList<>();
+           address may move mail between its parts (ThreadStore.refiles says which); after the commit (review F3). */
+        List<InboxThreadEntity> refile = new ArrayList<>();
         for (String key : keys) {
             String pattern = key.startsWith("@") ? "%" + likeEscape(key) + " %" : "% " + likeEscape(key) + " %";
             for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list(
@@ -78,7 +98,7 @@ public class InboxPartyChanges {
                 }
             }
         }
-        if (!refile.isEmpty()) moved += store.refileAll(refile);
+        refileAfterCommit(type, id, refile);
         if (moved > 0) LOG.infof("Inbox: %d gesprek(ken) opnieuw gekoppeld na een wijziging van %s %d", moved, type.toLowerCase(Locale.ROOT), id);
     }
 
@@ -93,8 +113,9 @@ public class InboxPartyChanges {
         directory.refresh();
         Instant now = Instant.now();
         int released = 0;
-        /* Round 9 (be-legs, 9.1 L3): as saved(): a conversation filed per correspondent is filed again as a whole. */
-        java.util.List<InboxThreadEntity> refile = new java.util.ArrayList<>();
+        /* Round 9 (be-legs, 9.1 L3): as saved(): a conversation filed per correspondent is filed again as a whole, after
+           the commit (review F3); until then it stands without the party, in its address chat. */
+        List<InboxThreadEntity> refile = new ArrayList<>();
         for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("partyType = ?1 and partyId = ?2", type, id)) {
             thread.partyType = null;
             thread.partyId = null;
@@ -104,11 +125,49 @@ public class InboxPartyChanges {
             thread.updatedAt = now;
             released++;
         }
-        if (!refile.isEmpty()) {
-            InboxThreadEntity.flush();
-            store.refileAll(refile);
-        }
+        refileAfterCommit(type, id, refile);
         if (released > 0) LOG.infof("Inbox: %d gesprek(ken) losgemaakt van %s %d (verwijderd)", released, type.toLowerCase(Locale.ROOT), id);
+    }
+
+    /** The Gmail conversations of these rows, each once, filed again when the caller's transaction is in. */
+    private void refileAfterCommit(String type, long id, List<InboxThreadEntity> rows) {
+        if (rows.isEmpty()) return;
+        LinkedHashSet<Conversation> conversations = new LinkedHashSet<>();
+        for (InboxThreadEntity row : rows) conversations.add(new Conversation(row.mailboxId, row.remoteId));
+        refiles.fire(new Refile(type, id, List.copyOf(conversations)));
+    }
+
+    /** Only once the ERP's change is in (a rolled back change files nothing), off the committing thread. */
+    void afterCommit(@Observes(during = TransactionPhase.AFTER_SUCCESS) Refile event) {
+        try {
+            CompletableFuture.runAsync(() -> refileNow(event));
+        } catch (RuntimeException refused) {
+            LOG.warnf("Inbox: %d gesprek(ken) niet opnieuw ingedeeld na een wijziging van %s %d (%s)",
+                    event.conversations().size(), event.type().toLowerCase(Locale.ROOT), event.id(), refused.getClass().getSimpleName());
+        }
+    }
+
+    private void refileNow(Refile event) {
+        int moved = 0;
+        for (Conversation conversation : event.conversations()) {
+            /* A sync may change the same conversation in the same moment: one more try in a fresh transaction. */
+            for (int attempt = 1; attempt <= 2; attempt++) {
+                try {
+                    if (QuarkusTransaction.requiringNew().call(() -> store.refile(conversation.mailboxId(), conversation.remoteId())).changed()) moved++;
+                    break;
+                } catch (RuntimeException failure) {
+                    if (attempt == 2) {
+                        LOG.warnf("Inbox: conversation %s of mailbox %d not filed again after a change of %s %d (%s);"
+                                        + " its next store does it", conversation.remoteId(), conversation.mailboxId(),
+                                event.type().toLowerCase(Locale.ROOT), event.id(), failure.getClass().getSimpleName());
+                    }
+                }
+            }
+        }
+        if (moved > 0) {
+            LOG.infof("Inbox: %d gesprek(ken) opnieuw ingedeeld na een wijziging van %s %d", moved,
+                    event.type().toLowerCase(Locale.ROOT), event.id());
+        }
     }
 
     private static String likeEscape(String value) {
