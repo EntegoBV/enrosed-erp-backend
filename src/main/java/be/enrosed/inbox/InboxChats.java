@@ -2118,7 +2118,9 @@ public class InboxChats {
             if (!goneOff) mine(key, boxes);
             if (input.pinned()) {
                 if (pinnedNow) return null;
-                InboxChatEntity.find("pinnedAt is not null").withLock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE).list();
+                /* Locked in one order (by key), so two pins can never hold the rows the other waits for. */
+                InboxChatEntity.find("pinnedAt is not null order by chatKey")
+                        .withLock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE).list();
                 long others = InboxChatEntity.count("pinnedAt is not null and chatKey <> ?1", key.text());
                 if (others >= MAX_PINNED) others -= releaseUnseenPins(key, now);
                 if (others >= MAX_PINNED) {
