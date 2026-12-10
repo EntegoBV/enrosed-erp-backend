@@ -1925,6 +1925,30 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   `enrosed.finance.reading.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
   `model`, `effort`, `base-url` Anthropic or this machine only). The log
   line names kind, model, time and tokens, never content. No migration.
+- **Extra AI op Bank en Transacties** (2026-12-10, package
+  `be.enrosed.finance.assist`, admin, under `/api/bank-assist`): `GET
+  /status` = `{available}`. `POST /proposals` `{lineIds (1-25), parties
+  [{name, category, vatRegime}] (<= 400)}`: the service reads the lines
+  itself (columns only, short `QuarkusTransaction.requiringNew()`, unknown
+  ids skipped) and Claude gets per line the id, direction, booking day and
+  counterparty + bank text both through `BankAiPrompt.mask` (counterparty
+  cut to 120), plus the Aan wie names with category/regime; never an amount,
+  account or card number. Back per line: merchant, party (only a name sent,
+  else null), category, description (80), explanation (160, "Wat is dit?"),
+  country (ISO), vatRegime, expenseType, bankFee, personal, confidence; an
+  enum outside its list is null and makes confidence LOW. `POST /question`
+  `{question (<= 300), today, parties [names]}`: only those go out; back a
+  filter (direction, from/to, words, parties, categories, min/max, status,
+  show, limit 1-50) that the screen runs over its own data; `understood:
+  false` carries only a title. `BankAssistClient` is the only Anthropic
+  class (`claude-opus-5-5`, effort low, structured output, 30 s + 3 s per
+  proposal line up to 2 min, one retry, no fallbacks); refusal or max_tokens
+  is the calm 409. Errors 400 / 409 / 429 (`per-hour` 120, `per-day` 600 for
+  both endpoints together, in memory). Keys `enrosed.finance.assist.*`
+  (`api-key` = `ANTHROPIC_API_KEY`, `enabled`, `model`, `effort`,
+  `base-url` Anthropic or this machine only). Nothing stored, linked or
+  booked; no migration. Log line `Bank assist: <kind> by <model> in <ms> ms,
+  <in> in, <out> out, stop <reason>`, never content.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 
