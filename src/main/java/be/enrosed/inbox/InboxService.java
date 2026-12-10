@@ -946,9 +946,35 @@ public class InboxService {
         String me = me();
         InboxThreadEntity thread = visibleThread(id, me);
         InboxDirectory.Party party = existingParty(type, input.id());
+        /* Round 9 (be-legs, review F6): a mail of this conversation, to find it again when the link joins this part of a
+           Gmail conversation with another part (the row goes; its mails go to the older one). */
+        List<Long> newest = em.createQuery("select m.id from InboxMessageEntity m where m.threadId = :id order by m.sentAt desc, m.id desc",
+                Long.class).setParameter("id", id).setMaxResults(1).getResultList();
         linkByHand(thread, party);
         if (!"NONE".equals(remember)) remember(personOf(thread), "DOMAIN".equals(remember), party, me, thread.mailboxId);
-        return buildDetail(id, me);
+        refileLinked(List.of(thread));
+        return buildDetail(stillThere(id, newest.isEmpty() ? null : newest.get(0)), me);
+    }
+
+    /**
+     * Round 9 (be-legs, review F6): parts of a Gmail conversation filed per correspondent that someone linked by hand
+     * file their conversation again (switch on), so two parts that now stand in one chat are one conversation at once,
+     * also when nothing is remembered (remember ADDRESS or DOMAIN already refiles through relink).
+     */
+    void refileLinked(java.util.Collection<InboxThreadEntity> linked) {
+        if (!store.legsOn()) return;
+        List<InboxThreadEntity> legged = linked.stream().filter(row -> row.leg != null).toList();
+        if (legged.isEmpty()) return;
+        InboxThreadEntity.flush();
+        store.refileAll(legged);
+    }
+
+    /** The conversation id, or when filing joined it with another part, the row that now holds its mail. */
+    private static long stillThere(long id, Long mailId) {
+        /* A query (it flushes first), not the session's memory: a row the filing removed is gone from the table. */
+        if (mailId == null || InboxThreadEntity.count("id", id) > 0) return id;
+        InboxMessageEntity mail = InboxMessageEntity.findById(mailId);
+        return mail == null || mail.threadId == null ? id : mail.threadId;
     }
 
     /** A conversation gets its party from a person: no rule changes that afterwards. */

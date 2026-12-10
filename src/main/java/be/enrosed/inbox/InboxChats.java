@@ -2051,6 +2051,9 @@ public class InboxChats {
             if (!"NONE".equals(remember)) {
                 for (String person : people) inbox.remember(person, "DOMAIN".equals(remember), party, me, mailboxId);
             }
+            /* Round 9 (be-legs, review F6): parts of a conversation filed per correspondent that now stand in one chat
+               become one conversation at once, also when nothing is remembered. */
+            inbox.refileLinked(threads);
             Key linked = Key.of(party);
             follow(key, linked);
             return new ChatKeyAnswer(linked.text());
