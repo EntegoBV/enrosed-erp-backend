@@ -113,7 +113,7 @@ public class InboxChats {
     /** The kinds of relation the ERP does something with; a contact has no moments, so it is not asked for them. */
     private static final Set<String> MOMENT_TYPES = Set.of(InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER, InboxDirectory.PROSPECT);
     private static final Set<String> FILTERS = Set.of("ALL", "UNREAD", "TO_ANSWER", "ARCHIVED", "STARRED");
-    private static final Set<String> KINDS = Set.of("ALL", "UNLINKED", InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER,
+    static final Set<String> KINDS = Set.of("ALL", "UNLINKED", InboxDirectory.CUSTOMER, InboxDirectory.SUPPLIER,
             InboxDirectory.PROSPECT, InboxDirectory.CONTACT);
     private static final Pattern LANGUAGE = Pattern.compile("^([A-Za-z]{2})(?:[-_].*)?$");
     /** The two lists a row stands in (ChatRow.scope, ChatHit.scope). */
@@ -405,7 +405,8 @@ public class InboxChats {
                 + " from inbox_thread t where " + where + ") x group by x.chat_k";
     }
 
-    private static String kindSql(String partyKind, Map<String, Object> params) {
+    /* Package-visible since the fix round: GET /files narrows by the same kind of chat. */
+    static String kindSql(String partyKind, Map<String, Object> params) {
         if (partyKind == null) return "";
         if ("UNLINKED".equals(partyKind)) return " and not " + LINKED;
         params.put("pkind", partyKind);
@@ -829,6 +830,41 @@ public class InboxChats {
     @Transactional
     public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
                          Integer limit, Boolean withNotices, Boolean withPinned) {
+        return list(scopeText, filterText, kindText, mailboxId, q, cursor, limit, withNotices, withPinned, null, null);
+    }
+
+    /**
+     * UX round (2026-12-10, be-contract.md 13.4): after / before (yyyy-mm-dd, both days in, Brussels) limit the mails
+     * found (hits) of a search to that period. The rows, the Meldingen rows and the pinned rows stay as without them; a
+     * call without q ignores them. A day that does not parse, or after later than before, is a 400 with a sentence.
+     */
+    @Transactional
+    public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
+                         Integer limit, Boolean withNotices, Boolean withPinned, String afterText, String beforeText) {
+        return list(scopeText, filterText, kindText, mailboxId, q, cursor, limit, withNotices, withPinned, afterText, beforeText, null);
+    }
+
+    /**
+     * Fix round: direction (IN or OUT) limits the mails found (hits) of a search to what they sent us or what we sent
+     * them. With a period or a direction the mails found are read by a query of their own that holds both, so older
+     * matching mails are found too (not only those of the newest 2,000 that hold a word).
+     */
+    @Transactional
+    public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
+                         Integer limit, Boolean withNotices, Boolean withPinned, String afterText, String beforeText,
+                         String directionText) {
+        String way = null;
+        if (directionText != null && !directionText.isBlank()) {
+            way = directionText.strip().toUpperCase(Locale.ROOT);
+            if (!InboxMessageEntity.IN.equals(way) && !InboxMessageEntity.OUT.equals(way)) throw FileSearchDtos.invalid("Richting is IN of OUT.");
+        }
+        LocalDate afterDay = FileSearch.day(afterText);
+        LocalDate beforeDay = FileSearch.day(beforeText);
+        if (afterDay != null && beforeDay != null && afterDay.isAfter(beforeDay)) {
+            throw FileSearchDtos.invalid("De begindatum ligt na de einddatum.");
+        }
+        Instant from = afterDay == null ? null : FileSearch.startOf(afterDay);
+        Instant to = beforeDay == null ? null : FileSearch.endOf(beforeDay);
         String me = inbox.me();
         int size = limit == null ? DEFAULT_LIMIT : limit;
         if (size < 1 || size > MAX_LIMIT) throw new BadRequestException("Het aantal per pagina moet tussen 1 en 100 liggen.");
@@ -870,7 +906,9 @@ public class InboxChats {
         boolean more = aggs.size() > size;
         if (more) aggs = aggs.subList(0, size);
         String next = more ? new Position(aggs.get(aggs.size() - 1).lastAt(), aggs.get(aggs.size() - 1).key()).encode() : null;
-        List<ChatHit> hits = search != null && position == null ? hits(inMails.hits(), boxes, search) : List.of();
+        boolean narrowedHits = from != null || to != null || way != null;
+        List<ChatHit> hits = search != null && position == null
+                ? hits(narrowedHits ? hitsIn(boxes, kinds, partyKind, search, from, to, way) : inMails.hits(), boxes, search) : List.of();
         List<ChatRow> notices = List.of();
         if (Boolean.TRUE.equals(withNotices) && search != null && SCOPE_PEOPLE.equals(scope) && position == null) {
             MailMatch inNotices = mails(boxes, NOTIFICATIONS, partyKind, search);
@@ -880,7 +918,8 @@ public class InboxChats {
             /* As any search: every chat that holds the words, the handled ones too, whatever filter the people have. */
             notices = rows(changedAcross(aggs(listSql(noticeGrouped, " and g.hit_n = 1"), noticeParams, NOTICES), boxes), boxes,
                     SCOPE_NOTIFICATIONS);
-            hits = newestHits(hits, hits(inNotices.hits(), boxes, search));
+            hits = newestHits(hits, hits(narrowedHits ? hitsIn(boxes, NOTIFICATIONS, partyKind, search, from, to, way) : inNotices.hits(),
+                    boxes, search));
         }
         /* Round 9 (be-fast): the pinned chats; the stamp is the resource's (it digests the whole answer). */
         List<ChatRow> pinned = Boolean.TRUE.equals(withPinned) && SCOPE_PEOPLE.equals(scope) && "ALL".equals(filter)
@@ -1062,6 +1101,38 @@ public class InboxChats {
      */
     private record MailMatch(List<long[]> threads, List<Long> hits, long at) {}
 
+    /**
+     * Fix round: the mails that hold every word, written in a period (from inclusive, to exclusive; null: open) and/or
+     * in one direction, the newest first, twenty at most; read in one query that holds the period and the direction,
+     * so it does not depend on which mails a word scan kept.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Long> hitsIn(List<Long> boxes, List<String> kinds, String partyKind, Search search, Instant from, Instant to,
+                              String direction) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("boxes", boxes);
+        params.put("kinds", kinds);
+        StringBuilder sql = new StringBuilder("select m.id from inbox_message m join inbox_thread t on t.id = m.thread_id"
+                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds)").append(kindSql(partyKind, params));
+        if (from != null) {
+            sql.append(" and m.sent_at >= :hfrom");
+            params.put("hfrom", from);
+        }
+        if (to != null) {
+            sql.append(" and m.sent_at < :hto");
+            params.put("hto", to);
+        }
+        if (direction != null) {
+            sql.append(" and m.direction = :hway");
+            params.put("hway", direction);
+        }
+        for (int index = 0; index < search.words().size(); index++) sql.append(" and (").append(mailSql(search, index, params)).append(')');
+        sql.append(" order by m.sent_at desc, m.id desc");
+        List<Long> ids = new ArrayList<>();
+        for (Object id : query(sql.toString(), params).setMaxResults(MAX_HITS).getResultList()) ids.add(number(id));
+        return ids;
+    }
+
     private record MailMatchKey(List<Long> boxes, List<String> kinds, String partyKind, List<String> typed) {}
 
     /**
@@ -1092,7 +1163,7 @@ public class InboxChats {
         }
         /* Each word is tested once per mail, in the inner query; "offset 0 rows" keeps PostgreSQL from folding it
            into the outer one, which would test the words of every mail found a second time. */
-        String sql = "select x.id, x.thread_id" + columns + " from (select m.id as id, m.thread_id as thread_id,"
+        String sql = "select x.id, x.thread_id, x.sent_at" + columns + " from (select m.id as id, m.thread_id as thread_id,"
                 + " m.sent_at as sent_at" + flags + " from inbox_message m join inbox_thread t on t.id = m.thread_id"
                 + " where t.mailbox_id in (:boxes) and t.kind in (:kinds)" + kindSql(partyKind, params) + " offset 0 rows) x"
                 + " where " + any + " order by x.sent_at desc, x.id desc";
@@ -1102,10 +1173,11 @@ public class InboxChats {
         for (Object[] row : (List<Object[]>) query(sql, params).setMaxResults(MAX_SCANNED).getResultList()) {
             boolean every = true;
             for (int index = 0; index < words; index++) {
-                if (number(row[2 + index]) == 1) threads.get(index).add(number(row[1]));
+                if (number(row[3 + index]) == 1) threads.get(index).add(number(row[1]));
                 else every = false;
             }
-            if (every && hits.size() < MAX_HITS) hits.add(number(row[0]));
+            if (!every) continue;
+            if (hits.size() < MAX_HITS) hits.add(number(row[0]));
         }
         MailMatch found = new MailMatch(threads.stream().map(set -> set.stream().mapToLong(Long::longValue).toArray()).toList(),
                 List.copyOf(hits), now);
@@ -1259,6 +1331,30 @@ public class InboxChats {
                     withPeople ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS));
         }
         return hits;
+    }
+
+    /**
+     * UX round (2026-12-10, GET /files): the name the chat of each of these conversations has, by conversation id, as a
+     * mail found by a search names it (hits()): the relation's name, else the person, an automatic sender's brand. Read
+     * in the caller's transaction; boxes: the mailboxes the caller sees.
+     */
+    Map<Long, String> chatNames(Collection<InboxThreadEntity> threads, List<Long> boxes) {
+        Map<Long, String> names = new HashMap<>();
+        if (threads.isEmpty()) return names;
+        Map<Who, String> known = knownNames(threads, boxes);
+        Supplier<ThreadStore.Own> own = ownOnce();
+        Set<String> people = withPeople(threads.stream().filter(thread -> !InboxThreadEntity.CONVERSATION.equals(thread.kind))
+                .map(thread -> Key.of(thread).text()).distinct().toList(), boxes);
+        for (InboxThreadEntity thread : threads) {
+            InboxDirectory.Party party = thread.partyType == null || thread.partyId == null ? null
+                    : directory.party(thread.partyType, thread.partyId);
+            String key = Key.of(thread).text();
+            String kind = InboxThreadEntity.CONVERSATION.equals(thread.kind) || people.contains(key)
+                    ? InboxThreadEntity.CONVERSATION : thread.kind;
+            names.put(thread.id, party != null ? party.name() : automaticName(kind, person(thread, null, known),
+                    thread.counterpartEmail == null ? "" : thread.counterpartEmail, own));
+        }
+        return names;
     }
 
     /** About 120 characters around the first word found in the text, on one line; the start when no word stands in it. */

@@ -226,13 +226,24 @@ public final class MailChain {
      * the writer's own.
      */
     public static String preview(String text, boolean cutEarlier) {
+        return preview(text, cutEarlier, false);
+    }
+
+    /**
+     * The row's words. keep (UX round, 2026-12-10, Emre: "het groeten gedeelte ook nog zeker tonen wanneer we versturen,
+     * niet eraf halen"; be-contract.md 13.6): the mail is ours, so its greeting stays in front of its words, as its
+     * closing already does; an incoming mail's greeting still goes.
+     */
+    public static String preview(String text, boolean cutEarlier, boolean keep) {
         if (text == null || text.isBlank()) return "";
         String value = ZERO_WIDTH.matcher(text.length() > 4_000 ? text.substring(0, 4_000) : text).replaceAll("")
                 .replace('\u00a0', ' ').replace("\r\n", "\n").replace('\r', '\n');
         String[] lines = value.split("\n", -1);
         int first = 0;
         while (first < lines.length && lines[first].isBlank()) first++;
-        if (first < lines.length && MailWords.greetingLine(lines[first])) {
+        if (keep) {
+            /* Our own mail: the greeting is part of what we wrote and stays. */
+        } else if (first < lines.length && MailWords.greetingLine(lines[first])) {
             int next = first + 1;
             while (next < lines.length && lines[next].isBlank()) next++;
             if (next < lines.length) first = next;
@@ -271,7 +282,7 @@ public final class MailChain {
         }
         /* A one-line text that starts with a greeting ("Dag Emre, Akkoord met 2,80."): the greeting goes too. */
         int comma = one.indexOf(',');
-        if (lines.length - first <= 1 && comma > 0 && comma < 40 && comma + 1 < one.length()
+        if (!keep && lines.length - first <= 1 && comma > 0 && comma < 40 && comma + 1 < one.length()
                 && MailWords.greetingLine(one.substring(0, comma + 1))) {
             one = one.substring(comma + 1).strip();
         }

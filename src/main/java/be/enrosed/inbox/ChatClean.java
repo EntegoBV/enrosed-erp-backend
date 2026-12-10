@@ -281,7 +281,8 @@ public class ChatClean {
         boolean stale = text != null && ("TEXT".equals(kind) || KIND_LONG.equals(kind))
                 && MailChain.opensWithEarlier(text);
         if (text == null || kind == null || stale) {
-            Words words = words(null, newest.snippet, newest.subject, List::of, true);
+            Words words = words(null, newest.snippet, newest.subject, List::of, true,
+                    InboxMessageEntity.OUT.equals(newest.lastDirection));
             text = words.text();
             kind = words.kind();
         }
@@ -310,7 +311,7 @@ public class ChatClean {
                 : MailHtml.unescape(newest.snippet);
         String own = newest.subject == null || newest.subject.isBlank() ? subject : newest.subject;
         return words(newest.ownText != null ? newest.ownText : null, source, own, newest.id == null ? List::of : files,
-                mayHoldEarlier(newest));
+                mayHoldEarlier(newest), InboxMessageEntity.OUT.equals(newest.direction));
     }
 
     /**
@@ -336,9 +337,10 @@ public class ChatClean {
                 || MailChain.State.NONE.name().equals(mail.chainState));
     }
 
+    /** keep: the mail is ours, its greeting stays (UX round, be-contract.md 13.6; MailChain.preview). */
     private static Words words(String ownText, String source, String subject, Supplier<List<String>> files,
-                               boolean cutEarlier) {
-        String text = MailChain.preview(source, cutEarlier);
+                               boolean cutEarlier, boolean keep) {
+        String text = MailChain.preview(source, cutEarlier, keep);
         if (!text.isEmpty()) {
             boolean longText = (ownText != null ? ownText : source == null ? "" : source).length() > LONG_TEXT;
             return new Words(text, longText ? KIND_LONG : "TEXT");

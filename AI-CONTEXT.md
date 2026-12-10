@@ -5629,6 +5629,69 @@ The reviews of the final head (`r9/be-final`: be-rel on be-fix, `work/mail-r9/ru
   conversation's preview racing a store (a window of one conversation's matching, now that each conversation is flushed
   at once).
 
+## Inbox UX round after round 9: Claude sheet, files, AI search, our greeting (r9ux/be, 2026-12-10)
+
+Emre's six points after using the live round-9 mail (`work/mail-r9/run/ux/PLAN.md` section 7; the contract is
+`work/mail-r9/design/be-contract.md` section 13 with served examples). All additive; no migration (the files query
+uses `idx_inbox_attachment_message`).
+
+- **Capability words** (`AiOptionsCapability`, `AiSearchCapability`: on only with a Claude key; `FilesCapability`:
+  always): `ai-options`, `ai-search`, `files`.
+- **`GET /threads/{id}/ai/options`** (`InboxAi.options`, no-store, visible-thread 404): `mailLanguage` (the newest
+  incoming mail's language by the draft's own rule `languageOf`), `customerLanguage` (the relation's language on file),
+  `languages` (`InboxAi.LANGUAGES`: nl en fr de es it pt pl tr el, Dutch names), `hasErpFacts`, `hasNotes`.
+- **Draft options** (`CrmDtos.AiDraftInput` gained `task, language, languageCode, formal, useHistory, useErp, useNotes,
+  text`; `InboxAi.Ask` checks them). **Trap: `{hint}` alone must stay today's question word for word.** Today's
+  instructions are the constant `DRAFT_SYSTEM`; a choice replaces one exact sentence of it (`MAIL_LANGUAGE_RULE`,
+  `FORMAL_RULE`), so a changed wording there silently stops the replacement: change the constant and the rule
+  together. `Ask.today()` keeps the old answer schema (`Draft`); every other request uses `Version` (same property
+  names, neutral descriptions). REPLY stays on the strong route; IMPROVE, SHORTER, FORMAL, FRIENDLY and TRANSLATE run
+  on the fast route (`rewritePrompt`: the text between its own tags, context blocks per switch, keeps meaning,
+  placeholders, greeting and closing, adds nothing). 400s go through `FileSearchDtos.invalid` (`{status 400, code
+  INVALID, message, timestamp}`): a 400 with a body, unlike the older bodiless 400s.
+- **`GET /files`** (`FileSearch.files`, `FileSearchDtos`): native SQL over attachment, message and conversation in the
+  visible mailboxes; `kind` is one CASE expression (mime type first, the extension only for a generic mime type), so
+  OTHER is exactly "none of the four". The chat name comes from `InboxChats.chatNames` (the rule of a search hit:
+  relation name, else the person, an automatic sender's brand). Cursor and total as `/chat/files` (`ChatFiles.Cursor`).
+- **`/chats?after&before`** (`InboxChats.list` overload): a period limits only the hits; rows, notices and pinned are
+  untouched. (Since the fix round the hits of a period or a direction come from `hitsIn`, see below.)
+- **`POST /ai/search`** (`InboxAi.search`, `searchFilters`): fast route, schema `SearchFilters`, today's date and
+  weekday, at most 25 candidate chats since the fix round (`FileSearch.candidates`, see below; names, and addresses only
+  when the question names one, never mail). Every field is checked after the answer (unknown enum null, days parsed and
+  kept between 2000 and a year ahead, swapped when reversed, person only when the question or a candidate holds it,
+  chat only on one fitting candidate, note ≤ 80).
+- **Our greeting in the row** (`MailChain.preview(text, cutEarlier, keep)`, `ChatClean.words` passes
+  `direction == OUT`): the newest mail is ours, its greeting stays. Stored rows: `InboxCleanBackfill.outPreviews`, a
+  once-per-start pass of the conversations whose `last_direction` is OUT, behind `ENROSED_INBOX_CLEAN_OUT_PREVIEWS`
+  (default false) and only while `INBOX_CLEAN_BACKFILL` runs. **Production only on Emre's go.**
+- Checked on the ux stack (`work/mail-r9/run/ux/be/RESULT.md`) against the Anthropic stand-in: it proves the requests
+  and the checks, not what a real model writes.
+
+### Fix round after the reviews (2026-12-10 night, `work/mail-r9/run/ux/RESULT.md`)
+
+- **`/ai/search` sends fewer names.** `FileSearch.candidates`: words in `NOT_A_NAME` (van, voor, offerte, maand, month
+  names, …; Dutch, English, French) are left out; a name or address must START a word with a question word (SQL
+  `like 'w%' / '% w%'`, addresses `'w%' / '%.w%'`; relations by `startsWord`), so "anna" no longer matches Johanna and
+  "van" no longer brings every "Van den …"; at most `AI_CANDIDATES` = 25 chats. `InboxAi.search` adds a relation's
+  address only when the question itself names an address or a domain (`ADDRESS_LIKE`). `MAX_CANDIDATES` (200) still
+  caps `/files?person`.
+- **`searchFilters`**: a person under 2 characters is dropped (GET /files rejects it); "said in the question" is a whole
+  word, not a substring.
+- **Language codes from the sheet**: `Ask` keeps `languageCode` for MAIL and CUSTOMER too (only a code of `LANGUAGES`;
+  anything else is ignored, no 400). `chosenLanguage` CUSTOMER: the relation's language on file, else the sheet's code;
+  `rewritePrompt` MAIL: the server's reading of the newest mail, else the sheet's code. So "Vertalen · Frans" is French
+  even when the server cannot tell the mail's language. `{hint}` alone is still today's question word for word.
+- **Rewrites read less**: a task on the writer's own text gets only the newest incoming mail as conversation (switch on),
+  not the whole conversation; the sheet now keeps the switches of an answer and of a rework apart (rework defaults: mail
+  on, ERP facts and notes off).
+- **`DRAFT_SYSTEM` guard**: a static block throws at class load when `MAIL_LANGUAGE_RULE` or `FORMAL_RULE` is no longer a
+  sentence of it (the trap above now fails loudly).
+- **`GET /files?mailboxId&chatKind`** (chatKind = `/chats`' kind: UNLINKED, CUSTOMER, …; `InboxChats.kindSql` and
+  `KINDS` are package-visible now): the files group narrows as the list does.
+- **`GET /chats?direction=IN|OUT`** (12-argument `InboxChats.list`): with a period and/or a direction the hits come from
+  `hitsIn`, one query that holds every word (`mailSql`), the period and the direction, newest 20; no longer filtered
+  out of the newest 2,000 scanned (`MailMatch.every`/`Found` are gone). Without them the hits are as before.
+
 ## Inbox round 9: broken letters, cleaner version 4 (be-v4, 2026-12-10)
 
 Emre saw "GÃ¶nderen" for "Gönderen", "HakkÄ±nda" for "Hakkında" and "â€“" for "–" in his mails: UTF-8 bytes read as
