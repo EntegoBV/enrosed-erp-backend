@@ -39,7 +39,7 @@ public class InboxConfig {
     @ConfigProperty(name = "enrosed.portal.base-url") String portalBaseUrl;
     /* Round 9 switches (be-build.md section 11); the defaults are those of a variable that is absent. */
     @ConfigProperty(name = "enrosed.inbox.clean.enabled", defaultValue = "true") boolean cleanEnabled;
-    @ConfigProperty(name = "enrosed.inbox.clean.backfill", defaultValue = "false") boolean cleanBackfill;
+    @ConfigProperty(name = "enrosed.inbox.clean.backfill", defaultValue = "true") boolean cleanBackfill;
     @ConfigProperty(name = "enrosed.inbox.clean.backfill-batch", defaultValue = "200") int cleanBackfillBatch;
     @ConfigProperty(name = "enrosed.inbox.outbox.enabled", defaultValue = "true") boolean outboxEnabled;
     @ConfigProperty(name = "enrosed.inbox.outbox.max-late-minutes", defaultValue = "15") int outboxMaxLateMinutes;
@@ -128,7 +128,10 @@ public class InboxConfig {
         return cleanEnabled;
     }
 
-    /** The pass that splits stored bodies again runs (INBOX_CLEAN_BACKFILL; off by default: it rewrites stored rows). */
+    /**
+     * The pass that splits stored bodies again runs (INBOX_CLEAN_BACKFILL; on by default since the release; false stops
+     * it where it is).
+     */
     public boolean cleanBackfill() {
         return cleanBackfill;
     }

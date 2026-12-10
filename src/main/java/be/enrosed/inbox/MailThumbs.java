@@ -90,7 +90,11 @@ public class MailThumbs {
     private static final String WEBP = "image/webp";
     /** The format names of the decoders a picture may reach (ImageReaderSpi.getFormatNames, lower case). */
     private static final Set<String> PICTURE_FORMATS = Set.of("png", "jpeg", "jpg", "gif", "webp");
-    private static final long MAX_PICTURE_BYTES = 20L * 1024 * 1024;
+    /**
+     * A larger picture gets no thumbnail: it is a tile from the start (Attachment.thumb false, NO_THUMB), never a BUSY
+     * that a client asks again. Its decode would hold about twelve times its size (a 13.6 MB JPEG: +126 MB of heap).
+     */
+    private static final long MAX_PICTURE_BYTES = 14L * 1024 * 1024;
     private static final long MAX_PDF_BYTES = 10L * 1024 * 1024;
     /** A picture of more pixels gets no thumbnail (as PhotoRenditionService). */
     private static final long MAX_PIXELS = 40_000_000L;

@@ -5081,7 +5081,7 @@ contract and the build plan) lives outside this repository, in Emre's round-9 wo
   `inbox_message.bcc_json`, `inbox_chat.pinned_at/pinned_by`, `inbox_attachment.width/height/thumb_state`. The four new
   entities are plain data classes; `InboxChatEntity` became `@DynamicUpdate`.
 - **Switches** (`InboxConfig`; none is in `.railway/railway.ts`, each default is right when absent):
-  `INBOX_CLEAN_ENABLED` (true), `INBOX_CLEAN_BACKFILL` (false), `INBOX_CLEAN_BACKFILL_BATCH` (200),
+  `INBOX_CLEAN_ENABLED` (true), `INBOX_CLEAN_BACKFILL` (true since the release, be-rel), `INBOX_CLEAN_BACKFILL_BATCH` (200),
   `INBOX_OUTBOX_ENABLED` (true), `INBOX_OUTBOX_MAX_LATE_MINUTES` (15), `INBOX_OUTBOX_STALE_SECONDS` (180),
   `INBOX_THUMBS_ENABLED` (true), `INBOX_LEGS_ENABLED` (false), `INBOX_LEGS_REFILE` (false),
   `INBOX_LEGS_REFILE_BATCH` (100).
@@ -5152,11 +5152,13 @@ come apart, the signature block and a legal footer are taken off. Capability wor
 - **Readers**: Claude reads and translates `ChatClean.readable` (own text; a short note with the forwarded mail);
   signature finds read `withSignature`; the push banner says the row's words; search looks in `quoted_text` only for
   mail with an unmatched part (`chain_loose`), the excerpt coming from there when it holds more of the words.
-- **Clean pass** (`InboxCleanBackfill`, `INBOX_CLEAN_BACKFILL`, off): newest first, `INBOX_CLEAN_BACKFILL_BATCH` rows and
-  20 MB of HTML a minute, from the stored columns only; `POST /api/inbox/maintenance/clean {limit}` by hand;
-  `GET /api/inbox/maintenance/clean?dry=n` numbers only; at every start while the pass is off one log line with the
-  dry run of the newest 50. A refused row keeps its columns and becomes WHOLE; a kept translation goes only when the
-  own words differ from the old own words (a row from before round 9: the old body text). A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
+- **Clean pass** (`InboxCleanBackfill`, `INBOX_CLEAN_BACKFILL`, on by default since the release, be-rel): newest first,
+  `INBOX_CLEAN_BACKFILL_BATCH` rows and 20 MB of HTML a minute, from the stored columns only; with nothing waiting the
+  next look comes after 30 minutes (`IDLE_PAUSE`), back to every minute as soon as a look (or a run by hand) finds
+  work; `POST /api/inbox/maintenance/clean {limit}` by hand; `GET /api/inbox/maintenance/clean?dry=n` numbers only.
+  At every start one line says whether the pass is on and how many bodies wait (on: the first look writes it; off: the
+  dry run of the newest 50 follows). A row the check refuses keeps its columns and becomes WHOLE; a kept translation
+  goes only when the own words differ from the old own words (a row from before round 9: the old body text). A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
   as the plain part when that holds the start of what the old HTML folded (the whole plain part), else none (an
   HTML-only mail). `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
 - Checks live outside the repository (the round-9 work folder): the driver over the fixture mails, the walk section
@@ -5217,7 +5219,7 @@ before (checked: 206 answers of the round-8 build and of this one equal, apart f
   stored mails, newest first, cursor `sentAt|attachment id`). Their chat condition is `ChatSearch.chatSql/chatHql`, the
   twin of `InboxChats.of`.
 - **Attachments**: `Attachment` gains `width`, `height`, `thumb` (`MailThumbs.offered`: png, jpeg, gif, webp up to
-  20 MB, pdf up to 10 MB, not `thumb_state` NONE). `GET /attachments/{id}?cache=1` (private, a year, immutable, Vary
+  14 MB since be-rel (20 MB before), pdf up to 10 MB, not `thumb_state` NONE). `GET /attachments/{id}?cache=1` (private, a year, immutable, Vary
   Authorization) and `inline=1` (inline only for the five served types; html, svg and the rest stay attachment and
   octet-stream). Its 409 carries code `BUSY`.
 - **Thumbnails** (`MailThumbs`, `GET /attachments/{id}/thumb?size=s|m`, `inbox_thumb`): the file is read from the
@@ -5401,7 +5403,7 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   `InboxCleanBackfill.splitAgainNow` for the sender's mails when `POST /chat/scope` changes the rule.
 - **`MailChain.VERSION` is 3** (2 was the first be-fix build, 3 the same day after its reviews): the clean pass splits
   every stored body again (rows of older versions included); a kept translation stays when the own words did not change
-  (a mail sent with "Vertaal" keeps the writer's Dutch). Run the dry run, then the pass, after the deploy
+  (a mail sent with "Vertaal" keeps the writer's Dutch). Since be-rel the pass runs by itself after the deploy
   (`docs/operations/gmail-inbox.md` section 12).
 - **A row's words (EE-6)**: a mail that carries a file or passes a mail on may have no own words (contract 3.1); its
   signature comes off also when nothing stands above it: a program's block, a `-- ` block, a device line, or an
@@ -5444,3 +5446,33 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   "Original Message" per language, one-paragraph chains and a split-again check), the stored rows split again
   (`RowsProbe`), be-clean's offline checks and a fuzz count of lines in no text (`FuzzLost`), the reviews' own judges
   (`review/`), the walk.
+
+## Inbox round 9: the release changes (be-rel, 2026-12-10)
+
+Two findings of the release check (`work/mail-r9/run/release/VERDICT.md` M2 and M3), on top of `r9/be-fix`.
+
+- **The clean pass is on by default** (`enrosed.inbox.clean.backfill=${INBOX_CLEAN_BACKFILL:true}`): after a deploy it
+  splits every stored body whose `chain_v` is older than `MailChain.VERSION` (production's round-7 rows, and the mail
+  the old instance stores during the switch: `chain_v` null), 200 a minute, newest first, and then looks every 30
+  minutes; `INBOX_CLEAN_BACKFILL=false` stops it where it is. The start line: "Inbox clean pass on
+  (INBOX_CLEAN_BACKFILL): N stored bodies wait to be split again by version 3, up to 200 a minute, newest first"; the
+  pause: "Inbox clean pass: nothing waits for version 3; the next look in 30 minutes".
+- **Kept whole only when the split itself fails.** `splitAgain` keeps the database's part (reading, `em.flush()` of
+  the new columns, the matching's look-ups through `database(...)`) apart from the pass's own part (`computing(...)`:
+  the split, the new columns, the matching, the row's words). A throw of the own part is `SplitFailed`; row by row
+  that row is kept whole (`keepWhole`, only while it still waits) and no pass of this version takes it up again. A
+  failure of the database or the transaction (a lock, a lost connection, a time-out, a refused value, the stop:
+  `ShutdownEvent` sets `stopping`) leaves the row exactly as it was: "mail N waits for the next run (<kind>, SQL state
+  <state>)"; three such rows in a row end the run. **Trap:** a database call made inside the own part must go through
+  `database(...)`, else its failure would count as the split's and keep a row whole for good. The log says a failure's
+  kind and SQL state, never its message (it may quote stored values).
+- **Gmail answers with big files** (`GmailClient.forGmail`): Gmail's answers are read with a copy of the application's
+  `ObjectMapper` whose strings may be 40,000,000 characters (the base64 of a file of about 28 MB); Jackson's default
+  of 20,000,000 refused a file over about 15 MB, so its download, its thumbnail and a forward of its mail failed. The
+  injected mapper (the REST answers) keeps its limits: `ObjectMapper.copy()` gives the copy a factory of its own.
+- **Pictures over 14 MB get no thumbnail** (`MailThumbs.MAX_PICTURE_BYTES`): `Attachment.thumb` false and `/thumb` 404
+  `NO_THUMB`, a tile from the start, never a 409 `BUSY` a client keeps asking (a decode holds about twelve times the
+  file's size). The contract's text (6.1) still says 20 MB; the field's meaning is unchanged.
+- Checks live outside the repository (`work/mail-r9/run/be-rel`): the pass on a copy of the stack "all" (PassProbe,
+  the rows before and after), a split that throws on purpose through a Java agent that replaces `MailChain` in one
+  JVM, a row lock with `lock_timeout` for the database's failure, files of 10 and 16 MB through the Google stand-in.

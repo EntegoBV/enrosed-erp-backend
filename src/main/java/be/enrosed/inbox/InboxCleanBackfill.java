@@ -2,6 +2,7 @@ package be.enrosed.inbox;
 
 import be.enrosed.shared.BusinessRuleException;
 import io.quarkus.narayana.jta.QuarkusTransaction;
+import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -9,6 +10,8 @@ import jakarta.enterprise.event.Observes;
 import jakarta.persistence.EntityManager;
 import org.jboss.logging.Logger;
 
+import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -17,17 +20,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /**
  * Round 9 (be-build.md 12.1): the clean pass. Splits stored bodies again with MailChain, newest first, from the stored
- * columns only (no Gmail call): the HTML without our marks, the text as body_text and quoted_text joined. Behind
- * INBOX_CLEAN_BACKFILL (off by default: it rewrites stored rows of every mailbox, a step someone takes after looking at
- * the dry run), at most INBOX_CLEAN_BACKFILL_BATCH rows a minute and 20 MB of HTML a batch, each batch its own
- * transaction. Bodies never read from Gmail are not touched (the new code splits them when someone opens them).
+ * columns only (no Gmail call): the HTML without our marks, the text as body_text and quoted_text joined. On by default
+ * since the release (INBOX_CLEAN_BACKFILL, 2026-12-10: the mail stored before a deploy, and what the old instance
+ * stores during the switch, gets the split as well; the variable false stops it where it is), at most
+ * INBOX_CLEAN_BACKFILL_BATCH rows a minute and 20 MB of HTML a batch, each batch its own transaction. A look that finds
+ * nothing waiting makes the next look wait IDLE_PAUSE instead of a minute; a look that finds work brings it back to
+ * every minute. Bodies never read from Gmail are not touched (the new code splits them when someone opens them).
  *
- * A row the "nothing lost" check refuses keeps its old columns and becomes WHOLE (own text = the whole mail). A kept
- * Dutch translation goes only when the new own words differ from the old body text: it was made from the chain too.
- * Per conversation touched: the parts are matched again and the row's words recomputed; its updated_at moves once.
+ * A row the "nothing lost" check refuses keeps its old columns and becomes WHOLE (own text = the whole mail). A batch
+ * that fails is done row by row: a row whose split itself throws (SplitFailed: the split, its new columns, the
+ * matching of its conversation, the row's words) is kept whole as it was, for good; a row the database or the
+ * transaction did not take (a lock, a lost connection, a time-out, the application stopping) is left exactly as it was
+ * and waits for the next run. A kept Dutch translation goes only when the new own words differ from the old ones: it
+ * was made from the chain too. Per conversation touched: the parts are matched again and the row's words recomputed;
+ * its updated_at moves once.
  */
 @ApplicationScoped
 public class InboxCleanBackfill {
@@ -35,6 +46,14 @@ public class InboxCleanBackfill {
     private static final long MAX_HTML_CHARS = 20L * 1024 * 1024;
     private static final int DRY_MAX = 200;
     private static final int START_SAMPLE = 50;
+    /**
+     * After a look that found nothing waiting the next look comes this much later instead of a minute later (the
+     * scheduler still ticks every minute; the idle ticks cost nothing). Short enough that a mail the old instance stores
+     * during a deploy's switch is still split the same half hour.
+     */
+    static final Duration IDLE_PAUSE = Duration.ofMinutes(30);
+    /** Row by row, a run ends after this many rows in a row that the database did not take: it is away or going. */
+    private static final int WAITS_IN_A_ROW = 3;
     private static final String WAITING = " from inbox_message where body_fetched_at is not null and (chain_v is null or chain_v < "
             + MailChain.VERSION + ")";
 
@@ -42,6 +61,15 @@ public class InboxCleanBackfill {
     private final EntityManager em;
     private final ThreadStore store;
     private final CleanStore clean;
+
+    /** When the pass looks again (null: at the next tick); set by a look that found nothing waiting. */
+    private volatile Instant nextLook;
+    /** The last look found nothing waiting (the pause is logged once, when it begins). */
+    private volatile boolean idle;
+    /** The first look of this process says that the pass is on and how many bodies wait. */
+    private final AtomicBoolean announced = new AtomicBoolean();
+    /** The application is stopping: the pass takes no further row; what it did not take waits for the next start. */
+    private volatile boolean stopping;
 
     public InboxCleanBackfill(InboxConfig config, EntityManager em, ThreadStore store, CleanStore clean) {
         this.config = config;
@@ -65,13 +93,32 @@ public class InboxCleanBackfill {
 
     @Scheduled(identity = "inbox-clean-backfill", every = "60s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void tick() {
-        if (!config.cleanEnabled() || !config.cleanBackfill()) return;
+        if (stopping || !config.cleanEnabled() || !config.cleanBackfill()) return;
+        if (announced.compareAndSet(false, true)) announce();
+        Instant next = nextLook;
+        if (next != null && Instant.now().isBefore(next)) return;
         try {
             Done done = run(config.cleanBackfillBatch());
             if (done.done() > 0) LOG.infof("Inbox clean pass: %d mails split again, %d waiting", done.done(), done.left());
         } catch (RuntimeException failure) {
-            LOG.warnf("Inbox clean pass stopped for now (%s)", failure.getClass().getSimpleName());
+            LOG.warnf("Inbox clean pass stopped for now (%s)", reason(failure));
         }
+    }
+
+    /** The first look's line: the pass is on, and how many stored bodies wait for this version of the splitter. */
+    private void announce() {
+        try {
+            long waiting = QuarkusTransaction.requiringNew().call(this::left);
+            LOG.infof("Inbox clean pass on (INBOX_CLEAN_BACKFILL): %d stored bodies wait to be split again by version %d,"
+                    + " up to %d a minute, newest first", waiting, MailChain.VERSION, config.cleanBackfillBatch());
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox clean pass on (INBOX_CLEAN_BACKFILL); the bodies that wait could not be counted (%s)",
+                    reason(failure));
+        }
+    }
+
+    void onStop(@Observes ShutdownEvent event) {
+        stopping = true;
     }
 
     /** Splits up to limit stored bodies again, newest first, a batch per transaction. By hand: InboxMaintenanceResource. */
@@ -79,32 +126,88 @@ public class InboxCleanBackfill {
         if (!config.cleanEnabled()) throw new BusinessRuleException("De opschoning van mails staat uit (INBOX_CLEAN_ENABLED).");
         int done = 0;
         int batch = config.cleanBackfillBatch();
-        while (done < limit) {
+        boolean found = false;
+        while (done < limit && !stopping) {
             int size = Math.min(batch, limit - done);
             List<Long> ids = QuarkusTransaction.requiringNew().call(() -> waiting(size));
             if (ids.isEmpty()) break;
-            int split;
-            try {
-                split = QuarkusTransaction.requiringNew().call(() -> splitAgain(ids));
-            } catch (RuntimeException failure) {
-                /* A batch that cannot be written (a row removed meanwhile, a value the database refuses) is done row by
-                   row, so one row never holds the pass up; a row that still fails is kept whole as it was. */
-                LOG.warnf("Inbox clean pass: a batch failed (%s); row by row", failure.getClass().getSimpleName());
-                split = 0;
-                for (Long id : ids) {
-                    try {
-                        split += QuarkusTransaction.requiringNew().call(() -> splitAgain(List.of(id)));
-                    } catch (RuntimeException rowFailure) {
-                        LOG.warnf("Inbox clean pass: mail %d kept as it was (%s)", id, rowFailure.getClass().getSimpleName());
-                        split += QuarkusTransaction.requiringNew().call(() -> keepWhole(id));
-                    }
-                }
-            }
-            done += split;
-            if (split == 0) break;
+            found = true;
+            Step step = batch(ids);
+            done += step.done();
+            if (step.done() == 0 || step.halted()) break;
         }
         long left = QuarkusTransaction.requiringNew().call(this::left);
+        /* A run by hand paces the scheduled pass as well (work found by hand brings it back to every minute). */
+        if (config.cleanBackfill()) pace(found);
         return new Done(done, left);
+    }
+
+    /**
+     * The pace of the scheduled pass after a look: nothing waiting, the next look after IDLE_PAUSE (logged when the
+     * pause begins); work found, every minute again (logged when a pause ends).
+     */
+    private void pace(boolean found) {
+        if (found) {
+            nextLook = null;
+            if (idle) {
+                LOG.infof("Inbox clean pass: stored bodies wait again for version %d; it looks every minute",
+                        MailChain.VERSION);
+            }
+            idle = false;
+            return;
+        }
+        nextLook = Instant.now().plus(IDLE_PAUSE);
+        if (!idle) {
+            LOG.infof("Inbox clean pass: nothing waits for version %d; the next look in %d minutes", MailChain.VERSION,
+                    IDLE_PAUSE.toMinutes());
+        }
+        idle = true;
+    }
+
+    /** What one batch did: the rows written (split again or kept whole), and whether the run stops after it. */
+    private record Step(int done, boolean halted) {}
+
+    /**
+     * One batch in one transaction. When that fails, row by row, each row in its own transaction: a row whose split
+     * throws is kept whole, for good (it would throw every time); a row that the database or the transaction did not
+     * take keeps every column as it was and waits for the next run, and after WAITS_IN_A_ROW of those in a row the
+     * run ends (the database is away, or the application is stopping).
+     */
+    private Step batch(List<Long> ids) {
+        try {
+            return new Step(QuarkusTransaction.requiringNew().call(() -> splitAgain(ids)), false);
+        } catch (RuntimeException failure) {
+            /* One row can hold a batch up (its split throws, a lock on it, a value refused): row by row. */
+            LOG.warnf("Inbox clean pass: a batch failed (%s); row by row", reason(failure));
+        }
+        int done = 0;
+        int waits = 0;
+        for (Long id : ids) {
+            if (stopping) return new Step(done, true);
+            RuntimeException failure;
+            try {
+                done += QuarkusTransaction.requiringNew().call(() -> splitAgain(List.of(id)));
+                waits = 0;
+                continue;
+            } catch (RuntimeException rowFailure) {
+                failure = rowFailure;
+            }
+            SplitFailed split = splitFailure(failure);
+            if (split != null && !stopping) {
+                LOG.warnf("Inbox clean pass: mail %d kept as it was (its split failed: %s)", id, reason(split.getCause()));
+                try {
+                    done += QuarkusTransaction.requiringNew().call(() -> keepWhole(id));
+                    waits = 0;
+                    continue;
+                } catch (RuntimeException notKept) {
+                    failure = notKept;
+                }
+            }
+            /* Nothing of this row was written: it waits for the next run. */
+            LOG.warnf("Inbox clean pass: mail %d waits for the next run (%s)", id, reason(failure));
+            if (++waits >= WAITS_IN_A_ROW) return new Step(done, true);
+        }
+        return new Step(done, false);
     }
 
     /** The ids of the newest rows that wait, at most max and at most 20 MB of HTML together. */
@@ -123,14 +226,15 @@ public class InboxCleanBackfill {
     }
 
     /**
-     * A row the pass cannot write: its old columns stay, it reads WHOLE (its body text and quoted text as its own words)
-     * and no pass takes it up again. One statement both databases know.
+     * A row whose split throws: its old columns stay, it reads WHOLE (its body text and quoted text as its own words)
+     * and no pass of this version takes it up again. Only a row that still waits (a row split meanwhile by another
+     * writer keeps that split). One statement both databases know.
      */
     private int keepWhole(long id) {
         return em.createNativeQuery("update inbox_message set chain_state = 'WHOLE', chain_v = :version, chain_at = :now,"
                         + " chain_json = '[]', chain_loose = false, signature_text = null, footer_text = null,"
                         + " own_text = case when quoted_text is null then body_text else body_text || :gap || quoted_text end"
-                        + " where id = :id")
+                        + " where id = :id and (chain_v is null or chain_v < :version)")
                 .setParameter("version", MailChain.VERSION).setParameter("now", Instant.now()).setParameter("gap", "\n\n")
                 .setParameter("id", id).executeUpdate();
     }
@@ -149,6 +253,12 @@ public class InboxCleanBackfill {
         return splitAgain(ids);
     }
 
+    /**
+     * The rows split again in the current transaction. The database's part (reading the rows, writing them, the
+     * look-ups of the matching) and the pass's own part (the split, the new columns, the matching, the row's words:
+     * work on stored values only) are kept apart, so a failure says whose it is: the own part throws SplitFailed, the
+     * database's part its own exception (a lock, a lost connection, a refused value, the transaction).
+     */
     private int splitAgain(List<Long> ids) {
         Instant now = Instant.now();
         Set<Long> threads = new LinkedHashSet<>();
@@ -157,70 +267,151 @@ public class InboxCleanBackfill {
         for (Long id : ids) {
             InboxMessageEntity row = em.find(InboxMessageEntity.class, id);
             if (row == null || row.bodyFetchedAt == null) continue;
-            /* What a kept translation was made of: the own words of a row an earlier splitter wrote (since round 9
-               Claude reads and translates ownText, and a mail sent with "Vertaal" keeps the writer's Dutch for its own
-               words), else the body text (a row stored before round 9). Unchanged words keep their translation. */
-            String before = row.chainV != null && row.ownText != null ? row.ownText : row.bodyText;
-            MailChain.Result result = split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote, row.automated,
-                    row.subject, row.hasAttachments, row.fromName);
-            if (result.problem() != null) {
-                /* The check refused: the old columns stay, the mail is shown whole. */
-                LOG.infof("Inbox clean pass: mail %d kept whole (%s)", row.id, result.problem());
-                row.ownText = ThreadStore.cut(result.ownText() == null ? "" : result.ownText(), ThreadStore.MAX_TEXT_CHARS);
-                row.signatureText = null;
-                row.footerText = null;
-                row.chainJson = "[]";
-                row.chainState = MailChain.State.WHOLE.name();
-                row.chainV = MailChain.VERSION;
-                row.chainAt = now;
-                row.chainLoose = false;
-                row.ownRich = result.rich();
-            } else {
-                CleanStore.write(row, result, now);
-            }
-            if (row.translationNl != null && !flat(row.ownText).equals(flat(before))) {
-                row.translationNl = null;
-                row.translationAt = null;
-            }
-            if (row.inReplyTo == null) {
-                List<String> references = CleanStore.allIds(row.referencesHeader);
-                if (!references.isEmpty()) row.inReplyTo = MailChain.fit(ThreadStore.cut(references.get(references.size() - 1), 998), 998);
-            }
+            computing(() -> resplit(row, now));
             threads.add(row.threadId);
             fresh.add(row.id);
             done++;
         }
         if (threads.isEmpty()) return done;
+        /* The new columns go to the database here, before the matching reads: whatever the database says about them
+           is the database's failure, never the split's. */
+        em.flush();
         ThreadStore.Own own = store.own();
         for (Long threadId : threads) {
             InboxThreadEntity thread = em.find(InboxThreadEntity.class, threadId);
             if (thread == null) continue;
             List<InboxMessageEntity> all = InboxMessageEntity.list("threadId = ?1 order by sentAt, id", threadId);
             if (all.isEmpty()) continue;
-            Map<Long, InboxMessageEntity> byId = new LinkedHashMap<>();
-            List<CleanStore.Mail> mails = new ArrayList<>(all.size());
-            for (InboxMessageEntity row : all) {
-                byId.put(row.id, row);
-                mails.add(CleanStore.Mail.of(row));
-            }
-            for (CleanStore.Outcome outcome : CleanStore.match(mails, clean::byMessageId, own, fresh)) {
-                InboxMessageEntity row = byId.get(outcome.id());
-                if (row == null) continue;
-                if (outcome.interleaved()) {
-                    CleanStore.interleave(row, now);
-                    continue;
-                }
-                row.chainJson = outcome.chainJson();
-                row.chainLoose = outcome.loose();
-            }
-            InboxMessageEntity newest = all.get(all.size() - 1);
-            ChatClean.Words words = ChatClean.words(newest, thread.subject, () -> ChatClean.fileNames(newest.id));
-            thread.preview = words.text();
-            thread.previewKind = words.kind();
-            /* Open screens read the conversation again. */
-            thread.updatedAt = now;
+            computing(() -> matchAgain(thread, all, own, fresh, now));
         }
         return done;
+    }
+
+    /** One row split again from its stored columns, its new columns set on it (in memory: no database call here). */
+    private static void resplit(InboxMessageEntity row, Instant now) {
+        /* What a kept translation was made of: the own words of a row an earlier splitter wrote (since round 9 Claude
+           reads and translates ownText, and a mail sent with "Vertaal" keeps the writer's Dutch for its own words),
+           else the body text (a row stored before round 9). Unchanged words keep their translation. */
+        String before = row.chainV != null && row.ownText != null ? row.ownText : row.bodyText;
+        MailChain.Result result = split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote, row.automated,
+                row.subject, row.hasAttachments, row.fromName);
+        if (result.problem() != null) {
+            /* The check refused: the old columns stay, the mail is shown whole. */
+            LOG.infof("Inbox clean pass: mail %d kept whole (%s)", row.id, result.problem());
+            row.ownText = ThreadStore.cut(result.ownText() == null ? "" : result.ownText(), ThreadStore.MAX_TEXT_CHARS);
+            row.signatureText = null;
+            row.footerText = null;
+            row.chainJson = "[]";
+            row.chainState = MailChain.State.WHOLE.name();
+            row.chainV = MailChain.VERSION;
+            row.chainAt = now;
+            row.chainLoose = false;
+            row.ownRich = result.rich();
+        } else {
+            CleanStore.write(row, result, now);
+        }
+        if (row.translationNl != null && !flat(row.ownText).equals(flat(before))) {
+            row.translationNl = null;
+            row.translationAt = null;
+        }
+        if (row.inReplyTo == null) {
+            List<String> references = CleanStore.allIds(row.referencesHeader);
+            if (!references.isEmpty()) row.inReplyTo = MailChain.fit(ThreadStore.cut(references.get(references.size() - 1), 998), 998);
+        }
+    }
+
+    /** The parts of one conversation matched again and its row's words made again; the look-ups are the database's. */
+    private void matchAgain(InboxThreadEntity thread, List<InboxMessageEntity> all, ThreadStore.Own own, Set<Long> fresh,
+                            Instant now) {
+        Map<Long, InboxMessageEntity> byId = new LinkedHashMap<>();
+        List<CleanStore.Mail> mails = new ArrayList<>(all.size());
+        for (InboxMessageEntity row : all) {
+            byId.put(row.id, row);
+            mails.add(CleanStore.Mail.of(row));
+        }
+        List<CleanStore.Outcome> outcomes = CleanStore.match(mails, ids -> database(() -> clean.byMessageId(ids)), own, fresh);
+        for (CleanStore.Outcome outcome : outcomes) {
+            InboxMessageEntity row = byId.get(outcome.id());
+            if (row == null) continue;
+            if (outcome.interleaved()) {
+                CleanStore.interleave(row, now);
+                continue;
+            }
+            row.chainJson = outcome.chainJson();
+            row.chainLoose = outcome.loose();
+        }
+        InboxMessageEntity newest = all.get(all.size() - 1);
+        ChatClean.Words words = ChatClean.words(newest, thread.subject,
+                () -> database(() -> ChatClean.fileNames(newest.id)));
+        thread.preview = words.text();
+        thread.previewKind = words.kind();
+        /* Open screens read the conversation again. */
+        thread.updatedAt = now;
+    }
+
+    /**
+     * The pass's own work on stored values: whatever it throws is the split's failure (SplitFailed), and that row is
+     * kept whole; a failure of a database call made inside it (marked by database()) stays the database's, as thrown.
+     */
+    private static void computing(Runnable work) {
+        try {
+            work.run();
+        } catch (Database failure) {
+            throw failure.thrown;
+        } catch (RuntimeException | StackOverflowError failure) {
+            throw new SplitFailed(failure);
+        }
+    }
+
+    /** A database call made inside the pass's own work: its failure is marked as the database's. */
+    private static <T> T database(Supplier<T> call) {
+        try {
+            return call.get();
+        } catch (RuntimeException failure) {
+            throw new Database(failure);
+        }
+    }
+
+    /** The split of a row (or the matching of its conversation) threw: in a row of its own, the row is kept whole. */
+    static final class SplitFailed extends RuntimeException {
+        SplitFailed(Throwable cause) {
+            super(cause.getClass().getSimpleName(), cause, false, false);
+        }
+    }
+
+    /** A database call inside the pass's own work failed; carries the failure as it was thrown. */
+    private static final class Database extends RuntimeException {
+        private final RuntimeException thrown;
+
+        Database(RuntimeException thrown) {
+            super(thrown.getClass().getSimpleName(), thrown, false, false);
+            this.thrown = thrown;
+        }
+    }
+
+    /** The split's own failure among a failure's causes; null: the failure is the database's or the transaction's. */
+    private static SplitFailed splitFailure(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            if (cause instanceof SplitFailed split) return split;
+        }
+        return null;
+    }
+
+    /**
+     * A failure for the log: its kind, the deepest cause's kind and a database's SQL state ("lock_not_available" is
+     * 55P03); never its message, which may quote stored values.
+     */
+    static String reason(Throwable failure) {
+        if (failure == null) return "unknown";
+        Throwable deepest = failure;
+        String state = null;
+        for (Throwable cause = failure; cause != null; cause = cause.getCause() == cause ? null : cause.getCause()) {
+            deepest = cause;
+            if (state == null && cause instanceof SQLException sql && sql.getSQLState() != null) state = sql.getSQLState();
+        }
+        String kind = failure.getClass().getSimpleName();
+        if (deepest != failure) kind += " (" + deepest.getClass().getSimpleName() + ")";
+        return state == null ? kind : kind + ", SQL state " + state;
     }
 
     /**
@@ -334,14 +525,23 @@ public class InboxCleanBackfill {
     /* ================================================================== the first look, in the log */
 
     /**
-     * At every start, while the pass is off and rows wait: the dry run of the newest 50 as one log line of totals (no
-     * text, no ids of people), so the first evidence from real mail is in the deploy log without anyone calling anything.
+     * At every start one line says whether the pass is on and how many stored bodies wait. On: the pass's first look
+     * writes it (tick), right before its first batch. Off: written here, and while rows wait the dry run of the newest
+     * 50 follows as one log line of totals (no text, no ids of people), so the first evidence from real mail is in the
+     * deploy log without anyone calling anything.
      */
     void onStart(@Observes StartupEvent event) {
-        if (!config.cleanEnabled() || config.cleanBackfill()) return;
+        if (!config.cleanEnabled()) {
+            LOG.info("Inbox clean pass off: INBOX_CLEAN_ENABLED=false (new mail is stored as before round 9, nothing is"
+                    + " split again)");
+            return;
+        }
+        if (config.cleanBackfill()) return;
         CompletableFuture.runAsync(() -> {
             try {
                 DryRun run = dry(START_SAMPLE);
+                LOG.infof("Inbox clean pass off (INBOX_CLEAN_BACKFILL=false): %d stored bodies wait to be split again by"
+                        + " version %d", run.waiting(), MailChain.VERSION);
                 if (run.waiting() == 0) return;
                 LOG.infof("Inbox clean dry run on the newest %d of %d stored bodies the pass would split again: states %s,"
                                 + " lossless %d, parts %d (matched %d), signatures %d, footers %d. Switch INBOX_CLEAN_BACKFILL"

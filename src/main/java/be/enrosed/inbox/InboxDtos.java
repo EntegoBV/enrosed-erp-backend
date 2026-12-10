@@ -24,7 +24,7 @@ public final class InboxDtos {
     /**
      * Round 9 (be-fast, be-contract.md 6.1): width and height of a picture in pixels (as it stands upright; a PDF: its
      * first page at 72 dpi), known once its first thumbnail was made, else null; thumb: a thumbnail can be asked
-     * (GET /attachments/{id}/thumb): png, jpeg, gif, webp up to 20 MB or pdf up to 10 MB, and no earlier try failed.
+     * (GET /attachments/{id}/thumb): png, jpeg, gif, webp up to 14 MB or pdf up to 10 MB, and no earlier try failed.
      */
     public record Attachment(long id, String fileName, String mimeType, long sizeBytes, boolean inline, Integer width,
                              Integer height, boolean thumb) {

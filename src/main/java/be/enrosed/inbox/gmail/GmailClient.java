@@ -3,6 +3,7 @@ package be.enrosed.inbox.gmail;
 import be.enrosed.inbox.InboxConfig;
 import be.enrosed.inbox.InboxCrypto;
 import be.enrosed.inbox.InboxMailboxEntity;
+import com.fasterxml.jackson.core.JsonFactory;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.MissingNode;
@@ -43,6 +44,10 @@ import java.util.regex.Pattern;
  * the screens together). A call that may be repeated without harm (a GET, the labels of a thread) is tried again when
  * Google asks to wait (429, a 403 about a limit) or stumbles (5xx, a broken connection): after the time Google names,
  * else after 1, 2 and 4 seconds. A send is never tried again: it may have left.
+ *
+ * Gmail's answers are read with a mapper of this class (forGmail): a file travels in them as one base64url string, which
+ * the application's own mapper refuses above Jackson's 20,000,000 characters (a file over about 15 MB could not be
+ * downloaded, forwarded or given a thumbnail). The application's mapper, the one of the REST answers, keeps its limits.
  */
 @ApplicationScoped
 public class GmailClient {
@@ -56,6 +61,11 @@ public class GmailClient {
     /** Gmail sometimes names the moment in the sentence of its answer instead of in a Retry-After header. */
     private static final Pattern RETRY_AT = Pattern.compile(
             "Retry after (\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,9})?Z)");
+    /**
+     * The longest string a Gmail answer may hold: the base64url of a file of about 28 MB (Gmail sends at most 25 MB of
+     * files in one mail; a received mail may be up to 50 MB, and a single file over 28 MB in one still cannot be read).
+     */
+    static final int MAX_STRING_CHARS = 40_000_000;
 
     /** Who waits for the answer: the sync job, which has time, or a person looking at a screen, who has not. */
     public enum Caller { TICK, PERSON }
@@ -94,10 +104,21 @@ public class GmailClient {
     public GmailClient(InboxConfig config, InboxCrypto crypto, ObjectMapper json) {
         this.config = config;
         this.crypto = crypto;
-        this.json = json;
+        this.json = forGmail(json);
         this.gate = new GmailGate(config.gmailMaxConcurrent());
         this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8))
                 .followRedirects(HttpClient.Redirect.NEVER).build();
+    }
+
+    /**
+     * The mapper for Gmail's answers: a copy of the application's (the same settings and modules), with strings of up to
+     * MAX_STRING_CHARS. A copy has a factory of its own, so the application's mapper keeps Jackson's limits.
+     */
+    static ObjectMapper forGmail(ObjectMapper shared) {
+        ObjectMapper own = shared.copy();
+        JsonFactory factory = own.getFactory();
+        factory.setStreamReadConstraints(factory.streamReadConstraints().rebuild().maxStringLength(MAX_STRING_CHARS).build());
+        return own;
     }
 
     /** The Google consent page for one staff member; state carries who asked. */

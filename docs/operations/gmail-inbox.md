@@ -167,31 +167,45 @@ Three variables, none of which needs setting:
 | Variable | Default | Meaning |
 |---|---|---|
 | `INBOX_CLEAN_ENABLED` | `true` | New mail is taken apart. `false`: new mail is stored as before round 9 (the mail app keeps working; nothing needs undoing). |
-| `INBOX_CLEAN_BACKFILL` | `false` | The pass that takes apart the mail stored before round 9, newest first, without asking Gmail anything. |
+| `INBOX_CLEAN_BACKFILL` | `true` | The pass that takes apart the mail stored before, newest first, without asking Gmail anything. `false` stops it where it is. |
 | `INBOX_CLEAN_BACKFILL_BATCH` | `200` | Mails per minute for that pass. |
 
-Before switching the pass on, look at what it would do. Every start of the backend writes one line like "Inbox clean
-dry run on the newest 50 of 1234 stored bodies the pass would split again: states {SPLIT=12, NONE=38}, lossless 50,
-..." in the log (numbers only). For more: `GET /api/inbox/maintenance/clean?dry=20` (signed in as staff) answers per
-mail the state before and after, the length of the own words before and after and whether every line was kept
-(`lossless`). All `lossless` and mostly `SPLIT` or `NONE`: set `INBOX_CLEAN_BACKFILL=true`; it stops by itself when
-nothing waits (`left: 0`). `POST /api/inbox/maintenance/clean` with `{"limit": 200}` does a batch by hand.
-`INBOX_CLEAN_BACKFILL=false` stops the pass where it is.
+The pass runs by itself after a deploy (since the release of 2026-12-10). A newer cleaner splits again what an older
+one wrote: the pass takes every stored body whose version (`chain_v`) is older than the cleaner's, so after the deploy
+of version 3 (long Outlook answers no longer stay one block with every earlier mail and signature in it; an answer of
+only a file no longer reads as the signature, and a short note above an Outlook signature stays the mail's words) it
+takes every mail stored before, also what the old backend stores during the switch. What to see in the Railway log:
 
-A newer cleaner splits again what an older one wrote: the pass takes every stored body whose version (`chain_v`) is
-older. Version 3 (2026-12-10, after the review of the new mail app and the reviews of its fix: long Outlook answers no
-longer stay one block with every earlier mail and signature in it; an answer of only a file no longer reads as the
-signature, and a short note above an Outlook signature stays the mail's words) needs the same steps after its deploy:
-the dry run (`GET /api/inbox/maintenance/clean?dry=20`), then `INBOX_CLEAN_BACKFILL=true` until `left: 0`, then the
-variable off again. A kept translation stays when the words did not change.
+- At the start: "Inbox clean pass on (INBOX_CLEAN_BACKFILL): 1234 stored bodies wait to be split again by version 3,
+  up to 200 a minute, newest first".
+- Every minute while mail waits: "Inbox clean pass: 200 mails split again, 1034 waiting", down to 0 (about 200 a
+  minute: 10,000 mails take under an hour).
+- Then: "Inbox clean pass: nothing waits for version 3; the next look in 30 minutes". From then on it looks every half
+  hour, which costs one small count; a mail that waits again (stored by an old backend) is taken at the next look.
+- A mail whose cleaning goes wrong stays as it was: "mail N kept whole (lost ...)" (the check found a line that would
+  get lost) or "mail N kept as it was (its split failed: ...)": the mail is then shown whole, as before round 9, and
+  is not tried again. "mail N waits for the next run (...)" means the database did not take it at that moment (a lock,
+  a lost connection, a restart): nothing of it changed and the next run tries again. Only numbers and kinds of errors
+  are logged, never words of a mail.
+
+Each batch is its own transaction: a restart or a deploy in the middle loses nothing (the batch that was running is
+simply done again). To look at what the pass would do without it writing: `GET /api/inbox/maintenance/clean?dry=20`
+(signed in as staff) answers per mail the state before and after, the length of the own words before and after and
+whether every line was kept (`lossless`). `POST /api/inbox/maintenance/clean` with `{"limit": 200}` does a batch by
+hand. To stop the pass: set `INBOX_CLEAN_BACKFILL=false` (the backend restarts with the variable); every start then
+writes "Inbox clean pass off (INBOX_CLEAN_BACKFILL=false): N stored bodies wait ..." and, while mail waits, the dry run
+of the newest 50 ("Inbox clean dry run on the newest 50 of 1234 stored bodies the pass would split again: states
+{SPLIT=12, NONE=38}, lossless 50, ..."). A variable set in Railway belongs in `.railway/railway.ts` before the next
+`railway config apply`. A kept translation stays when the words did not change.
 
 ## 13. Pictures and PDFs as thumbnails (round 9)
 
 The mail app shows pictures and the first page of PDFs as small previews. The first time a preview is asked, the
 backend reads the file from Gmail once and keeps two small JPEGs of it in the database (table `inbox_thumb`, about
 10 to 40 kB each); every later look costs no Gmail call. A file that cannot get a preview (another type, a picture over
-20 MB or 40 megapixels, a WebP larger than Full HD, a PDF over 10 MB or one that takes longer than 6 seconds, a damaged
-file) shows as a tile with its name; that is final for that file.
+14 MB or 40 megapixels, a WebP larger than Full HD, a PDF over 10 MB or one that takes longer than 6 seconds, a damaged
+file) shows as a tile with its name; that is final for that file. Files of up to about 28 MB can be read from Gmail
+(downloaded, forwarded); before the release of 2026-12-10 a file over about 15 MB could not be read at all.
 
 - Switch: `INBOX_THUMBS_ENABLED` (default `true`). `false` stops making previews at once (the apps show tiles); the
   ones made stay in the table. Set it as a Railway variable only when previews cause trouble, and add it to
