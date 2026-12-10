@@ -167,6 +167,10 @@ file) shows as a tile with its name; that is final for that file.
   `.railway/railway.ts` before the next `railway config apply`.
 - Previews of files that are gone are removed once a day; removing a mailbox removes its previews with it.
 - To empty the table by hand (it fills again when previews are asked): `delete from inbox_thumb;`.
+- Memory: at most two previews are made at a time (one of them a WebP or PDF), each with a time limit after which it
+  stops. One preview needs at most about 160 MB of the 3 GB heap. The backend runs with `-XX:+ExitOnOutOfMemoryError`
+  (Dockerfile): should a preview ever run out of memory, the process ends and Railway starts it again (a restart, not
+  a tile). If restarts show `OutOfMemoryError` in the log around preview requests, set `INBOX_THUMBS_ENABLED=false`.
 
 The same round lets a browser remember the answer to its cross-origin preflight for two hours
 (`quarkus.http.cors.access-control-max-age=2H` in `application.properties`), which saves a round trip on most calls
