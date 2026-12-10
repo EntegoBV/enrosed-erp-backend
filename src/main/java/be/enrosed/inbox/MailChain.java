@@ -45,9 +45,12 @@ public final class MailChain {
     /**
      * The version of these rules: a row split by an older one is split again by the clean pass (chain_v). 2 (round 9
      * fix, 2026-12-10): the earlier mails' parts count for "nothing lost" (EE-2), a mail of only files or a forward
-     * loses its signature (EE-6), Portuguese "Enviada:" and more Outlook mobile device lines.
+     * loses its signature (EE-6), Portuguese "Enviada:" and more Outlook mobile device lines. 3 (the same day, after
+     * the reviews of that fix): an unmarked signature under no words comes off only when it starts with the sender's
+     * name (a note above it stays), Gmail's *bold* in a plain part is no word, the Turkish "-----Özgün İleti-----", and
+     * the stored HTML keeps the line break before the rest inside a paragraph.
      */
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
 
     public enum Kind { REPLY, FORWARD }
 
@@ -125,8 +128,18 @@ public final class MailChain {
      * (its first mark says whether an Outlook header block is a forward). hasFiles: the mail carries a real file.
      */
     public static Result split(String html, String plain, boolean automated, String subject, boolean hasFiles) {
+        return split(html, plain, automated, subject, hasFiles, null);
+    }
+
+    /**
+     * As split(html, plain, automated, subject, hasFiles); sender: the display name of the mail's From header (null when
+     * not known). Only an unmarked signature block with no words above it needs it: in a mail of only files or a
+     * forward it comes off when its first line names the sender (MailSignature.bare).
+     */
+    public static Result split(String html, String plain, boolean automated, String subject, boolean hasFiles,
+                               String sender) {
         try {
-            return new Splitter(html, plain, automated, subject, hasFiles).run();
+            return new Splitter(html, plain, automated, subject, hasFiles, sender).run();
         } catch (RuntimeException | StackOverflowError failure) {
             return whole(html, plain, State.WHOLE, "error " + failure.getClass().getSimpleName());
         }
@@ -231,9 +244,11 @@ public final class MailChain {
             joined.append(line);
         }
         String one = (joined.isEmpty() ? all : joined).toString().replaceAll("\\s+", " ").strip();
-        /* A text that opens with an earlier mail has no words of its own for the row (round 9 fix, EE-6): a forward
-           without a note kept whole, Gmail's first words of one. The row shows its files or its subject then. */
-        if (opensWithEarlier(one)) return "";
+        /* A text that may hold an earlier mail and opens with one has no words of its own for the row (round 9 fix,
+           EE-6): a forward without a note kept whole, Gmail's first words of one. The row shows its files or its subject
+           then. Never for the own words of a mail the cleaner split (SPLIT, NONE): "Van: Aalsmeer / Naar: Gent / Datum:
+           dinsdag" or "Doorgestuurd bericht van onze klant: …" are the writer's (review F3/R4). */
+        if (cutEarlier && opensWithEarlier(one)) return "";
         /* Gmail's first words run on into the earlier mail: cut where it starts, unless nothing would be left. */
         if (cutEarlier) {
             String head = one.length() > MailWords.MAX_LINE ? one.substring(0, MailWords.MAX_LINE) : one;
@@ -249,27 +264,87 @@ public final class MailChain {
         return clip(one, PREVIEW_CHARS);
     }
 
-    /* A header block's start written on one line ("Van: Jan <jan@x.example> Verzonden: …", "From: … Sent: …"). */
-    private static final Pattern HEADER_AT_START = Pattern.compile(
-            "^(?:from|van|de|von|da|kimden|od|από|发件人)\\s*[:：]\\s.{1,160}?\\s"
-                    + "(?:sent|date|verzonden|datum|envoyé|gesendet|enviado|enviada|data|inviato|gönderilen|gönderildi|tarih"
-                    + "|wysłano|αποστολή|στάλθηκε|发送时间)\\s*[:：]",
-            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    /**
+     * Whether own words are nothing but a signature block (review R5): a "-- " block, a device line ("Verstuurd vanaf
+     * mijn iPhone"), or an unmarked block whose first line names the sender. D6 keeps such a block as the bubble's text
+     * when nothing else would remain (an answer written in Gmail of only its signature); the row and the banner say the
+     * files or the subject instead (be-contract.md 3.7: a mail without words). Only the rules that read text (the HTML's
+     * marks are not kept with the words).
+     */
+    public static boolean onlySignature(String ownText, String sender) {
+        if (ownText == null || ownText.isBlank()) return false;
+        try {
+            List<Line> lines = plainLines(ownText);
+            MailSignature.Found found = MailSignature.find(lines, List.of(), true, sender);
+            return found.any() && !hasWords(render(lines, found, false));
+        } catch (RuntimeException | StackOverflowError unreadable) {
+            return false;
+        }
+    }
+
+    /** A rule of dashes, underscores or equal signs in front of a separator's words ("----------", "-----"). */
+    private static final Pattern LEADING_RULE = Pattern.compile("^[-_=—–]{2,}\\s*");
+    /** A header label with its colon, anywhere on a line ("Van:", "Verzonden :", "Envoyé le :"), lower case. */
+    private static final Pattern LABEL_IN_LINE = Pattern.compile("(?<![\\p{L}\\p{N}])("
+            + MailWords.LABELS.keySet().stream().sorted((a, b) -> Integer.compare(b.length(), a.length()))
+                    .map(Pattern::quote).collect(java.util.stream.Collectors.joining("|"))
+            + ")\\s*[:：]");
 
     /**
-     * Whether a text opens with an earlier mail instead of words of its own (round 9 fix, EE-6): a separator that names
-     * a forwarded or original message ("---------- Doorgestuurd bericht ---------", "-----Original Message-----",
-     * "Begin forwarded message:") or a header block ("Van: … Verzonden: …"). A row never shows such a line as the
-     * mail's words.
+     * Whether a text that may hold an earlier mail (Gmail's first words, a mail kept whole, a stored row's words) opens
+     * with one instead of words of its own (round 9 fix, EE-6; made strict after the review F3/R4), on one line:
+     * - a separator: a rule, the words of a forwarded or original message, then a rule, a colon or nothing
+     *   ("---------- Doorgestuurd bericht ---------", "-----Original Message-----", "-----Özgün İleti-----"), or those
+     *   words without a rule but with a colon and a header label right after them ("Begin forwarded message: From: …");
+     * - a header block: a From label first, a Sent or Date label later, and a To, Cc or Subject label after that
+     *   ("Van: … Verzonden: … Aan: …", "From: … Date: … Subject: …", Apple's "Van: … Onderwerp: … Datum: … Aan: …").
+     * Words a person types ("Doorgestuurd bericht van onze klant: …", "Van: Aalsmeer Naar: Gent Datum: dinsdag …",
+     * "From: Aalsmeer To: Ghent Date: Tuesday …") are no earlier mail.
      */
     static boolean opensWithEarlier(String text) {
         if (text == null || text.isBlank()) return false;
         String head = ZERO_WIDTH.matcher(text.length() > 600 ? text.substring(0, 600) : text).replaceAll("")
                 .replace('\u00a0', ' ').replaceAll("\\s+", " ").strip();
-        String lower = head.toLowerCase(Locale.ROOT).replaceFirst("^[-_=—–*\\s]+", "");
-        for (String words : MailWords.FORWARDED) if (lower.startsWith(words)) return true;
-        for (String words : MailWords.ORIGINAL) if (lower.startsWith(words)) return true;
-        return HEADER_AT_START.matcher(head).find();
+        String lower = MailWords.lower(head);
+        Matcher rule = LEADING_RULE.matcher(lower);
+        boolean ruled = rule.lookingAt();
+        String words = ruled ? lower.substring(rule.end()) : lower;
+        for (List<String> phrases : List.of(MailWords.FORWARDED, MailWords.ORIGINAL)) {
+            for (String phrase : phrases) {
+                if (!words.startsWith(phrase)) continue;
+                String after = words.substring(phrase.length()).strip();
+                boolean colon = after.startsWith(":") || after.startsWith("：");
+                if (ruled && (after.isEmpty() || colon || LEADING_RULE.matcher(after).lookingAt())) return true;
+                if (colon) {
+                    Matcher label = LABEL_IN_LINE.matcher(after.substring(1).strip());
+                    if (label.lookingAt()) {
+                        MailWords.Role role = MailWords.LABELS.get(label.group(1));
+                        if (role == MailWords.Role.FROM || role == MailWords.Role.SUBJECT) return true;
+                    }
+                }
+            }
+        }
+        return headerAt(lower);
+    }
+
+    /** A header block from the very start of a lower-case line (opensWithEarlier). */
+    private static boolean headerAt(String lower) {
+        Matcher label = LABEL_IN_LINE.matcher(lower.length() > 400 ? lower.substring(0, 400) : lower);
+        boolean first = true;
+        boolean sent = false;
+        while (label.find()) {
+            MailWords.Role role = MailWords.LABELS.get(label.group(1));
+            if (first) {
+                if (label.start() != 0 || role != MailWords.Role.FROM) return false;
+                first = false;
+                continue;
+            }
+            if (role == MailWords.Role.SENT) sent = true;
+            else if (sent && (role == MailWords.Role.TO || role == MailWords.Role.CC || role == MailWords.Role.SUBJECT)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1038,18 +1113,20 @@ public final class MailChain {
         private final boolean automated;
         private final String subject;
         private final boolean hasFiles;
+        private final String sender;
 
         private Html model;
         private List<Line> lines;
         private List<Line> plainLines;
         private boolean fromHtml;
 
-        Splitter(String html, String plain, boolean automated, String subject, boolean hasFiles) {
+        Splitter(String html, String plain, boolean automated, String subject, boolean hasFiles, String sender) {
             this.html = html == null || html.isBlank() ? null : html;
             this.plain = plain == null || plain.isBlank() ? null : plain;
             this.automated = automated;
             this.subject = subject;
             this.hasFiles = hasFiles;
+            this.sender = sender;
         }
 
         Result run() {
@@ -1091,7 +1168,7 @@ public final class MailChain {
                signature comes off also when nothing stands above it (round 9 fix, EE-6). */
             boolean emptyAllowed = hasFiles || forward;
             MailSignature.Found found = automated ? MailSignature.Found.NONE
-                    : MailSignature.find(own, fromHtml ? model.signatures : List.of(), emptyAllowed);
+                    : MailSignature.find(own, fromHtml ? model.signatures : List.of(), emptyAllowed, sender);
             List<Line> under = trailing < 0 ? List.of() : lines.subList(trailing, lines.size());
             String ownText = render(own, found, false);
             if (ownText.isEmpty() && found.any() && !emptyAllowed) {
@@ -1158,7 +1235,7 @@ public final class MailChain {
             List<Line> own = lines;
             if (automated) return whole(html, plain, State.WHOLE, null);
             /* A mail of only files: its signature is no words of its own (round 9 fix, EE-6). */
-            MailSignature.Found found = MailSignature.find(own, fromHtml ? model.signatures : List.of(), hasFiles);
+            MailSignature.Found found = MailSignature.find(own, fromHtml ? model.signatures : List.of(), hasFiles, sender);
             String ownText = render(own, found, false);
             if (ownText.isEmpty() && found.any() && !hasFiles) {
                 found = MailSignature.Found.NONE;
@@ -1786,8 +1863,19 @@ public final class MailChain {
      * mark in front left out (the HTML's "• " is the plain part's "- ").
      */
     private static String checkFlat(String text) {
-        return LIST_MARK.matcher(flat(text.replace('>', ' ').replace('<', ' '))).replaceFirst("");
+        String value = text.replace('>', ' ').replace('<', ' ');
+        if (value.indexOf('*') >= 0 || value.indexOf('_') >= 0) value = EMPHASIS.matcher(value).replaceAll("");
+        return LIST_MARK.matcher(flat(value)).replaceFirst("");
     }
+
+    /**
+     * A star or underscore that wraps a word: how Gmail and Thunderbird write bold or underlined text in their plain
+     * part ("> *Van:* Enrosed Verkoop", "Van: *Jan Janssens* <jan@…>", "_morgen_"). Markup, no word: the D10 checks
+     * compare the HTML's "Van: Enrosed Verkoop" and the plain part's "*Van:* Enrosed Verkoop" as one line (review F2).
+     * A star between two words or numbers ("5*3", "jan_janssens@…") stays.
+     */
+    private static final Pattern EMPHASIS = Pattern.compile(
+            "(?<![\\p{L}\\p{N}*_])[*_](?=[^\\s*_])|(?<=[^\\s*_])[*_](?![\\p{L}\\p{N}*_])");
 
     private static final Pattern LIST_MARK = Pattern.compile("^(?:[•\\-*·◦▪]|\\d{1,4}[.)])\\s+");
 
@@ -1890,33 +1978,69 @@ public final class MailChain {
         return blankText(element.text()) && !element.select("hr").isEmpty() && element.select("img, table").isEmpty();
     }
 
-    /** Blank nodes right before the wrapper go (they would stand as an empty block above the folded part), as before. */
+    /**
+     * Blank nodes right before the wrapper go (they would stand as an empty block above the folded part), as before.
+     * When the writer's last line is text in the same element (the rest starts after a line break inside one paragraph
+     * or one div), one line break stays (review F4): without it the rest's first line runs on from the writer's last
+     * line once the wrapper is taken off again (MailChain.unmarked, the clean pass of a later version: "Griet-----Original
+     * Message-----", "GrietVan: …", "GrietOp … schreef …:"), and that split no longer sees where the rest starts. A line
+     * break at the end of a line, before a folded or a block wrapper, adds no empty line.
+     */
     private static void trimBefore(Element wrapper) {
+        boolean broke = false;
         Node previous = wrapper.previousSibling();
         while (previous != null) {
             if (blankNode(previous)) {
+                broke |= breaks(previous);
                 Node earlier = previous.previousSibling();
                 previous.remove();
                 previous = earlier;
                 continue;
             }
-            if (previous instanceof Element element) trimTrailing(element, 0);
+            if (previous instanceof Element element) broke |= trimTrailing(element, 0);
             break;
         }
+        if (broke && previous != null && endsInline(previous, 0)) wrapper.before(new Element("br"));
     }
 
-    private static void trimTrailing(Element element, int depth) {
-        if (depth > 20) return;
+    /** True when a line break was among what went. */
+    private static boolean trimTrailing(Element element, int depth) {
+        if (depth > 20) return false;
+        boolean broke = false;
         Node last = element.childNodeSize() == 0 ? null : element.childNode(element.childNodeSize() - 1);
         while (last != null) {
             if (blankNode(last)) {
+                broke |= breaks(last);
                 last.remove();
                 last = element.childNodeSize() == 0 ? null : element.childNode(element.childNodeSize() - 1);
                 continue;
             }
-            if (last instanceof Element child && !"table".equals(child.tagName())) trimTrailing(child, depth + 1);
+            if (last instanceof Element child && !"table".equals(child.tagName())) broke |= trimTrailing(child, depth + 1);
             break;
         }
+        return broke;
+    }
+
+    /** A br, or a blank element that holds one. */
+    private static boolean breaks(Node node) {
+        if (!(node instanceof Element element)) return false;
+        return "br".equals(element.tagName()) || !element.select("br").isEmpty();
+    }
+
+    /**
+     * Whether a node ends without ending its line: text, or an element that is no block (BLOCKS) and whose last content
+     * does not end in a block either ("<span><div>Griet</div></span>" ends its line by itself).
+     */
+    private static boolean endsInline(Node node, int depth) {
+        if (node instanceof TextNode) return true;
+        if (!(node instanceof Element element) || BLOCKS.contains(element.tagName())) return false;
+        if (depth > 20) return true;
+        for (int index = element.childNodeSize() - 1; index >= 0; index--) {
+            Node child = element.childNode(index);
+            if (child instanceof TextNode text && blankText(text.getWholeText())) continue;
+            return endsInline(child, depth + 1);
+        }
+        return true;
     }
 
     private static boolean blankNode(Node node) {

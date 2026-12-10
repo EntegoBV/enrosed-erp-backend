@@ -106,7 +106,7 @@ public final class MailWords {
         if (line == null || line.length() > MAX_LINE) return null;
         Matcher matcher = LABEL_LINE.matcher(line);
         if (!matcher.matches()) return null;
-        String word = matcher.group(1).replace('\u00a0', ' ').strip().toLowerCase(Locale.ROOT);
+        String word = lower(matcher.group(1).replace('\u00a0', ' ').strip());
         Role role = LABELS.get(word);
         if (role == null) return null;
         String value = matcher.group(2).replace('\u00a0', ' ').replace('\u202f', ' ').strip();
@@ -151,7 +151,7 @@ public final class MailWords {
         if (line == null || line.length() > 200) return null;
         Matcher matcher = SEPARATOR.matcher(line);
         if (!matcher.matches()) return null;
-        String words = matcher.group(2).toLowerCase(Locale.ROOT).replace('\u00a0', ' ').strip();
+        String words = lower(matcher.group(2)).replace('\u00a0', ' ').strip();
         if (words.isEmpty()) return Separator.BARE;
         if (containsAny(words, FORWARDED)) return Separator.FORWARD;
         if (containsAny(words, ORIGINAL)) return Separator.ORIGINAL;
@@ -161,7 +161,7 @@ public final class MailWords {
     /** A line that only says the mail below was passed on ("Begin forwarded message:", "Doorgestuurd bericht:"). */
     static boolean forwardLine(String line) {
         if (line == null || line.length() > 120) return false;
-        String text = line.toLowerCase(Locale.ROOT).replace('\u00a0', ' ').strip();
+        String text = lower(line).replace('\u00a0', ' ').strip();
         if (text.endsWith(":") || text.endsWith("：")) text = text.substring(0, text.length() - 1).strip();
         text = text.replaceAll("^[-_=—–\\s]+|[-_=—–\\s]+$", "");
         for (String words : FORWARDED) if (text.equals(words)) return true;
@@ -413,10 +413,31 @@ public final class MailWords {
             if (lower.startsWith(greeting) && (lower.length() == greeting.length()
                     || !Character.isLetterOrDigit(lower.charAt(greeting.length())))) return true;
         }
-        /* "Emre," or "Anna Peeters,": a name and a comma, nothing else; "Prima," "Ja," "Bedankt," are answers. */
-        return words.length <= 2 && text.endsWith(",") && Character.isUpperCase(text.codePointAt(0))
-                && !ANSWER_WORDS.contains(words[0].replaceAll("[,!！]+$", "")) && !closing(text);
+        /* "Emre," or "Anna Peeters,": a name and a comma, nothing else; "Prima," "Ja," "Bedankt," are answers. A name is
+           written with capitals, every word of it: "Zie hieronder," and "Kijk eens," open a sentence (review R6), and so
+           do the words of OPENERS ("Overigens, de levering is morgen."). */
+        if (words.length > 2 || !text.endsWith(",")) return false;
+        for (String word : text.substring(0, text.length() - 1).strip().split("\\s+")) {
+            if (word.isEmpty() || !Character.isUpperCase(word.codePointAt(0))) return false;
+        }
+        String head = words[0].replaceAll("[,!！]+$", "");
+        return !ANSWER_WORDS.contains(head) && !OPENERS.contains(head) && !closing(text);
     }
+
+    /**
+     * Words that open a sentence and are no name, so "<Word>," in front of a message is not a greeting (review R6):
+     * "Overigens, de levering is morgen." "Kijk, dit is de prijs." Lower case.
+     */
+    private static final Set<String> OPENERS = Set.copyOf(List.of("zie", "kijk", "hierbij", "bijgaand", "bijgevoegd",
+            "overigens", "trouwens", "echter", "daarom", "dus", "maar", "ook", "nu", "toch", "inmiddels", "intussen",
+            "ondertussen", "bovendien", "verder", "tenslotte", "eventueel", "misschien", "vandaag", "morgen", "gisteren",
+            "alvast", "sowieso", "uiteindelijk", "gelukkig", "eigenlijk", "nogmaals", "daarnaast", "hieronder", "hierboven",
+            "onderstaand", "see", "please", "attached", "however", "also", "so", "but", "well", "anyway", "actually",
+            "unfortunately", "meanwhile", "today", "tomorrow", "yesterday", "besides", "otherwise", "finally", "below",
+            "above", "voir", "voici", "voilà", "cependant", "donc", "mais", "aussi", "alors", "ensuite", "enfin",
+            "aujourd'hui", "demain", "siehe", "anbei", "bitte", "aber", "doch", "leider", "übrigens", "außerdem", "heute",
+            "ekte", "ancak", "fakat", "ama", "yani", "bugün", "yarın", "adjunto", "pero", "entonces", "hoy", "mañana",
+            "allegato", "però", "quindi", "oggi", "domani"));
 
     /** Words an answer starts with, never a name ("Prima, dan nemen we er 12."), lower case. */
     private static final Set<String> ANSWER_WORDS = Set.copyOf(List.of("ja", "nee", "neen", "ok", "oké", "oke", "okay",
@@ -452,7 +473,35 @@ public final class MailWords {
         return wide < 0 ? ascii : Math.min(ascii, wide);
     }
 
+    /* ------------------------------------------------------------------ the sender's name */
+
+    /**
+     * Whether a line is the sender's name as the From header gives it (review F1/R1): every word of the line is a word
+     * of the display name, compared without case and accents ("Griet Van den Groot" or "Griet" for "Griet Van den
+     * Groot", "Griet Van den Groot" for "Van den Groot, Griet"). A display name that is empty or an address names
+     * nobody, and so does a line of only one-letter words.
+     */
+    static boolean namesSender(String line, String sender) {
+        if (line == null || sender == null || sender.isBlank() || sender.contains("@")) return false;
+        Set<String> name = Set.copyOf(List.of(fold(sender).split("[^\\p{L}\\p{N}]+")));
+        boolean real = false;
+        for (String word : fold(line).split("[^\\p{L}\\p{N}]+")) {
+            if (word.isEmpty()) continue;
+            if (!name.contains(word)) return false;
+            if (word.length() >= 2) real = true;
+        }
+        return real;
+    }
+
     /* ------------------------------------------------------------------ helpers */
+
+    /**
+     * Lower case for comparing with the tables (review F4): the Turkish İ as I first, because Locale.ROOT makes it two
+     * characters ("i̇") and "-----Özgün İleti-----" or "İletilen ileti" would no longer hold the table's words.
+     */
+    static String lower(String text) {
+        return text.replace('İ', 'I').toLowerCase(Locale.ROOT);
+    }
 
     static boolean containsAny(String lower, List<String> phrases) {
         for (String phrase : phrases) if (lower.contains(phrase)) return true;

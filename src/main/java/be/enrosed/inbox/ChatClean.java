@@ -305,12 +305,25 @@ public class ChatClean {
 
     /** The words of a conversation's newest mail (ThreadStore.aggregate, the clean pass). */
     static Words words(InboxMessageEntity newest, String subject, Supplier<List<String>> files) {
-        String source = newest.ownText != null ? newest.ownText
+        String source = newest.ownText != null ? rowText(newest)
                 : newest.bodyFetchedAt != null && newest.bodyText != null && !newest.bodyText.isBlank() ? newest.bodyText
                 : MailHtml.unescape(newest.snippet);
         String own = newest.subject == null || newest.subject.isBlank() ? subject : newest.subject;
         return words(newest.ownText != null ? newest.ownText : null, source, own, newest.id == null ? List::of : files,
                 mayHoldEarlier(newest));
+    }
+
+    /**
+     * The own words a row and a banner say of a mail the cleaner read: ownText, or "" when those are nothing but a
+     * signature (review R5: an answer written in Gmail of only its signature keeps it as the bubble's text, D6, but it
+     * says nothing: the row gives the files or the subject). Only for the own words of a split mail (SPLIT, NONE).
+     */
+    static String rowText(InboxMessageEntity mail) {
+        if (mail.ownText == null) return null;
+        if (!mayHoldEarlier(mail) && mail.signatureText == null && MailChain.onlySignature(mail.ownText, mail.fromName)) {
+            return "";
+        }
+        return mail.ownText;
     }
 
     /**

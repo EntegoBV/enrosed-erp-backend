@@ -162,7 +162,7 @@ public class InboxCleanBackfill {
                words), else the body text (a row stored before round 9). Unchanged words keep their translation. */
             String before = row.chainV != null && row.ownText != null ? row.ownText : row.bodyText;
             MailChain.Result result = split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote, row.automated,
-                    row.subject, row.hasAttachments);
+                    row.subject, row.hasAttachments, row.fromName);
             if (result.problem() != null) {
                 /* The check refused: the old columns stay, the mail is shown whole. */
                 LOG.infof("Inbox clean pass: mail %d kept whole (%s)", row.id, result.problem());
@@ -232,11 +232,17 @@ public class InboxCleanBackfill {
      */
     static MailChain.Result split(String bodyHtml, String bodyText, String quotedText, boolean hasQuote, boolean automated,
                                   String subject, boolean files) {
+        return split(bodyHtml, bodyText, quotedText, hasQuote, automated, subject, files, null);
+    }
+
+    /** As above; sender: the display name of the mail's From (MailChain.split: an unmarked signature under no words). */
+    static MailChain.Result split(String bodyHtml, String bodyText, String quotedText, boolean hasQuote, boolean automated,
+                                  String subject, boolean files, String sender) {
         String html = MailChain.unmarked(bodyHtml);
         String plain = quotedText == null && hasQuote
                 ? (MailChain.holdsFolded(bodyHtml, bodyText) ? bodyText : null)
                 : CleanStore.join(bodyText, quotedText);
-        return MailChain.split(html, plain, automated, subject, files);
+        return MailChain.split(html, plain, automated, subject, files, sender);
     }
 
     /** Only the letters and digits: a list mark or a blank line more does not make other words. */
@@ -264,14 +270,14 @@ public class InboxCleanBackfill {
         int lossless = 0, parts = 0, matched = 0, signatures = 0, footers = 0;
         for (Long id : ids) {
             List<Object[]> found = em.createQuery("select m.id, m.threadId, m.bodyHtml, m.bodyText, m.quotedText, m.hasQuote,"
-                    + " m.automated, m.subject, m.hasAttachments, m.chainState, m.ownText from InboxMessageEntity m"
+                    + " m.automated, m.subject, m.hasAttachments, m.chainState, m.ownText, m.fromName from InboxMessageEntity m"
                     + " where m.id = :id", Object[].class).setParameter("id", id).getResultList();
             if (found.isEmpty()) continue;
             Object[] row = found.get(0);
             String bodyText = (String) row[3];
             String ownBefore = row[10] != null ? (String) row[10] : bodyText;
             MailChain.Result result = split((String) row[2], bodyText, (String) row[4], Boolean.TRUE.equals(row[5]),
-                    Boolean.TRUE.equals(row[6]), (String) row[7], Boolean.TRUE.equals(row[8]));
+                    Boolean.TRUE.equals(row[6]), (String) row[7], Boolean.TRUE.equals(row[8]), (String) row[11]);
             int hits = result.parts().isEmpty() ? 0 : matchedCount(id, (Long) row[1], result, own);
             boolean fine = result.problem() == null;
             String after = fine ? result.state().name() : MailChain.State.WHOLE.name();

@@ -976,7 +976,8 @@ public class ThreadStore {
         try {
             String plain = text == null || text.isBlank() ? null : safe(text);
             if (plain != null && plain.length() > MAX_TEXT_CHARS) plain = plain.substring(0, MAX_TEXT_CHARS);
-            MailChain.Result split = MailChain.split(clean == null ? null : clean.html(), plain, row.automated, row.subject, files);
+            MailChain.Result split = MailChain.split(clean == null ? null : clean.html(), plain, row.automated, row.subject, files,
+                    row.fromName);
             if (split.problem() != null) LOG.infof("Inbox: mail %s is kept whole by the cleaner (%s)", row.id, split.problem());
             CleanStore.write(row, split, now);
             return true;

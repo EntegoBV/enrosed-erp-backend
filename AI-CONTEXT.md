@@ -4731,12 +4731,13 @@ what one conversation does):
   chats holding the words (same `kind` and mailbox, Afgehandeld too, whatever `filter` says), and `hits` from both
   scopes merged newest first (20 at most); `notices` is `[]` in every other case. `ChatRow` adds `scope`
   (people | notifications: its list's; one chat alone is people when it has a CONVERSATION; since be-fix a chat with a
-  CONVERSATION is people, kind CONVERSATION, in every list), `preview` (the web row's
+  CONVERSATION has kind CONVERSATION and its person's name in every list, its Meldingen row keeping scope notifications),
+  `preview` (the web row's
   second line: the reading's line when kept, else subject · the snippet after it (`afterSubject` = the web's
   `snippetAfterSubject`, matching as its `'iu'` RegExp: İ and ı only themselves); one line, 160 characters),
   `initials` and `hue` (the web's `initials()` and `identityStyle()` on `name`, so both draw the same mark; `hue`
   lower-cases as the browser's ICU does, Final_Sigma included); `ChatHit.scope` follows its conversation's kind (since
-  be-fix: its chat's, as the row).
+  be-fix: people when its chat has a conversation with people, the chat the hit opens).
   `summary.unreadNotices` counts the Meldingen chats with unread mail like `unreadChats` (a second statement in
   `counts()`; `unreadChats` stays the one mail number). A reading's line that only restates the subject
   (`restates()`: lower case, re:/fw:/aw:/antw:/tr:/wg: and punctuation gone, also the part after a lead of at most 6
@@ -5110,8 +5111,9 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   answer, but contact lines right under a quoted question are, and automatic mail never has a signature there);
   `WHOLE` (automatic mail without a container; nothing left of a reply without files; the "nothing lost" check failed;
   any exception). INTERLEAVED and WHOLE take nothing off and leave the HTML as it came. "Nothing lost" is checked twice:
-  every input line stands in one of the texts (the earlier mails' parts count since be-fix, contract 3.3), and every own
-  line in ownText/signatureText/footerText and every earlier-mail line in its part (what the clients draw).
+  every input line stands in one of the texts (the earlier mails' parts count since be-fix, contract 3.3; a star or
+  underscore that wraps a word, Gmail's and Thunderbird's plain-part bold, is markup there), and every own line in
+  ownText/signatureText/footerText and every earlier-mail line in its part (what the clients draw).
 - **Old fields keep their meaning.** A reply: `bodyText`/`quotedText` from the plain part cut where the HTML's boundary
   line stands in it (the underscore line above it included), else from the HTML's text; `hasQuote` exactly when
   something folds. A forward is content: whole `bodyText`, `quotedText` null, no `data-inbox-quote`.
@@ -5127,7 +5129,8 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   no "PS", no line of three lower-case words with an end mark, so an order typed under "Bedankt!" stays). Legal
   footer: trailing paragraphs, the first of 120+ characters with two marker phrases of one language (overlapping
   phrases count once) after a signature or a contact line, three after only a closing. Never when no own words would
-  remain, except for a mail with a file or a forward (be-fix: own text "" then).
+  remain, except for a mail with a file or a forward (be-fix: own text "" then; an unmarked block only when its first
+  line names the sender, see the be-fix section).
 - **`CleanStore`** (a `StoreListener`): keeps `in_reply_to`; on a store with new mail or a new body it matches the parts
   (`chain_json`: `mid`, `lm` local mail, `fc` oldest carrier of the same unmatched part = `repeat` for later ones; two
   parts are the same mail only when sender, date as written, subject and every word agree) by Message-ID (In-Reply-To,
@@ -5396,25 +5399,48 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   note") is made again by the flag the mail has now (`CleanStore.splitMisfits`: a person's mail kept WHOLE, automatic
   mail taken apart by the text rules): `CleanStore.splitAgainForFlag` for the new mails of a store,
   `InboxCleanBackfill.splitAgainNow` for the sender's mails when `POST /chat/scope` changes the rule.
-- **`MailChain.VERSION` is 2**: the clean pass splits every stored body again (rows of version 1 included); a kept
-  translation stays when the own words did not change (a mail sent with "Vertaal" keeps the writer's Dutch). Run the
-  dry run, then the pass, after the deploy (`docs/operations/gmail-inbox.md` section 12).
+- **`MailChain.VERSION` is 3** (2 was the first be-fix build, 3 the same day after its reviews): the clean pass splits
+  every stored body again (rows of older versions included); a kept translation stays when the own words did not change
+  (a mail sent with "Vertaal" keeps the writer's Dutch). Run the dry run, then the pass, after the deploy
+  (`docs/operations/gmail-inbox.md` section 12).
 - **A row's words (EE-6)**: a mail that carries a file or passes a mail on may have no own words (contract 3.1); its
-  signature (a program's block, a `-- ` block, a device line, or an unmarked block of two or more contact lines with a
-  name on top and nothing above it) comes off, so an answer of only a file from the app reads `FILES` and a forward
-  without a note reads `SUBJECT` (or `FILES` when it carries files), never "Enrosed · preserved roses …". A text that
-  opens with an earlier mail (`MailChain.opensWithEarlier`: a forward or "original message" separator, a header block)
-  has no words for the row; `ChatClean.preview` reads stored words that open so again (from Gmail's first words).
-- **One kind per chat (EE-14)**: a chat with a conversation with people (kind CONVERSATION) is a chat with people in
-  every list: its Meldingen row says kind CONVERSATION and scope people, as its detail (`row(Key)`) and `canSend` do,
-  and a search hit in one of its automatic mails names the people. The lists learn it in `changedAcross` (the statement
-  that reads the page's conversations anyway); the search hits through `InboxChats.withPeople`.
-  It still stands in Meldingen while it holds automatic mail (the counts are unchanged).
+  signature comes off also when nothing stands above it: a program's block, a `-- ` block, a device line, or an
+  unmarked block (two or more contact lines, nothing above it) **only when its first line names the sender** as the
+  From header does (`MailWords.namesSender`; `MailChain.split` takes the From's display name, the store, the pass and
+  the re-split by flag pass `from_name`). A note above an unmarked signature ("Hierbij de factuur", "Ter info", "Zie
+  bijlage.") is the writer's own words: it stays in `ownText`, and the signature under it stays with it (review F1/R1:
+  the first be-fix build took any short first line for a name and hid such notes). So an answer of only a file from the
+  app reads `FILES` and a forward without a note reads `SUBJECT` (or `FILES`), never "Enrosed · preserved roses …".
+  Own words that are nothing but a signature (an answer written in Gmail of only its signature: D6 keeps it as the
+  bubble's text) give the row and the banner no words either (`ChatClean.rowText`, `MailChain.onlySignature`: a `-- `
+  block, a device line, the sender's unmarked block). A text that **may hold an earlier mail** (Gmail's first words, a
+  mail kept WHOLE or INTERLEAVED, a body from before round 9) and opens with one has no words for the row
+  (`MailChain.opensWithEarlier`, strict since the review F3/R4: a separator with its rule, "-----Original Message-----",
+  "---------- Doorgestuurd bericht ---------", or its words with a colon and a header label after them; or a header
+  block with a From label first, a Sent/Date label later and a To/Cc/Subject label after that). The own words of a
+  mail the cleaner split (SPLIT, NONE) always keep their row words: "Van: Aalsmeer / Naar: Gent / Datum: dinsdag …" and
+  "Doorgestuurd bericht van onze klant: …" are the writer's. `ChatClean.preview` reads stored words again only when
+  they open with such a separator or header block. A greeting in front of the row's words is a greeting word or a name
+  written with capitals ("Emre,", "Anna Peeters,"); "Zie hieronder," and the sentence openers of `MailWords.OPENERS`
+  stay (review R6).
+- **One kind per chat (EE-14)**: a chat with a conversation with people (kind CONVERSATION) has that kind, and its
+  person's name, in every list, as its detail (`row(Key)`) and `canSend` say. Its Meldingen row keeps **scope
+  notifications** (the list that row stands in), so the web's row menu offers "Dit is een persoon" there and a sender
+  rule "Naar Meldingen" still takes `toAnswer` off that row (review R2/R3); its people row says scope people. A search
+  hit in one of its automatic mails says scope people (the chat it opens). The lists learn it in `changedAcross` (the
+  statement that reads the page's conversations anyway); the search hits through `InboxChats.withPeople`. It still
+  stands in Meldingen while it holds automatic mail (the counts are unchanged).
+- **Splitter details after the reviews**: the Turkish "-----Özgün İleti-----" and "İletilen ileti" separators
+  (`MailWords.lower` maps İ to I before lower-casing, as `closing` did), and the stored HTML keeps one line break before
+  the rest when the writer's last line is text in the same paragraph or div (`trimBefore`), so a later version's pass
+  splits the stored columns again the same way.
 - **The outbox follows a link (contract 4.2)**: `OutboxView.newChat`: an item without a conversation (a first mail to an
   address, held, failed or maybe sent) written in an address chat names the relation that address (else its company
   domain) belongs to now, by the rule a stored conversation is linked with (`directory.lookup`, `lookupDomain`); back
   to the address chat when the link is undone. `GET /outbox`, `/outbox/{id}`, the rows' `pending` and the chat's
   `outbox` all go through `OutboxView.place`.
 - Checks live outside the repository (`work/mail-r9/run/be-fix`): nested chains of every program and language
-  (`chains/make-chains.mjs` + `ChainsProbe`), the stored rows split again (`RowsProbe`), be-clean's offline checks and a
-  fuzz count of lines in no text (`FuzzLost`), the walk.
+  (`chains/make-chains.mjs` + `ChainsProbe`, with notes over unmarked signatures, Gmail's starred plain parts,
+  "Original Message" per language, one-paragraph chains and a split-again check), the stored rows split again
+  (`RowsProbe`), be-clean's offline checks and a fuzz count of lines in no text (`FuzzLost`), the reviews' own judges
+  (`review/`), the walk.

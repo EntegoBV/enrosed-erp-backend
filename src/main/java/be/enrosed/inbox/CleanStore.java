@@ -146,7 +146,7 @@ public class CleanStore implements StoreListener {
     static boolean splitAgainForFlag(InboxMessageEntity row, Instant now) {
         if (!splitMisfits(row)) return false;
         MailChain.Result result = InboxCleanBackfill.split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote,
-                row.automated, row.subject, row.hasAttachments);
+                row.automated, row.subject, row.hasAttachments, row.fromName);
         if (result.problem() != null || (!row.automated && result.state() == MailChain.State.WHOLE)) return false;
         String before = row.ownText == null ? "" : row.ownText;
         write(row, result, now);

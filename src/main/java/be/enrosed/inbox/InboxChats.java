@@ -492,9 +492,10 @@ public class InboxChats {
     private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope) {
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return List.of();
-        /* Round 9 fix (EE-14): a Meldingen row of a chat that also has a conversation with people reads as the chat
-           does when it is opened (row(Key), canSend): a chat with people. The lists' aggregates know it from
-           changedAcross (no statement of their own). */
+        /* Round 9 fix (EE-14): a Meldingen row of a chat that also has a conversation with people has the chat's kind
+           and name, as the chat when it is opened (row(Key), canSend): a chat with people. Its scope stays the list it
+           stands in (review R2/R3: the web's row menu and the rule's toAnswer go by it). The lists' aggregates know it
+           from changedAcross (no statement of their own). */
         Set<String> people = new HashSet<>();
         if (SCOPE_NOTIFICATIONS.equals(scope)) for (Agg agg : aggs) if (agg.withPeople()) people.add(agg.key());
         Map<Long, InboxThreadEntity> newest = new HashMap<>();
@@ -508,8 +509,8 @@ public class InboxChats {
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
             /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
-            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known,
-                    people.contains(agg.key()) ? SCOPE_PEOPLE : scope, own, pending.get(agg.key())));
+            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope,
+                    people.contains(agg.key()), own, pending.get(agg.key())));
         }
         return rows;
     }
@@ -517,9 +518,10 @@ public class InboxChats {
     /**
      * Round 9 fix (EE-14): one kind per chat, in every list and in its detail. A chat with a conversation with people
      * (kind CONVERSATION) in these mailboxes is a chat with people wherever it is listed: its detail (row(Key)) reads it
-     * among the people and lets it be answered (canSend). Its Meldingen row says so too (kind CONVERSATION, scope
-     * people; the lists learn it in changedAcross), and so does a search hit in one of its automatic mails. Of these
-     * keys, the ones with such a conversation; one statement (for the hits of a search).
+     * among the people and lets it be answered (canSend). Its Meldingen row says so too (kind CONVERSATION and the
+     * person's name; scope stays notifications, the list that row stands in; the lists learn it in changedAcross), and
+     * a search hit in one of its automatic mails says scope people (the chat it opens). Of these keys, the ones with
+     * such a conversation; one statement (for the hits of a search).
      */
     @SuppressWarnings("unchecked")
     private Set<String> withPeople(Collection<String> keys, List<Long> boxes) {
@@ -660,14 +662,15 @@ public class InboxChats {
      * from someone without a relation or a name is named after its sender's domain (brand()).
      */
     private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known, String scope,
-                        Supplier<ThreadStore.Own> own, OutboxDtos.RowSend pending) {
+                        boolean withPeople, Supplier<ThreadStore.Own> own, OutboxDtos.RowSend pending) {
         InboxDirectory.Party found = newest.partyType == null || newest.partyId == null ? null
                 : directory.party(newest.partyType, newest.partyId);
         String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
         String person = person(newest, found, known);
-        /* Round 9 fix (EE-14): a row among the people is a chat with people, also when the list that holds it is
-           Meldingen (rows(): the chat has a conversation with people), as its detail says. */
-        String kind = SCOPE_PEOPLE.equals(scope) ? InboxThreadEntity.CONVERSATION : newest.kind;
+        /* Round 9 fix (EE-14): a chat with people has that kind (and its person's name) in every list, also where
+           Meldingen lists it for its automatic mail (withPeople, rows()), as its detail says. scope stays the list the
+           row stands in (review R2/R3). */
+        String kind = withPeople || SCOPE_PEOPLE.equals(scope) ? InboxThreadEntity.CONVERSATION : newest.kind;
         String name = found != null ? found.name() : automaticName(kind, person, email, own);
         String summary = summarised ? newest.aiSummary.strip() : null;
         if (summary != null && restates(summary, newest.subject)) summary = null;
