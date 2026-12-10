@@ -898,7 +898,11 @@ public class ThreadStore {
         }
     }
 
-    /** Every StoreListener in turn. One that throws is logged by class names only and the store goes on. */
+    /**
+     * Every StoreListener in turn. One that throws is logged by class names only and the store goes on, except after a
+     * lock conflict (be-final): the database has then aborted the store's transaction already, so the store fails here
+     * with that failure, and storeInNewTransaction sees it and tries once more in a new transaction.
+     */
     private void tell(String what, Long threadId, java.util.function.Consumer<StoreListener> call) {
         for (StoreListener listener : listeners()) {
             try {
@@ -908,6 +912,7 @@ public class ThreadStore {
                         listener.getClass().getSimpleName().replace("_ClientProxy", ""), what, threadId,
                         failure.getClass().getSimpleName(),
                         rollbackOnly() ? "; its statement aborted the store's transaction" : "");
+                if (lockState(failure) != null) throw failure;
             }
         }
     }

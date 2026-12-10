@@ -5503,7 +5503,11 @@ The reviews of the final head (`r9/be-final`: be-rel on be-fix, `work/mail-r9/ru
   with legs off only the unique-key race had a second try. A store refused for a deadlock (40P01), a serialization
   failure (40001) or a lock not available (55P03) is now stored again in a new transaction (log line "met a lock
   conflict (SQL state ...); a second try"); before, the sync logged "overgeslagen" and moved its history on, so that
-  change waited for the conversation's next change in Gmail.
+  change waited for the conversation's next change in Gmail. `lockState` looks in the causes, the suppressed
+  exceptions (Narayana's `RollbackException` at commit) and a JDBC exception's next ones. `tell()` still logs a
+  listener that throws and goes on, except after a lock conflict: the database has aborted the store's transaction
+  then, so the store fails with that failure and gets its second try (a deadlock in `CleanStore.stored`'s look-up,
+  whose native query flushes the conversation row, was swallowed there and the mail skipped).
 - Not changed, with the reasons in `work/mail-r9/run/be-final/RESULT.md`: the 30-minute pause right after a deploy
   (Railway's health check and teardown end the old instance before the pass's second look), and the pass's write of a
   conversation's preview racing a store (a window of one conversation's matching, now that each conversation is flushed
