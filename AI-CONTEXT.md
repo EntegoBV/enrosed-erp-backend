@@ -5132,8 +5132,9 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   then References from the newest back; the native look-up repeats `length(...) <= 400`) when the sender or the first
   words fit, else within the conversation when both fit. The writer answered inside a matched part (a line with a word
   the stored mail never has, between two of its lines or right under its question; a banner above it or a footer under
-  it does not count): the carrier turns INTERLEAVED, so an answer typed inside an Outlook quote cannot hide. The test
-  waits for the stored mail's body (`lb` false) and runs when a store brings it.
+  it does not count; "never has" looks at the stored mail's own part when the carrier split off what that mail carried,
+  else at everything it holds): the carrier turns INTERLEAVED, so an answer typed inside an Outlook quote cannot hide.
+  The test waits for the stored mail's body (`lb` false) and runs when a store brings it.
 - **`ChatClean`**: `MessageClean` for every mail of a page (shell: texts null, chain [], rich false; a body stored before
   round 9: own text = body text, state null), `ChainPart` with `messageId`/`chatKey` only for visible mailboxes (a
   loose part's Message-ID is looked up again, sender test included), `startsThread`, `subjectLine`, `inReplyToId`.
