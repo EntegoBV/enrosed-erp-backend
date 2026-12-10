@@ -151,7 +151,8 @@ public class SalesOrderService {
     }
 
     SalesOrder numberSplitDraft(SalesOrder draft) {
-        return SalesSplits.copy(draft, null, draft.isInvoice() ? nextInvoiceNumber() : nextNumber(), draft.lines(),
+        /* A split invoice is a concept: it gets its number when it leaves. */
+        return SalesSplits.copy(draft, null, draft.isInvoice() ? null : nextNumber(), draft.lines(),
                 draft.extraLines(), draft.manualFreightEur(), draft.extraDiscountPct(), null);
     }
 
@@ -580,7 +581,8 @@ public class SalesOrderService {
                 .map(be.enrosed.shipping.domain.Carrier::id)
                 .findFirst().orElse(null);
         SalesOrder draft = new SalesOrder(
-                null, invoice ? nextInvoiceNumber() : nextNumber(),
+                /* A concept invoice has no number yet: it gets one when it leaves (numberOnLeave). */
+                null, invoice ? null : nextNumber(),
                 customerId, countryCode, today, BusinessDays.add(today, 30),
                 QuoteStatus.CONCEPT, incoterm == null ? "DAP" : incoterm, null, "",
                 MarkupMode.PRODUCT, settings.defaultMarkupPct(),
@@ -678,7 +680,7 @@ public class SalesOrderService {
         ActorRef creator = currentActor();
         LocalDate today = LocalDate.now();
         SalesOrder invoice = new SalesOrder(
-                null, source.isPartnerDeal() ? nextPartnerInvoiceNumber() : nextInvoiceNumber(), source.customerId(), source.countryCode(),
+                null, null, source.customerId(), source.countryCode(),
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT, source.incoterm(),
                 source.paymentTerms(), source.notes(),
                 source.markupMode(), source.orderMarkupPct(),
@@ -723,10 +725,10 @@ public class SalesOrderService {
 
         events.add(new QuoteEvent(null, created.id(), QuoteEvent.Type.OPGEMAAKT,
                 java.time.Instant.now(), creator.displayName(), false,
-                "Factuur opgemaakt vanuit " + source.number(), null));
+                "Factuur opgemaakt vanuit " + source.numberOrConcept(), null));
         events.add(new QuoteEvent(null, source.id(), QuoteEvent.Type.GEFACTUREERD,
                 java.time.Instant.now(), creator.displayName(), false,
-                "Factuur " + created.number() + " aangemaakt", null));
+                "Factuur " + created.numberOrConcept() + " aangemaakt", null));
         recordActivity(created, "Factuur aangemaakt vanuit offerte");
         if (deductions != null) advanceBilling().saveFinal(created, source, deductions);
         archive(quoteId);
@@ -941,7 +943,7 @@ public class SalesOrderService {
         ActorRef creator = currentActor();
         LocalDate today = LocalDate.now();
         SalesOrder draft = new SalesOrder(
-                null, partner ? nextPartnerInvoiceNumber() : nextNumber(), customer.id(), customer.countryCode(), today, BusinessDays.add(today, 30),
+                null, partner ? null : nextNumber(), customer.id(), customer.countryCode(), today, BusinessDays.add(today, 30),
                 QuoteStatus.CONCEPT, isBlank(customer.incoterm()) ? "DAP" : customer.incoterm(), null, "",
                 atCost && !partner ? MarkupMode.CONTAINER_COST : MarkupMode.PRODUCT, settings.defaultMarkupPct(), null, null,
                 null, null, null, 0, null, null, null, internalNotes,
@@ -998,7 +1000,7 @@ public class SalesOrderService {
         recordActivity(created, (partner ? "Conceptfactuur" : "Offerte") + " aangemaakt vanuit inkooporder " + containerReference(container) + how);
         if (partner) adoptPartnerContainer(container.id(), customer.id(), costPct, share);
         recordPurchaseActivity(container.id(), container.number(),
-                (partner ? "Conceptfactuur " : "Verkoopofferte ") + created.number() + " gemaakt voor " + customer.company() + how);
+                (partner ? "Conceptfactuur " : "Verkoopofferte ") + created.numberOrConcept() + " gemaakt voor " + customer.company() + how);
         fireCreationPush(partner ? SalesCreationPushNotifier.Ready.invoiceCreated(created.id(), created.number(), creator)
                 : SalesCreationPushNotifier.Ready.quoteCreated(created.id(), created.number(), creator));
         return created;
@@ -1141,7 +1143,7 @@ public class SalesOrderService {
                                                     BigDecimal amount, LocalDate dueDate, String notes, Long sourceQuoteId) {
         Customer partner = customers.get(purchase.partnerCustomerId());
         LocalDate today = LocalDate.now();
-        SalesOrder invoice = new SalesOrder(null, nextPartnerInvoiceNumber(), partner.id(), partner.countryCode(),
+        SalesOrder invoice = new SalesOrder(null, null, partner.id(), partner.countryCode(),
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT,
                 isBlank(partner.incoterm()) ? "DAP" : partner.incoterm(), null, notes,
                 MarkupMode.PRODUCT, BigDecimal.ZERO, null, null, null, null, null, 0, null, null, null, null,
@@ -1165,7 +1167,7 @@ public class SalesOrderService {
                 "Voorschottermijn " + label + " aangemaakt", null));
         recordActivity(saved, "Voorschottermijn " + label + " aangemaakt");
         if (sourceQuoteId != null) events.add(new QuoteEvent(null, sourceQuoteId, QuoteEvent.Type.GEFACTUREERD,
-                Instant.now(), currentActor().displayName(), false, "Voorschotfactuur " + saved.number() + " aangemaakt voor " + label, null));
+                Instant.now(), currentActor().displayName(), false, "Voorschotfactuur " + saved.numberOrConcept() + " aangemaakt voor " + label, null));
         return saved;
     }
 
@@ -1199,7 +1201,7 @@ public class SalesOrderService {
                 || !Objects.equals(current.linkedPurchaseOrderId(), purchase.id()))
             throw new BusinessRuleException("Alleen een conceptvoorschotfactuur van deze container volgt de nieuwe verdeling");
         if (scheduledAdvanceFixed(current))
-            throw new BusinessRuleException("Factuur " + current.number()
+            throw new BusinessRuleException("Factuur " + current.numberOrConcept()
                     + " heeft een betaalhistoriek of creditnota en staat vast; de termijn blijft ongewijzigd");
         BigDecimal before = Money.money(price(current).totals().total());
         SalesOrder revised = withTermDueDateAndNotes(current, dueDate == null ? current.invoiceDueDate() : dueDate,
@@ -1455,7 +1457,7 @@ public class SalesOrderService {
                 + " " + SETTLEMENT_OPEN_ADVANCES;
         String internalNotes = texts != null ? texts.internalNotes(plan) : request.note();
         LocalDate today = LocalDate.now();
-        SalesOrder invoice = new SalesOrder(null, nextPartnerInvoiceNumber(), partner.id(), partner.countryCode(),
+        SalesOrder invoice = new SalesOrder(null, null, partner.id(), partner.countryCode(),
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT,
                 isBlank(partner.incoterm()) ? "DAP" : partner.incoterm(), partner.paymentTerms(), notes,
                 MarkupMode.PRODUCT, BigDecimal.ZERO, null, null,
@@ -1480,9 +1482,9 @@ public class SalesOrderService {
         events.add(new QuoteEvent(null, created.id(), QuoteEvent.Type.OPGEMAAKT, Instant.now(), currentActor().displayName(), false,
                 made, null));
         if (source != null) events.add(new QuoteEvent(null, source.id(), QuoteEvent.Type.GEFACTUREERD, Instant.now(),
-                currentActor().displayName(), false, documentName + " " + created.number() + " aangemaakt", null));
+                currentActor().displayName(), false, documentName + " " + created.numberOrConcept() + " aangemaakt", null));
         recordActivity(created, made + " aangemaakt");
-        recordPurchaseActivity(purchaseId, reference, documentName + " " + created.number() + ": € " + money(fullTotal.subtract(advance)));
+        recordPurchaseActivity(purchaseId, reference, documentName + " " + created.numberOrConcept() + ": € " + money(fullTotal.subtract(advance)));
         return new SettlementFromReports(created, plan);
     }
 
@@ -1654,7 +1656,7 @@ public class SalesOrderService {
         LocalDate today = LocalDate.now();
         List<SalesOrderLine> lines = request.lines().stream().map(line -> new SalesOrderLine(null, line.productId(),
                 line.quantity(), line.unitPriceEur(), null, null, line.unitCostEur())).toList();
-        SalesOrder invoice = new SalesOrder(null, nextInvoiceNumber(), partner.id(), partner.countryCode(),
+        SalesOrder invoice = new SalesOrder(null, null, partner.id(), partner.countryCode(),
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT,
                 isBlank(partner.incoterm()) ? "DAP" : partner.incoterm(), partner.paymentTerms(), request.notes(),
                 MarkupMode.CONTAINER_COST, BigDecimal.ZERO, null, null,
@@ -1763,8 +1765,8 @@ public class SalesOrderService {
         Long containerId = purchaseOrderId != null ? purchaseOrderId : order.partnerPurchaseOrderId();
         recordPurchaseActivity(containerId, request != null && !isBlank(request.reference()) ? request.reference().strip() : null,
                 purchaseOrderId == null
-                        ? saved.number() + " losgekoppeld als partnerdocument"
-                        : saved.number() + " gekoppeld als partnerdocument · " + money(share).replace(",00", "") + " % winstdeling");
+                        ? saved.numberOrConcept() + " losgekoppeld als partnerdocument"
+                        : saved.numberOrConcept() + " gekoppeld als partnerdocument · " + money(share).replace(",00", "") + " % winstdeling");
         return saved;
     }
 
@@ -1947,6 +1949,8 @@ public class SalesOrderService {
         }
         validateInvoiceForSend(invoice, belowMinimumAccepted);
         String belowMinimum = belowMinimumNote(invoice, belowMinimumAccepted);
+        /* It leaves concept here: now, and only now, it takes its number. */
+        invoice = numberOnLeave(invoice);
         PricedOrder leftWith = price(invoice);
         SalesOrder saved = orders.save(withStatus(invoice, QuoteStatus.UITGEREIKT, null, null));
         pinVat(saved, leftWith);
@@ -1954,7 +1958,7 @@ public class SalesOrderService {
         events.add(new QuoteEvent(null, id, QuoteEvent.Type.UITGEREIKT, Instant.now(),
                 currentActor().displayName(), false, label, null));
         recordActivity(ActivityLogService.ACTION_UPDATED, saved, label);
-        if (saved.isCreditNote()) recordCreditedEvent(saved, "Creditnota " + saved.number() + " uitgereikt · € "
+        if (saved.isCreditNote()) recordCreditedEvent(saved, "Creditnota " + saved.numberOrConcept() + " uitgereikt · € "
                 + money(price(saved).totals().totalInclVat()) + " incl. btw");
         else if (advanceBilling() != null) saved = advanceBilling().afterIssue(saved);
         return shipFromReports(saved);
@@ -1976,6 +1980,8 @@ public class SalesOrderService {
         validateInvoiceDispatch(invoice, belowMinimumAccepted);
         String belowMinimum = belowMinimumNote(invoice, belowMinimumAccepted);
         boolean fromConcept = invoice.status() == QuoteStatus.CONCEPT;
+        /* Leaving concept: the number comes now (the mail flow numbered it already, before rendering). */
+        if (fromConcept) invoice = numberOnLeave(invoice);
         SalesOrder sent = withStatus(invoice, invoice.status() == QuoteStatus.BETAALD ? QuoteStatus.BETAALD : QuoteStatus.VERZONDEN,
                 java.time.Instant.now(), invoice.paidAt());
         PricedOrder leftWith = fromConcept ? price(invoice) : null;
@@ -1987,7 +1993,7 @@ public class SalesOrderService {
         if (fromConcept && saved.isCreditNote()) {
             events.add(new QuoteEvent(null, id, QuoteEvent.Type.UITGEREIKT, java.time.Instant.now(), actor.displayName(), false,
                     "Creditnota uitgereikt", null));
-            recordCreditedEvent(saved, "Creditnota " + saved.number() + " uitgereikt · € "
+            recordCreditedEvent(saved, "Creditnota " + saved.numberOrConcept() + " uitgereikt · € "
                     + money(price(saved).totals().totalInclVat()) + " incl. btw");
         }
         String label = (invoice.isCreditNote() ? "Creditnota gemarkeerd als verstuurd" : "Factuur verstuurd") + belowMinimum;
@@ -2065,7 +2071,7 @@ public class SalesOrderService {
             /* The original must still stand, and every live credit note together may not exceed it. */
             SalesOrder original = creditedOriginal(invoice);
             if (!PartnerFinancingService.live(original))
-                throw new BusinessRuleException("Factuur " + original.number() + " is intussen niet meer actief");
+                throw new BusinessRuleException("Factuur " + original.numberOrConcept() + " is intussen niet meer actief");
             requireWithinCreditCap(original, invoice);
         }
         if (!invoice.isCreditNote() && advanceBilling() != null) advanceBilling().requireIssuable(invoice);
@@ -2181,7 +2187,7 @@ public class SalesOrderService {
                 && Objects.equals(purchaseId, order.linkedPurchaseOrderId())
                 && PartnerFinancingService.live(order)).findFirst().orElse(null);
         if (settlement != null)
-            throw new BusinessRuleException("Afrekening " + settlement.number()
+            throw new BusinessRuleException("Afrekening " + settlement.numberOrConcept()
                     + " heeft de voorschotten al verrekend; nieuwe voorschotfacturen zijn niet meer mogelijk");
     }
 
@@ -2805,6 +2811,8 @@ public class SalesOrderService {
         if (wanted == null || wanted.isBlank() || wanted.equals(current.number())) {
             return current.number();
         }
+        /* A concept invoice or credit note has no number: it gets the next of its series when it leaves. */
+        if (current.awaitsNumber() && current.status() == QuoteStatus.CONCEPT) return current.number();
         orders.lockNumbers();
         boolean taken = orders.numbersIncludingDeleted().stream()
                 .anyMatch(other -> !Objects.equals(other.id(), current.id())
@@ -2847,7 +2855,7 @@ public class SalesOrderService {
            An issued or sent term is fixed and keeps the general text. */
         if (order.status() == QuoteStatus.CONCEPT && (issuedBefore || !SalesLifecycle.unusedDraft(order, hasRevisions))
                 && scheduledPartnerAdvanceTerm(order))
-            throw new BusinessRuleException("Factuur " + order.number() + " was al uitgereikt; het nummer blijft bestaan. "
+            throw new BusinessRuleException("Factuur " + order.numberOrConcept() + " was al uitgereikt; het nummer blijft bestaan. "
                     + "Pas de verdeling aan via Termijnen aanpassen op de inkooporder.");
         SalesLifecycle.requireDeletable(order, hasRevisions);
         if (issuedBefore)
@@ -2957,8 +2965,7 @@ public class SalesOrderService {
         ActorRef actor = currentActor();
         LocalDate today = LocalDate.now();
         SalesOrder duplicate = new SalesOrder(
-                null, source.isInvoice()
-                        ? (source.isPartnerDeal() ? nextPartnerInvoiceNumber() : nextInvoiceNumber())
+                null, source.isInvoice() ? null
                         : (source.isPartnerDeal() ? nextPartnerQuoteNumber() : nextNumber()),
                 source.customerId(), source.countryCode(),
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT, source.incoterm(),
@@ -3004,7 +3011,7 @@ public class SalesOrderService {
         events.add(new QuoteEvent(null, created.id(), QuoteEvent.Type.OPGEMAAKT,
                 java.time.Instant.now(), actor.displayName(), false,
                 (created.isInvoice() ? "Factuur" : "Offerte")
-                        + PalletHeightPicks.COPIED_FROM + source.number(), null));
+                        + PalletHeightPicks.COPIED_FROM + source.numberOrConcept(), null));
         /* A copy that keeps a height other than today's standard says so in its own log: the pick then
            travels with every further copy, and nothing later takes it for the standard of its day. A
            Deense kar compares with the kar's standard: a kar at 230 cm is no pick. */
@@ -3288,14 +3295,14 @@ public class SalesOrderService {
         for (CreditLine line : requestedLines) {
             String product = productLabel(line.productId(), invoiced.get(line.productId()));
             if (line.productId() == null || !invoiced.containsKey(line.productId()))
-                throw new BusinessRuleException(product + " staat niet op factuur " + original.number());
+                throw new BusinessRuleException(product + " staat niet op factuur " + original.numberOrConcept());
             if (!seen.add(line.productId()))
                 throw new BusinessRuleException(product + " staat dubbel op de creditnota");
             if (line.quantity() < 1) throw new BusinessRuleException("Vul een aantal van minstens 1 in");
             PricedOrder.Line invoicedLine = invoiced.get(line.productId());
             int remaining = Math.max(0, invoicedLine.quantity() - credited.getOrDefault(line.productId(), 0));
             if (line.quantity() > remaining)
-                throw new BusinessRuleException("Van " + product + " zijn nog " + remaining + " stuks te crediteren op " + original.number());
+                throw new BusinessRuleException("Van " + product + " zijn nog " + remaining + " stuks te crediteren op " + original.numberOrConcept());
             BigDecimal invoicedUnit = netUnit(priced, invoicedLine);
             BigDecimal unitPrice = line.unitPriceEur() == null ? invoicedUnit : Money.unit(line.unitPriceEur());
             if (unitPrice.signum() <= 0 || unitPrice.compareTo(invoicedUnit) > 0)
@@ -3319,16 +3326,16 @@ public class SalesOrderService {
         }
         if (request.creditFreight()) {
             if (existing.stream().anyMatch(note -> hasFreightCredit(note, original.number())))
-                throw new BusinessRuleException("De vracht van " + original.number() + " is al gecrediteerd");
+                throw new BusinessRuleException("De vracht van " + original.numberOrConcept() + " is al gecrediteerd");
             BigDecimal freight = Money.money(Money.nz(priced.totals().freight()).add(Money.nz(priced.totals().handling())));
-            if (freight.signum() > 0) extras.add(new SalesExtraLine(FREIGHT_CREDIT_PREFIX + original.number(), BigDecimal.ONE, freight));
+            if (freight.signum() > 0) extras.add(new SalesExtraLine(FREIGHT_CREDIT_PREFIX + original.numberOrConcept(), BigDecimal.ONE, freight));
         }
         if (lines.isEmpty() && extras.isEmpty())
             throw new BusinessRuleException("Kies minstens één regel of bedrag om te crediteren");
         ActorRef creator = currentActor();
         LocalDate today = LocalDate.now();
         SalesOrder creditNote = new SalesOrder(
-                null, nextCreditNoteNumber(), original.customerId(), original.countryCode(),
+                null, null, original.customerId(), original.countryCode(),
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT, original.incoterm(),
                 original.paymentTerms(), request.note() == null || request.note().isBlank() ? null : request.note().strip(),
                 MarkupMode.CONTAINER_COST, BigDecimal.ZERO, null, null,
@@ -3352,15 +3359,15 @@ public class SalesOrderService {
             invoiceDeclarations.get().copy(original.id(), created.id());
         BigDecimal creditTotal = Money.money(price(created).totals().totalInclVat());
         events.add(new QuoteEvent(null, created.id(), QuoteEvent.Type.OPGEMAAKT, Instant.now(), creator.displayName(), false,
-                "Creditnota opgemaakt op " + original.number() + " · " + reason.dutchLabel(), null));
+                "Creditnota opgemaakt op " + original.numberOrConcept() + " · " + reason.dutchLabel(), null));
         events.add(new QuoteEvent(null, original.id(), QuoteEvent.Type.GECREDITEERD, Instant.now(), creator.displayName(), false,
-                "Creditnota " + created.number() + " in concept · € " + money(creditTotal) + " incl. btw", null));
-        recordActivity(created, "Creditnota aangemaakt op " + original.number());
-        recordActivity(ActivityLogService.ACTION_CREDITED, original, "Creditnota " + created.number() + " aangemaakt · "
+                "Creditnota " + created.numberOrConcept() + " in concept · € " + money(creditTotal) + " incl. btw", null));
+        recordActivity(created, "Creditnota aangemaakt op " + original.numberOrConcept());
+        recordActivity(ActivityLogService.ACTION_CREDITED, original, "Creditnota " + created.numberOrConcept() + " aangemaakt · "
                 + reason.dutchLabel());
         if (created.isPartnerDeal())
             recordPurchaseActivity(created.linkedPurchaseOrderId(), null,
-                    created.number() + " aangemaakt als creditnota op " + original.number());
+                    created.numberOrConcept() + " aangemaakt als creditnota op " + original.numberOrConcept());
         return created;
     }
 
@@ -3381,13 +3388,13 @@ public class SalesOrderService {
             throw new BusinessRuleException("Een partnercreditnota boekt geen voorraad");
         SalesOrder original = creditedOriginal(creditNote);
         if (isReportBacked(original))
-            throw new BusinessRuleException("De goederen van " + original.number() + " zijn via veilingverkopen afgeboekt;"
+            throw new BusinessRuleException("De goederen van " + original.numberOrConcept() + " zijn via veilingverkopen afgeboekt;"
                     + " wat terugkomt meldt de partner als terugkoop");
         if (original.goodsShippedAt() == null)
-            throw new BusinessRuleException("De goederen van " + original.number()
+            throw new BusinessRuleException("De goederen van " + original.numberOrConcept()
                     + " zijn nog niet als verzonden geboekt; er valt niets terug te nemen");
         if (creditNote.goodsReturnedAt() != null)
-            throw new BusinessRuleException("De goederen van " + creditNote.number() + " staan al terug in voorraad");
+            throw new BusinessRuleException("De goederen van " + creditNote.numberOrConcept() + " staan al terug in voorraad");
         int pieces = 0;
         for (SalesOrderLine line : creditNote.lines()) {
             if (line.isUnavailable() || line.quantity() <= 0) continue;
@@ -3405,19 +3412,19 @@ public class SalesOrderService {
     /** The invoice a credit note was made on; a credit note without one is corrupt data, not a rule. */
     SalesOrder creditedOriginal(SalesOrder creditNote) {
         if (creditNote.creditedInvoiceId() == null)
-            throw new BusinessRuleException("Creditnota " + creditNote.number() + " is niet aan een factuur gekoppeld");
+            throw new BusinessRuleException("Creditnota " + creditNote.numberOrConcept() + " is niet aan een factuur gekoppeld");
         return orders.findById(creditNote.creditedInvoiceId())
-                .orElseThrow(() -> new BusinessRuleException("De factuur van creditnota " + creditNote.number() + " bestaat niet meer"));
+                .orElseThrow(() -> new BusinessRuleException("De factuur van creditnota " + creditNote.numberOrConcept() + " bestaat niet meer"));
     }
 
     /** The original must be an issued, live invoice; a concept is simply edited instead. */
     private static SalesOrder requireCreditable(SalesOrder original) {
         if (!original.isInvoice()) throw new BusinessRuleException("Een creditnota maak je op een factuur");
         if (original.status() == QuoteStatus.CONCEPT)
-            throw new BusinessRuleException("Reik factuur " + original.number()
+            throw new BusinessRuleException("Reik factuur " + original.numberOrConcept()
                     + " eerst uit. Een concept pas je gewoon aan, daar hoort geen creditnota bij");
         if (!PartnerFinancingService.live(original))
-            throw new BusinessRuleException("Factuur " + original.number() + " is niet actief");
+            throw new BusinessRuleException("Factuur " + original.numberOrConcept() + " is niet actief");
         return original;
     }
 
@@ -3429,7 +3436,7 @@ public class SalesOrderService {
                 && Objects.equals(purchaseId, order.linkedPurchaseOrderId())
                 && PartnerFinancingService.live(order)).findFirst().orElse(null);
         if (settlement != null)
-            throw new BusinessRuleException("Afrekening " + settlement.number()
+            throw new BusinessRuleException("Afrekening " + settlement.numberOrConcept()
                     + " heeft het voorschot al verrekend; maak de creditnota op die afrekening");
     }
 
@@ -3447,7 +3454,7 @@ public class SalesOrderService {
         if (!order.isInvoice() || order.id() == null) return;
         List<SalesOrder> live = liveCreditNotesOf(order.id());
         if (!live.isEmpty())
-            throw new BusinessRuleException("Factuur " + order.number() + " heeft creditnota " + live.getFirst().number()
+            throw new BusinessRuleException("Factuur " + order.numberOrConcept() + " heeft creditnota " + live.getFirst().numberOrConcept()
                     + "; annuleer of verwijder die eerst");
     }
 
@@ -3467,7 +3474,7 @@ public class SalesOrderService {
         if (credited.compareTo(cap) > 0) {
             String names = others.stream().map(SalesOrder::number).collect(Collectors.joining(", "));
             throw new BusinessRuleException("Samen met " + (names.isEmpty() ? "deze creditnota" : names)
-                    + " zou meer gecrediteerd worden dan factuur " + original.number()
+                    + " zou meer gecrediteerd worden dan factuur " + original.numberOrConcept()
                     + " (€ " + money(claimed) + " incl. btw)");
         }
     }
@@ -3562,11 +3569,11 @@ public class SalesOrderService {
             if (line == null || line.productId() == null) continue;
             PricedOrder.Line invoicedLine = invoiced.get(line.productId());
             String product = productLabel(line.productId(), invoicedLine);
-            if (invoicedLine == null) throw new BusinessRuleException(product + " staat niet op factuur " + original.number());
+            if (invoicedLine == null) throw new BusinessRuleException(product + " staat niet op factuur " + original.numberOrConcept());
             if (line.quantity() < 1) throw new BusinessRuleException("Vul een aantal van minstens 1 in");
             int remaining = Math.max(0, invoicedLine.quantity() - credited.getOrDefault(line.productId(), 0));
             if (line.quantity() > remaining)
-                throw new BusinessRuleException("Van " + product + " zijn nog " + remaining + " stuks te crediteren op " + original.number());
+                throw new BusinessRuleException("Van " + product + " zijn nog " + remaining + " stuks te crediteren op " + original.numberOrConcept());
             BigDecimal invoicedUnit = netUnit(priced, invoicedLine);
             if (line.unitPriceEur() == null || line.unitPriceEur().signum() <= 0 || Money.unit(line.unitPriceEur()).compareTo(invoicedUnit) > 0)
                 throw new BusinessRuleException("De creditprijs per stuk kan niet hoger zijn dan de gefactureerde prijs (€ "
@@ -4008,14 +4015,14 @@ public class SalesOrderService {
     private void recordActivity(String action, SalesOrder order, String summary) {
         if (activity == null || !activity.isResolvable()) return;
         activity.get().record(action, SALES_ORDER_ACTIVITY_TYPE,
-                order.id() == null ? null : order.id().toString(), order.number(), summary);
+                order.id() == null ? null : order.id().toString(), order.numberOrConceptLabel(), summary);
     }
 
     private void recordActivity(String action, SalesOrder order, String summary,
                                 List<ActivityChangeDto> changes) {
         if (activity == null || !activity.isResolvable()) return;
         activity.get().record(action, SALES_ORDER_ACTIVITY_TYPE,
-                order.id() == null ? null : order.id().toString(), order.number(), summary, changes);
+                order.id() == null ? null : order.id().toString(), order.numberOrConceptLabel(), summary, changes);
     }
 
     private static List<ActivityChangeDto> salesChanges(SalesOrder before, SalesOrder after) {
@@ -4304,6 +4311,37 @@ public class SalesOrderService {
 
     private String nextNumber() {
         return nextNumber(profile().quotePrefix() + "-{jaar}-{nr}", DocumentType.OFFERTE, null);
+    }
+
+    /**
+     * A concept invoice or credit note carries no number (Emre, 2026-12-10: "Concept facturen mogen geen
+     * nummers hebben"): it takes the next one of its series at the moment it leaves concept - issued, marked
+     * sent or mailed - inside that same transaction and before anything is rendered, mailed or exported. A
+     * document that already has a number (every concept made before this rule) keeps it. The series is the
+     * one creation used to pick: a credit note the credit-note journal, a partner deal the container series,
+     * every other invoice the invoice series.
+     */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public SalesOrder numberOnLeave(SalesOrder document) {
+        if (document == null) return document;
+        /* Emre, 2026-12-10: the invoice date is the day it leaves, so number and date run in the same order.
+           The due date moves along by as many days: the payment term stays what it was. */
+        if (document.isClaimDocument() && document.status() == QuoteStatus.CONCEPT) {
+            LocalDate today = LocalDate.now();
+            if (!today.equals(document.orderDate())) {
+                LocalDate before = document.orderDate();
+                document = orders.save(document.withLeaveDate(today));
+                recordActivity(ActivityLogService.ACTION_UPDATED, document, (document.isCreditNote() ? "Creditnota" : "Factuur")
+                        + " gedateerd op de dag van vertrek (was " + before + ")");
+            }
+        }
+        if (!document.awaitsNumber()) return document;
+        String number = document.isCreditNote() ? nextCreditNoteNumber()
+                : document.isPartnerDeal() ? nextPartnerInvoiceNumber() : nextInvoiceNumber();
+        SalesOrder numbered = orders.save(document.withNumber(number));
+        recordActivity(ActivityLogService.ACTION_UPDATED, numbered,
+                (document.isCreditNote() ? "Creditnota" : "Factuur") + " kreeg nummer " + number + " bij vertrek uit concept");
+        return numbered;
     }
 
     /** Invoices number their own gapless-enough series: F-2026-0001. */

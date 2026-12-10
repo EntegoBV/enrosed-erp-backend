@@ -485,7 +485,7 @@ public class BankStatementService {
             int score=(invoice.number()!=null&&text.contains(PaymentReference.normalized(invoice.number()).toUpperCase(Locale.ROOT))?100:0)+(BankAmountMatch.matches(amount,open.multiply(BigDecimal.valueOf(amount.signum())))?20:0);
             for(var payment:summary.payments())if(!payment.isOffset()&&BankAmountMatch.matches(amount,payment.amountEur())&&!paymentLinked(payment.id()))
                 matches.add(new Match(invoice.id(),invoice.number(),open,score+40,payment.id(),"Bestaande betaling koppelen: geen nieuwe boeking",payment.receivedAt(),payment.reference()));
-            String fresh=invoice.isCreditNote()?"Nieuwe terugbetaling op creditnota "+invoice.number():"Nieuwe "+(amount.signum()>0?"ontvangst":"terugbetaling")+" registreren";
+            String fresh=invoice.isCreditNote()?"Nieuwe terugbetaling op creditnota "+invoice.numberOrConcept():"Nieuwe "+(amount.signum()>0?"ontvangst":"terugbetaling")+" registreren";
             if(open.signum()>0&&score>0)matches.add(new Match(invoice.id(),invoice.number(),open,score,null,fresh,null,null));
         }
         return matches.stream().sorted(Comparator.comparingInt(Match::score).reversed()).limit(8).toList();
@@ -525,7 +525,7 @@ public class BankStatementService {
             row.allocationCreatedPayment=true;
         }
         row.salesOrderId=order.id();row.allocatedAt=Instant.now();em.flush();
-        describe(row);audit(row,"Bankbeweging expliciet gekoppeld aan "+order.number()+" · toegewezen "+row.allocatedAmountEur+" · verschil "+row.allocationDifferenceEur);return row;
+        describe(row);audit(row,"Bankbeweging expliciet gekoppeld aan "+order.numberOrConcept()+" · toegewezen "+row.allocatedAmountEur+" · verschil "+row.allocationDifferenceEur);return row;
     }
 
     /**

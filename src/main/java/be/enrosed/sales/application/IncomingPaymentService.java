@@ -186,7 +186,7 @@ public class IncomingPaymentService {
         if (!credit.isCreditNote() || credit.status() == QuoteStatus.CONCEPT || !PartnerFinancingService.live(credit))
             throw new BusinessRuleException("Reik de creditnota eerst uit");
         if (!invoice.isInvoice() || invoice.status() == QuoteStatus.CONCEPT || !PartnerFinancingService.live(invoice))
-            throw new BusinessRuleException("Factuur " + invoice.number() + " is niet actief of nog een concept");
+            throw new BusinessRuleException("Factuur " + invoice.numberOrConcept() + " is niet actief of nog een concept");
         if (!Objects.equals(credit.customerId(), invoice.customerId()))
             throw new BusinessRuleException("Verrekenen kan alleen met een factuur van dezelfde klant");
         BigDecimal open = summary(credit, sales.price(credit)).creditEur()
@@ -200,12 +200,12 @@ public class IncomingPaymentService {
         validateNet(invoice, null, amount);
         Instant now = Instant.now();
         String actor = actorName();
-        String reference = "Verrekening " + credit.number() + " met " + invoice.number();
+        String reference = "Verrekening " + credit.numberOrConcept() + " met " + invoice.numberOrConcept();
         var rows = payments.saveOffsetPair(
                 new SalesPayment(null, creditId, amount.negate(), now, BRUSSELS, reference, now, actor, false, null),
                 new SalesPayment(null, invoiceId, amount, now, BRUSSELS, reference, now, actor, false, null));
-        String creditSummary = "Verrekend " + eur(amount) + " met " + invoice.number();
-        String invoiceSummary = "Verrekend " + eur(amount) + " met " + credit.number();
+        String creditSummary = "Verrekend " + eur(amount) + " met " + invoice.numberOrConcept();
+        String invoiceSummary = "Verrekend " + eur(amount) + " met " + credit.numberOrConcept();
         events.add(new QuoteEvent(null, creditId, QuoteEvent.Type.VERREKEND, now, actor, false, creditSummary, rows.get(0).toString()));
         events.add(new QuoteEvent(null, invoiceId, QuoteEvent.Type.VERREKEND, now, actor, false, invoiceSummary, rows.get(1).toString()));
         recordActivity(credit, creditSummary);
@@ -257,7 +257,7 @@ public class IncomingPaymentService {
 
     private void recordActivity(SalesOrder order, String summary) {
         if (activity != null && activity.isResolvable()) activity.get().record(ActivityLogService.ACTION_UPDATED,
-                "SALES_ORDER", order.id().toString(), order.number(), summary);
+                "SALES_ORDER", order.id().toString(), order.numberOrConceptLabel(), summary);
     }
 
     static String eur(BigDecimal amount) {

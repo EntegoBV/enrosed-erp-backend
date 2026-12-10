@@ -71,16 +71,16 @@ public class PartnerContainerDeletionService {
         purchases.requireDeletableHistory(purchase);
         /* A credit note is named before anything else: it is the document the owner has to deal with first. */
         linked.stream().filter(SalesOrder::isCreditNote).findFirst().ifPresent(note -> {
-            throw new BusinessRuleException("Er bestaat een creditnota " + note.number() + " op deze container; annuleer of verwijder die eerst.");
+            throw new BusinessRuleException("Er bestaat een creditnota " + note.numberOrConcept() + " op deze container; annuleer of verwijder die eerst.");
         });
         for (var order : linked) {
             if (!order.isInvoice() || !order.isPartnerAdvance())
                 throw new BusinessRuleException("Deze container heeft een gekoppelde offerte of slotfactuur. Verwijder die eerst afzonderlijk of archiveer de container.");
             if (order.status() != QuoteStatus.CONCEPT)
-                throw new BusinessRuleException("Voorschotfactuur " + order.number() + " is geen concept. Alleen ongebruikte conceptvoorschotten kunnen samen met de container verwijderd worden.");
+                throw new BusinessRuleException("Voorschotfactuur " + order.numberOrConcept() + " is geen concept. Alleen ongebruikte conceptvoorschotten kunnen samen met de container verwijderd worden.");
             try { sales.requireDeletable(order); }
             catch (BusinessRuleException blocked) {
-                throw new BusinessRuleException("Voorschotfactuur " + order.number() + ": " + blocked.getMessage());
+                throw new BusinessRuleException("Voorschotfactuur " + order.numberOrConcept() + ": " + blocked.getMessage());
             }
         }
     }

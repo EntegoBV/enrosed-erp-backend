@@ -125,6 +125,8 @@ public class QuoteService {
                     "Klant " + customer.company() + " heeft geen e-mailadres");
         }
 
+        /* A concept takes its number before the PDF is drawn: the mailed document carries it. */
+        if (order.status() == QuoteStatus.CONCEPT) order = salesOrders.numberOnLeave(order);
         PricedOrder priced = salesOrders.price(order);
         QuoteDocumentRenderer.Document document = renderer.render(order, priced, customer, null);
 
@@ -305,8 +307,12 @@ public class QuoteService {
         if (delivery != null) customer = customer.withDelivery(delivery.contactName(), delivery.address(),
                 delivery.postalCode(), delivery.city(), order.countryCode());
 
+        /* A concept invoice has no number yet: its slip reads "Concept" in the slip's language. */
+        SalesOrder shown = order.awaitsNumber()
+                ? order.withNumber(be.enrosed.shared.DocumentText.of(customer == null ? be.enrosed.shared.Language.NL
+                        : customer.language()).get("draft")) : order;
         return renderer.packingSlip(new QuoteDocumentRenderer.PackingSlip(
-                order, customer, pallets, loose, totalCartons, totalPieces,
+                shown, customer, pallets, loose, totalCartons, totalPieces,
                 order.loadMode() == LoadMode.LOOSE_CARTONS, totalQuantity), options);
     }
 
@@ -883,8 +889,8 @@ public class QuoteService {
                 "Offerte aanvaard en getekend", message);
         recordActivity("CUSTOMER_ACCEPTED", order, "Klant aanvaardde de offerte");
 
-        mailer.notifyInternal("Offerte " + order.number() + " geaccepteerd",
-                signedByName + " heeft offerte " + order.number() + " getekend.");
+        mailer.notifyInternal("Offerte " + order.numberOrConcept() + " geaccepteerd",
+                signedByName + " heeft offerte " + order.numberOrConcept() + " getekend.");
         notifyAfterCommit(SalesActivityPushNotifier.Ready.customerAccepted(
                 order.id(), order.number()));
         return accepted;
@@ -903,7 +909,7 @@ public class QuoteService {
                 message);
         recordActivity("CUSTOMER_REJECTED", order, "Klant wees de offerte af");
 
-        mailer.notifyInternal("Offerte " + order.number() + " afgewezen",
+        mailer.notifyInternal("Offerte " + order.numberOrConcept() + " afgewezen",
                 "Reden van de klant: " + (message == null ? "geen" : message));
         notifyAfterCommit(SalesActivityPushNotifier.Ready.customerRejected(
                 order.id(), order.number()));
@@ -957,9 +963,9 @@ public class QuoteService {
         recordActivity("CUSTOMER_CHANGE_REQUESTED", order,
                 "Klant vroeg een wijziging aan");
 
-        mailer.notifyInternal("Wijziging gevraagd op offerte " + order.number(),
+        mailer.notifyInternal("Wijziging gevraagd op offerte " + order.numberOrConcept(),
                 (proposedBy == null ? "De klant" : proposedBy)
-                        + " stelt wijzigingen voor op offerte " + order.number()
+                        + " stelt wijzigingen voor op offerte " + order.numberOrConcept()
                         + (message == null || message.isBlank() ? "" : ":\n\n" + message));
         notifyAfterCommit(SalesActivityPushNotifier.Ready.customerChangeRequested(
                 order.id(), order.number()));
@@ -1014,7 +1020,7 @@ public class QuoteService {
     private void recordActivity(String action, SalesOrder order, String summary) {
         if (activityLog == null) return; // Direct constructor-only unit tests have no CDI fields.
         activityLog.record(action, "SALES_ORDER", String.valueOf(order.id()),
-                order.number(), summary);
+                order.numberOrConceptLabel(), summary);
     }
 
     private void notifyAfterCommit(SalesActivityPushNotifier.Ready ready) {
@@ -1196,7 +1202,7 @@ public class QuoteService {
            or refused that would wipe how it was closed; such a proposal can
            only be closed as not adopted. */
         if (order.status().isFinal() && order.status() != QuoteStatus.VERLOPEN) {
-            throw new BusinessRuleException("Offerte " + order.number() + " staat op "
+            throw new BusinessRuleException("Offerte " + order.numberOrConcept() + " staat op "
                     + order.status().name().toLowerCase() + "; dit voorstel kan niet meer overgenomen worden."
                     + " Wijs het af, de offerte blijft dan zoals ze is.");
         }
@@ -1305,9 +1311,9 @@ public class QuoteService {
 
         if (!order.status().canReopen()) {
             throw new BusinessRuleException(order.status() == QuoteStatus.GEACCEPTEERD
-                    ? "Offerte " + order.number() + " is aanvaard en getekend. Maak een nieuwe"
+                    ? "Offerte " + order.numberOrConcept() + " is aanvaard en getekend. Maak een nieuwe"
                             + " offerte in plaats van deze open te breken."
-                    : "Offerte " + order.number() + " staat op "
+                    : "Offerte " + order.numberOrConcept() + " staat op "
                             + order.status().name().toLowerCase() + " en hoeft niet heropend.");
         }
         salesOrders.requireReopenable(order);
@@ -1316,7 +1322,7 @@ public class QuoteService {
         record(order, QuoteEvent.Type.HEROPEND, false, null,
                 (order.isCreditNote() ? "Creditnota" : order.isInvoice() ? "Factuur" : "Offerte")
                         + " heropend naar concept zonder e-mail", null);
-        if (order.isCreditNote()) salesOrders.recordCreditedEvent(order, "Creditnota " + order.number() + " terug naar concept");
+        if (order.isCreditNote()) salesOrders.recordCreditedEvent(order, "Creditnota " + order.numberOrConcept() + " terug naar concept");
 
         /* A fresh validity date: the old one is usually the very reason the
            quote expired, and a quote leaving today with last month's date
@@ -1355,7 +1361,7 @@ public class QuoteService {
         salesOrders.requireNoAdvanceInvoices(order);
         QuoteStatus status = order.status();
         if (status != QuoteStatus.CONCEPT && !status.isOpenForCustomer()) {
-            throw new BusinessRuleException("Offerte " + order.number() + " staat op "
+            throw new BusinessRuleException("Offerte " + order.numberOrConcept() + " staat op "
                     + status.name().toLowerCase() + " en kan niet meer geannuleerd worden.");
         }
         String message = reason == null || reason.isBlank() ? null : reason.strip();
@@ -1427,7 +1433,7 @@ public class QuoteService {
         if (order.status() == QuoteStatus.CONCEPT)
             throw new BusinessRuleException("Een conceptcreditnota verwijder je in plaats van ze te annuleren");
         if (order.status() != QuoteStatus.UITGEREIKT && order.status() != QuoteStatus.VERZONDEN && order.status() != QuoteStatus.BEKEKEN)
-            throw new BusinessRuleException("Creditnota " + order.number() + " staat op "
+            throw new BusinessRuleException("Creditnota " + order.numberOrConcept() + " staat op "
                     + order.status().name().toLowerCase(java.util.Locale.ROOT) + " en kan niet meer geannuleerd worden.");
         if (order.isArchived()) throw new BusinessRuleException("Haal het document eerst uit het archief");
         if (order.goodsReturnedAt() != null)
@@ -1440,7 +1446,7 @@ public class QuoteService {
         record(order, QuoteEvent.Type.GEANNULEERD, false, actor.displayName(), "Creditnota geannuleerd", message);
         SalesOrder cancelled = orders.save(withStatus(order, QuoteStatus.GEANNULEERD, order.portalToken(),
                 order.sentAt(), order.viewedAt(), order.viewCount(), Instant.now(), null, order.customerMessage()));
-        salesOrders.recordCreditedEvent(order, "Creditnota " + order.number() + " geannuleerd");
+        salesOrders.recordCreditedEvent(order, "Creditnota " + order.numberOrConcept() + " geannuleerd");
         recordActivity("CANCELLED", order, "Creditnota geannuleerd");
         return cancelled;
     }

@@ -104,7 +104,7 @@ public class SalesAdvanceBillingService {
         /* An advance on a website order is an invoice too: only on what the customer ordered or approved. */
         if (webOrders != null && webOrders.isResolvable()) webOrders.get().requireInvoiceable(quote, priced);
         BigDecimal base = Money.money(priced.totals().total());
-        if (base.signum() <= 0) throw new BusinessRuleException("Offerte " + quote.number() + " heeft nog geen bedrag om een voorschot op te factureren");
+        if (base.signum() <= 0) throw new BusinessRuleException("Offerte " + quote.numberOrConcept() + " heeft nog geen bedrag om een voorschot op te factureren");
         BigDecimal percentage = request.percentage();
         BigDecimal amount;
         if (percentage != null && request.amountEur() != null)
@@ -127,15 +127,15 @@ public class SalesAdvanceBillingService {
 
         Customer customer = customers.get(quote.customerId());
         PurchaseOrderName container = container(quote);
-        String label = percentage == null ? "Voorschot · offerte " + quote.number()
-                : "Voorschot " + percentage.stripTrailingZeros().toPlainString() + " % · offerte " + quote.number();
+        String label = percentage == null ? "Voorschot · offerte " + quote.numberOrConcept()
+                : "Voorschot " + percentage.stripTrailingZeros().toPlainString() + " % · offerte " + quote.numberOrConcept();
         String notes = container == null ? null : containerPhrase(customer.language(), container.displayName());
-        String internalNotes = "Voorschotfactuur op offerte " + quote.number()
+        String internalNotes = "Voorschotfactuur op offerte " + quote.numberOrConcept()
                 + (container == null ? "" : " · inkooporder " + reference(container)) + ".";
         LocalDate today = LocalDate.now();
         LocalDate due = request.dueDate() != null ? request.dueDate()
                 : dueFromTerms(today, quote.paymentTermsOr(customer.paymentTerms()));
-        SalesOrder draft = new SalesOrder(null, sales.nextInvoiceNumber(), quote.customerId(), quote.countryCode(),
+        SalesOrder draft = new SalesOrder(null, null, quote.customerId(), quote.countryCode(),
                 today, BusinessDays.add(today, 30), QuoteStatus.CONCEPT, quote.incoterm(), quote.paymentTerms(), notes,
                 MarkupMode.PRODUCT, BigDecimal.ZERO, null, null, null, null, null, 0, null, null, null, internalNotes,
                 DeliveryTermsState.VOLLEDIG, FreightState.AANGEVULD, BigDecimal.ZERO, LoadMode.PALLETS,
@@ -155,12 +155,12 @@ public class SalesAdvanceBillingService {
         ActorRef creator = sales.currentActor();
         String what = percentage == null ? "€ " + euro(amount) + " excl. btw" : percentage.stripTrailingZeros().toPlainString() + " %";
         events.add(new QuoteEvent(null, created.id(), QuoteEvent.Type.OPGEMAAKT, Instant.now(), creator.displayName(), false,
-                "Voorschotfactuur opgemaakt vanuit offerte " + quote.number() + " (" + what + ")", null));
+                "Voorschotfactuur opgemaakt vanuit offerte " + quote.numberOrConcept() + " (" + what + ")", null));
         events.add(new QuoteEvent(null, quote.id(), QuoteEvent.Type.GEFACTUREERD, Instant.now(), creator.displayName(), false,
-                "Voorschotfactuur " + created.number() + " aangemaakt (" + what + ")", null));
-        sales.recordActivity(created, "Voorschotfactuur aangemaakt vanuit offerte " + quote.number() + " (" + what + ")");
+                "Voorschotfactuur " + created.numberOrConcept() + " aangemaakt (" + what + ")", null));
+        sales.recordActivity(created, "Voorschotfactuur aangemaakt vanuit offerte " + quote.numberOrConcept() + " (" + what + ")");
         if (container != null) sales.recordPurchaseActivity(container.id(), container.number(),
-                "Voorschotfactuur " + created.number() + " (" + what + ") gemaakt op offerte " + quote.number());
+                "Voorschotfactuur " + created.numberOrConcept() + " (" + what + ") gemaakt op offerte " + quote.numberOrConcept());
         sales.fireCreationPush(SalesCreationPushNotifier.Ready.invoiceFromQuoteCreated(created.id(), created.number(), quote.number(), creator));
         return created;
     }
@@ -177,14 +177,14 @@ public class SalesAdvanceBillingService {
         if (quote.isClaimDocument()) throw new BusinessRuleException("Een voorschotfactuur maak je vanuit een offerte");
         if (quote.purpose() != SalesPurpose.STANDARD || quote.isPartnerDeal() || sales.hasAdvanceAgreement(quote))
             throw new BusinessRuleException("Een partnercontainer factureert zijn voorschotten via het termijnplan op de inkooporder");
-        if (quote.isArchived()) throw new BusinessRuleException("Haal offerte " + quote.number() + " eerst uit het archief");
+        if (quote.isArchived()) throw new BusinessRuleException("Haal offerte " + quote.numberOrConcept() + " eerst uit het archief");
         if (sales.isSplitPart(quote)) throw new BusinessRuleException("Een gesplitste levering krijgt geen voorschotfacturen");
         if (quote.status() == QuoteStatus.AFGEWEZEN || quote.status() == QuoteStatus.VERLOPEN || quote.status() == QuoteStatus.GEANNULEERD)
-            throw new BusinessRuleException("Offerte " + quote.number() + " staat op " + quote.status().name().toLowerCase(java.util.Locale.ROOT)
+            throw new BusinessRuleException("Offerte " + quote.numberOrConcept() + " staat op " + quote.status().name().toLowerCase(java.util.Locale.ROOT)
                     + "; heropen ze eerst");
         SalesOrder invoice = liveInvoiceOf(quote.id());
         if (invoice != null)
-            throw new BusinessRuleException("Offerte " + quote.number() + " heeft al factuur " + invoice.number() + "; een voorschot volgt niet meer na de slotfactuur");
+            throw new BusinessRuleException("Offerte " + quote.numberOrConcept() + " heeft al factuur " + invoice.numberOrConcept() + "; een voorschot volgt niet meer na de slotfactuur");
         /* A service ships nothing: a freight state left open prices nothing and holds no advance back. */
         if (quote.freight() == FreightState.TE_BEPALEN && !sales.isServiceDocument(quote))
             throw new BusinessRuleException("Vul eerst de vracht in");
@@ -207,16 +207,16 @@ public class SalesAdvanceBillingService {
         List<SalesAdvanceBilling.Deduction> deductions = new ArrayList<>();
         for (SalesOrder advance : advances) {
             if (advance.status() == QuoteStatus.CONCEPT)
-                throw new BusinessRuleException("Reik eerst voorschotfactuur " + advance.number() + " uit of verwijder ze");
+                throw new BusinessRuleException("Reik eerst voorschotfactuur " + advance.numberOrConcept() + " uit of verwijder ze");
             List<SalesOrder> credits = sales.liveCreditNotesOf(advance.id());
             SalesOrder conceptCredit = credits.stream().filter(note -> note.status() == QuoteStatus.CONCEPT).findFirst().orElse(null);
             if (conceptCredit != null)
-                throw new BusinessRuleException("Reik eerst creditnota " + conceptCredit.number() + " op voorschotfactuur "
-                        + advance.number() + " uit of verwijder ze");
+                throw new BusinessRuleException("Reik eerst creditnota " + conceptCredit.numberOrConcept() + " op voorschotfactuur "
+                        + advance.numberOrConcept() + " uit of verwijder ze");
             PricedOrder advancePrice = sales.price(advance);
             /* Both are priced live from the same customer and country; the regime the advance was issued in tells a later change. */
             if (!sameVat(quotePrice, advancePrice) || !issuedIn(store.find(advance.id()), quotePrice))
-                throw new BusinessRuleException("Voorschotfactuur " + advance.number() + " heeft een andere btw-regeling dan de offerte");
+                throw new BusinessRuleException("Voorschotfactuur " + advance.numberOrConcept() + " heeft een andere btw-regeling dan de offerte");
             var deduction = deduction(advance, advancePrice, credits);
             if (deduction.exclEur().signum() <= 0) continue;
             lines.add(deductionLine(deduction));
@@ -298,8 +298,8 @@ public class SalesAdvanceBillingService {
                the slotfactuur would be refused for good. */
             SalesOrder quote = orders.findById(row.quoteId()).orElse(null);
             if (quote != null && !sameVat(sales.price(quote), sales.price(invoice)))
-                throw new BusinessRuleException("Voorschotfactuur " + invoice.number() + " heeft een andere btw-regeling dan offerte "
-                        + quote.number() + "; verwijder het concept en maak het voorschot opnieuw vanuit de offerte");
+                throw new BusinessRuleException("Voorschotfactuur " + invoice.numberOrConcept() + " heeft een andere btw-regeling dan offerte "
+                        + quote.numberOrConcept() + "; verwijder het concept en maak het voorschot opnieuw vanuit de offerte");
             return;
         }
         if (row.stage() != SalesAdvanceBilling.Stage.FINAL) return;
@@ -309,7 +309,7 @@ public class SalesAdvanceBillingService {
         for (var deducted : row.deductions()) {
             if (!issuedIn(store.find(deducted.advanceInvoiceId()), priced))
                 throw new BusinessRuleException("Voorschotfactuur " + deducted.number() + " heeft een andere btw-regeling dan slotfactuur "
-                        + invoice.number());
+                        + invoice.numberOrConcept());
             SalesOrder advance = orders.findById(deducted.advanceInvoiceId()).orElse(null);
             boolean stale = advance == null || !PartnerFinancingService.issued(advance);
             if (!stale) {
@@ -319,7 +319,7 @@ public class SalesAdvanceBillingService {
             }
             if (stale)
                 throw new BusinessRuleException("Voorschotfactuur " + deducted.number() + " is gewijzigd sinds slotfactuur "
-                        + invoice.number() + " werd opgemaakt; verwijder het concept en maak de slotfactuur opnieuw vanuit de offerte");
+                        + invoice.numberOrConcept() + " werd opgemaakt; verwijder het concept en maak de slotfactuur opnieuw vanuit de offerte");
         }
     }
 
@@ -365,7 +365,7 @@ public class SalesAdvanceBillingService {
         if (quote.isClaimDocument() || quote.id() == null) return;
         List<SalesOrder> live = standingAdvances(quote.id());
         if (!live.isEmpty())
-            throw new BusinessRuleException("Deze offerte heeft voorschotfactuur " + live.getFirst().number() + "; verwijder of annuleer die eerst");
+            throw new BusinessRuleException("Deze offerte heeft voorschotfactuur " + live.getFirst().numberOrConcept() + "; verwijder of annuleer die eerst");
     }
 
     /** An advance deducted on an issued slotfactuur stays as it was: correct the slotfactuur instead. */
@@ -378,8 +378,8 @@ public class SalesAdvanceBillingService {
                     || other.deductions().stream().noneMatch(deduction -> deduction.advanceInvoiceId() == advance.id())) continue;
             SalesOrder settlement = orders.findById(other.salesOrderId()).orElse(null);
             if (settlement != null && PartnerFinancingService.issued(settlement))
-                throw new BusinessRuleException("Voorschotfactuur " + advance.number() + " is verrekend op slotfactuur "
-                        + settlement.number() + (hint == null ? "" : hint));
+                throw new BusinessRuleException("Voorschotfactuur " + advance.numberOrConcept() + " is verrekend op slotfactuur "
+                        + settlement.numberOrConcept() + (hint == null ? "" : hint));
         }
     }
 
@@ -395,7 +395,7 @@ public class SalesAdvanceBillingService {
             List<SalesOrder> live = standingAdvances(before.id());
             if (!live.isEmpty())
                 throw new BusinessRuleException("De klant en het land van offerte " + before.number() + " liggen vast zolang voorschotfactuur "
-                        + live.getFirst().number() + " bestaat");
+                        + live.getFirst().numberOrConcept() + " bestaat");
         }
     }
 
@@ -430,11 +430,11 @@ public class SalesAdvanceBillingService {
         SalesOrder quote = orders.findById(row.quoteId()).orElse(null);
         if (quote == null) return "Herstel eerst de offerte van dit voorschot.";
         SalesOrder invoice = liveInvoiceOf(quote.id());
-        if (invoice != null) return "Offerte " + quote.number() + " heeft intussen factuur " + invoice.number() + "; dit voorschot kan niet terug.";
+        if (invoice != null) return "Offerte " + quote.numberOrConcept() + " heeft intussen factuur " + invoice.numberOrConcept() + "; dit voorschot kan niet terug.";
         try {
             BigDecimal base = Money.money(sales.price(quote).totals().total());
             BigDecimal billed = billedExcl(liveAdvances(quote.id())).add(Money.money(sales.price(order).totals().total()));
-            if (billed.compareTo(base) > 0) return "Met dit voorschot zou meer gefactureerd worden dan offerte " + quote.number() + ".";
+            if (billed.compareTo(base) > 0) return "Met dit voorschot zou meer gefactureerd worden dan offerte " + quote.numberOrConcept() + ".";
         } catch (BusinessRuleException | NotFoundException incomplete) {
             return "Het voorschot kan niet meer tegen de offerte gecontroleerd worden. Maak een nieuw voorschot.";
         }

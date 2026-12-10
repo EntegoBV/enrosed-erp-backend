@@ -475,6 +475,53 @@ public record SalesOrder(
                 creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm);
     }
 
+    /** The same document under this number; a concept invoice or credit note gets its number only when it leaves. */
+    public SalesOrder withNumber(String value) {
+        if (java.util.Objects.equals(number, value)) return this;
+        return new SalesOrder(id, value, customerId, countryCode, orderDate, validUntil, status, incoterm,
+                paymentTerms, notes, markupMode, orderMarkupPct, extraDiscountPct,
+                extraDiscountLabel, portalToken, sentAt, viewedAt, viewCount, decidedAt,
+                signedByName, customerMessage, internalNotes, deliveryTerms, freight,
+                manualFreightEur, loadMode, palletProfile, maxPalletHeightCm,
+                freightPricingStrategy, freightRatePerCbmEur, freightCarrierId,
+                freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
+                goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
+                partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm);
+    }
+
+    /** The same document dated {@code date}, its due date moved by as many days, so the payment term stays the same. */
+    public SalesOrder withLeaveDate(LocalDate date) {
+        if (date == null || date.equals(orderDate)) return this;
+        LocalDate due = invoiceDueDate == null || orderDate == null ? invoiceDueDate
+                : invoiceDueDate.plusDays(java.time.temporal.ChronoUnit.DAYS.between(orderDate, date));
+        return new SalesOrder(id, number, customerId, countryCode, date, validUntil, status, incoterm,
+                paymentTerms, notes, markupMode, orderMarkupPct, extraDiscountPct,
+                extraDiscountLabel, portalToken, sentAt, viewedAt, viewCount, decidedAt,
+                signedByName, customerMessage, internalNotes, deliveryTerms, freight,
+                manualFreightEur, loadMode, palletProfile, maxPalletHeightCm,
+                freightPricingStrategy, freightRatePerCbmEur, freightCarrierId,
+                freightCarrierExtraEur, docType, due, paidAt, sourceQuoteId,
+                goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
+                partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm);
+    }
+
+    /** True for an invoice or credit note that has not left yet and so carries no number. */
+    public boolean awaitsNumber() {
+        return isClaimDocument() && (number == null || number.isBlank());
+    }
+
+    /** The number inside a sentence of our own ("Factuur (concept) aangemaakt") while a claim document has none yet. */
+    public String numberOrConcept() {
+        return number != null && !number.isBlank() ? number : "(concept)";
+    }
+
+    /** The number as a label on its own (activity log, lists): "Conceptfactuur" or "Conceptcreditnota" while it has none. */
+    public String numberOrConceptLabel() {
+        return number != null && !number.isBlank() ? number : isCreditNote() ? "Conceptcreditnota" : isInvoice() ? "Conceptfactuur" : "Concept";
+    }
+
     /** The same draft under this id: priced, as an unsaved draft of that stored document, like the document. */
     public SalesOrder withId(Long value) {
         if (java.util.Objects.equals(id, value)) return this;

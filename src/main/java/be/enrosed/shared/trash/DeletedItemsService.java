@@ -60,7 +60,7 @@ public class DeletedItemsService {
         Snapshot snapshot = salesSnapshot(order);
         PartnerContext context = order.isPartnerDeal() ? partnerContext(order) : null;
         var entry = entry("SALES", order.id(), order.isCreditNote() ? Type.CREDIT_NOTE : order.isInvoice() ? Type.INVOICE : Type.QUOTE,
-                order.number(), customerName(order.customerId()), order.status().name(), snapshot, order);
+                order.numberOrConceptLabel(), customerName(order.customerId()), order.status().name(), snapshot, order);
         entry.partnerContextJson = context == null ? null : write(context);
         entities.persist(entry);
         // Free a planned slot for a replacement, but remember its exact identity for safe restoration.
