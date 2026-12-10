@@ -1907,6 +1907,24 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   `per-day` (300), counted in memory; one question at a time server-wide.
   Migration `docs/migrations/2026-12-08/bank-ai-match-postgresql.sql`, in the
   Dockerfile and the runner.
+- **Factuur lezen met Claude** (2026-12-10, package
+  `be.enrosed.finance.reading`): `POST /api/invoice-reading` (admin,
+  multipart part `file`) sends one dropped PDF/JPEG/PNG/WEBP/GIF (sniffed via
+  `MediaUploadPolicy`, at most 20 MB) to Claude (`claude-opus-5-5`, effort
+  low, 4,096 tokens, 60 s, one retry, beta messages with a document or image
+  block and structured output `InvoiceReadingPrompt.Reading`) and returns the
+  printed fields (kind, supplier, number, dates, currency, totals, VAT rate
+  and regime, payment reference, references, description, category, paid,
+  confidence, notes), re-checked: amounts 2 decimals, enums outside their
+  list dropped (kind OTHER, confidence LOW), strings clamped, ISO dates and
+  codes only. `GET /api/invoice-reading/status` = `{available}`. Nothing is
+  stored, linked or booked: matching to Aan wie / container / bank line is
+  in the browser, saving is the popup's own button. Errors: 400 bad file,
+  409 not read (also when off), 429 above `per-hour` (60) / `per-day` (300),
+  counted in memory apart from the bank AI. Keys
+  `enrosed.finance.reading.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
+  `model`, `effort`, `base-url` Anthropic or this machine only). The log
+  line names kind, model, time and tokens, never content. No migration.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 
