@@ -42,8 +42,12 @@ import java.util.regex.Pattern;
 public final class MailChain {
     private MailChain() {}
 
-    /** The version of these rules: a row split by an older one is split again by the clean pass (chain_v). */
-    public static final int VERSION = 1;
+    /**
+     * The version of these rules: a row split by an older one is split again by the clean pass (chain_v). 2 (round 9
+     * fix, 2026-12-10): the earlier mails' parts count for "nothing lost" (EE-2), a mail of only files or a forward
+     * loses its signature (EE-6), Portuguese "Enviada:" and more Outlook mobile device lines.
+     */
+    public static final int VERSION = 2;
 
     public enum Kind { REPLY, FORWARD }
 
@@ -227,6 +231,9 @@ public final class MailChain {
             joined.append(line);
         }
         String one = (joined.isEmpty() ? all : joined).toString().replaceAll("\\s+", " ").strip();
+        /* A text that opens with an earlier mail has no words of its own for the row (round 9 fix, EE-6): a forward
+           without a note kept whole, Gmail's first words of one. The row shows its files or its subject then. */
+        if (opensWithEarlier(one)) return "";
         /* Gmail's first words run on into the earlier mail: cut where it starts, unless nothing would be left. */
         if (cutEarlier) {
             String head = one.length() > MailWords.MAX_LINE ? one.substring(0, MailWords.MAX_LINE) : one;
@@ -240,6 +247,29 @@ public final class MailChain {
             one = one.substring(comma + 1).strip();
         }
         return clip(one, PREVIEW_CHARS);
+    }
+
+    /* A header block's start written on one line ("Van: Jan <jan@x.example> Verzonden: …", "From: … Sent: …"). */
+    private static final Pattern HEADER_AT_START = Pattern.compile(
+            "^(?:from|van|de|von|da|kimden|od|από|发件人)\\s*[:：]\\s.{1,160}?\\s"
+                    + "(?:sent|date|verzonden|datum|envoyé|gesendet|enviado|enviada|data|inviato|gönderilen|gönderildi|tarih"
+                    + "|wysłano|αποστολή|στάλθηκε|发送时间)\\s*[:：]",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    /**
+     * Whether a text opens with an earlier mail instead of words of its own (round 9 fix, EE-6): a separator that names
+     * a forwarded or original message ("---------- Doorgestuurd bericht ---------", "-----Original Message-----",
+     * "Begin forwarded message:") or a header block ("Van: … Verzonden: …"). A row never shows such a line as the
+     * mail's words.
+     */
+    static boolean opensWithEarlier(String text) {
+        if (text == null || text.isBlank()) return false;
+        String head = ZERO_WIDTH.matcher(text.length() > 600 ? text.substring(0, 600) : text).replaceAll("")
+                .replace('\u00a0', ' ').replaceAll("\\s+", " ").strip();
+        String lower = head.toLowerCase(Locale.ROOT).replaceFirst("^[-_=—–*\\s]+", "");
+        for (String words : MailWords.FORWARDED) if (lower.startsWith(words)) return true;
+        for (String words : MailWords.ORIGINAL) if (lower.startsWith(words)) return true;
+        return HEADER_AT_START.matcher(head).find();
     }
 
     /**
@@ -1057,11 +1087,14 @@ public final class MailChain {
             boolean forward = kinds.get(0) == Kind.FORWARD;
 
             List<Line> own = lines.subList(0, cut);
+            /* A mail that carries a file or passes a mail on may have no own words at all (be-contract.md 3.1): its
+               signature comes off also when nothing stands above it (round 9 fix, EE-6). */
+            boolean emptyAllowed = hasFiles || forward;
             MailSignature.Found found = automated ? MailSignature.Found.NONE
-                    : MailSignature.find(own, fromHtml ? model.signatures : List.of());
+                    : MailSignature.find(own, fromHtml ? model.signatures : List.of(), emptyAllowed);
             List<Line> under = trailing < 0 ? List.of() : lines.subList(trailing, lines.size());
             String ownText = render(own, found, false);
-            if (ownText.isEmpty() && found.any()) {
+            if (ownText.isEmpty() && found.any() && !emptyAllowed) {
                 /* Never a signature or footer when nothing of the own words would remain. */
                 found = MailSignature.Found.NONE;
                 ownText = render(own, found, false);
@@ -1077,22 +1110,9 @@ public final class MailChain {
             String footer = found.footer(own);
             List<Part> parts = parts(drafts, kinds);
 
-            /* The old fields (be-contract.md 3.5): a reply folds the rest, a forward is content. */
-            String bodyText;
-            String quotedText;
-            String everything = wholeText();
-            if (forward) {
-                bodyText = everything;
-                quotedText = null;
-            } else {
-                String[] texts = oldTexts(cut);
-                bodyText = texts[0];
-                quotedText = texts[1];
-            }
-            boolean hasQuote = quotedText != null && !quotedText.isBlank();
-            if (!hasQuote) quotedText = null;
             String markedHtml = html;
             boolean rich = false;
+            boolean foldable = true;
             if (model != null) {
                 Node anchor = fromHtml ? cutAnchor(marks, cut) : null;
                 rich = rich(0, cut, found);
@@ -1103,13 +1123,33 @@ public final class MailChain {
                     markedHtml = model.document.body().html();
                 } else if (fromHtml) {
                     /* The cut could not be found in the HTML: nothing in it is marked or folded. */
-                    hasQuote = false;
+                    foldable = false;
                 }
             }
-            Result result = new Result(State.SPLIT, markedHtml, bodyText, quotedText, hasQuote, ownText,
+            /* The old fields (be-contract.md 3.5): a reply folds the rest, a forward is content. They come from the
+               plain part where it is found (D5). */
+            Result result = split(markedHtml, forward ? new String[] {wholeText(true), null} : oldTexts(cut, true),
+                    foldable, ownText, signature, footer, rich, parts);
+            String misplaced = placed(result, own, under, drafts);
+            if (misplaced != null) return whole(html, plain, State.WHOLE, "lost (" + misplaced + ")");
+            if (lossless(result)) return result;
+            if (fromHtml && plainLines != null) {
+                /* The plain part says less than the HTML in a place no earlier mail's part covers (a header block
+                   written otherwise, an earlier mail past the cap of the parts): the old texts come from the HTML, as for
+                   a mail without a plain part (D5's fallback), but only when that leaves no word of the plain part out. */
+                String[] htmlTexts = forward ? new String[] {wholeText(false), null} : oldTexts(cut, false);
+                Result fromTheHtml = split(markedHtml, htmlTexts, foldable, ownText, signature, footer, rich, parts);
+                if (lossless(fromTheHtml) && keepsPlain(fromTheHtml)) return fromTheHtml;
+            }
+            return whole(html, plain, State.WHOLE, "lost (check)");
+        }
+
+        /** A SPLIT result with the old texts {bodyText, quotedText}; foldable: the HTML's rest could be marked. */
+        private static Result split(String markedHtml, String[] texts, boolean foldable, String ownText,
+                                    String signature, String footer, boolean rich, List<Part> parts) {
+            String quotedText = texts[1] == null || texts[1].isBlank() ? null : texts[1];
+            return new Result(State.SPLIT, markedHtml, texts[0], quotedText, foldable && quotedText != null, ownText,
                     blankToNull(signature), blankToNull(footer), rich, parts, null);
-            if (!placed(result, own, under, drafts)) return whole(html, plain, State.WHOLE, "lost");
-            return checked(result);
         }
 
         /* ---------------------------------------------------------- no boundary */
@@ -1117,9 +1157,10 @@ public final class MailChain {
         private Result none() {
             List<Line> own = lines;
             if (automated) return whole(html, plain, State.WHOLE, null);
-            MailSignature.Found found = MailSignature.find(own, fromHtml ? model.signatures : List.of());
+            /* A mail of only files: its signature is no words of its own (round 9 fix, EE-6). */
+            MailSignature.Found found = MailSignature.find(own, fromHtml ? model.signatures : List.of(), hasFiles);
             String ownText = render(own, found, false);
-            if (ownText.isEmpty() && found.any()) {
+            if (ownText.isEmpty() && found.any() && !hasFiles) {
                 found = MailSignature.Found.NONE;
                 ownText = render(own, found, false);
             }
@@ -1132,8 +1173,9 @@ public final class MailChain {
             String bodyText = plainLines != null ? MailHtml.trimBlank(plain) : render(lines, MailSignature.Found.NONE, false);
             Result result = new Result(State.NONE, markedHtml, bodyText, null, false, ownText,
                     blankToNull(found.signature(own)), blankToNull(found.footer(own)), rich, List.of(), null);
-            if (!placed(result, own, List.of(), List.of())) return whole(html, plain, State.WHOLE, "lost");
-            return checked(result);
+            String misplaced = placed(result, own, List.of(), List.of());
+            if (misplaced != null) return whole(html, plain, State.WHOLE, "lost (" + misplaced + ")");
+            return lossless(result) ? result : whole(html, plain, State.WHOLE, "lost (check)");
         }
 
         /* ---------------------------------------------------------- the plain part tells where the HTML's boundary is */
@@ -1307,23 +1349,23 @@ public final class MailChain {
 
         /* ---------------------------------------------------------- the old fields */
 
-        /** The whole mail as text: the plain part when there is one, else the HTML's text. */
-        private String wholeText() {
-            if (plainLines != null) return MailHtml.trimBlank(plain);
+        /** The whole mail as text: the plain part when there is one (and plainAllowed), else the HTML's text. */
+        private String wholeText(boolean plainAllowed) {
+            if (plainLines != null && (plainAllowed || !fromHtml)) return MailHtml.trimBlank(plain);
             return render(lines, MailSignature.Found.NONE, false);
         }
 
         /**
          * bodyText and quotedText of a reply (be-build.md D5): the plain part cut at the place of the HTML's boundary when
-         * that place is found in it, else the HTML's text cut at its boundary.
+         * that place is found in it (and plainAllowed), else the HTML's text cut at its boundary.
          */
-        private String[] oldTexts(int cut) {
+        private String[] oldTexts(int cut, boolean plainAllowed) {
             if (!fromHtml) {
                 List<String> raw = rawPlain();
                 return new String[] {MailHtml.trimBlank(String.join("\n", raw.subList(0, cut))),
                         String.join("\n", raw.subList(cut, raw.size())).strip()};
             }
-            if (plainLines != null) {
+            if (plainLines != null && plainAllowed) {
                 int plainCut = plainCut(cut);
                 if (plainCut >= 0) {
                     List<String> raw = rawPlain();
@@ -1499,17 +1541,18 @@ public final class MailChain {
         /**
          * D10 per place, what the round-9 clients draw (be-contract.md 3.3): every line of the own part, and the writer's
          * lines under the quote, stands in ownText, signatureText or footerText; every line of an earlier mail stands in
-         * its part's text, up to the first part cut at the cap. False: the mail is answered WHOLE.
+         * its part's text, up to the first part cut at the cap. Null when every line has its place; else the place that
+         * misses one (for the log line, never a word of the mail): the mail is answered WHOLE.
          */
-        private boolean placed(Result result, List<Line> own, List<Line> under, List<Draft> drafts) {
-            if (!within(own, result.ownText(), result.signatureText(), result.footerText())) return false;
-            if (!within(under, result.ownText(), result.signatureText(), result.footerText())) return false;
+        private String placed(Result result, List<Line> own, List<Line> under, List<Draft> drafts) {
+            if (!within(own, result.ownText(), result.signatureText(), result.footerText())) return "own part";
+            if (!within(under, result.ownText(), result.signatureText(), result.footerText())) return "under the quote";
             List<Part> parts = result.parts();
             for (int index = 0; index < drafts.size() && index < parts.size(); index++) {
                 if (parts.get(index).truncated()) break;
-                if (!within(drafts.get(index).lines, parts.get(index).text())) return false;
+                if (!within(drafts.get(index).lines, parts.get(index).text())) return "part " + index;
             }
-            return true;
+            return null;
         }
 
         /** Every line with words of lines stands in one of texts (as the D10 check compares them). */
@@ -1537,14 +1580,44 @@ public final class MailChain {
 
         /**
          * D10: every non-blank line of the input (spaces collapsed, ">" marks off) stands in ownText, signatureText,
-         * footerText, quotedText or bodyText. When it does not, the mail is answered WHOLE.
+         * footerText, quotedText, bodyText or (round 9 fix, be-contract.md 3.3: "or in one of the earlier mails") the
+         * text of an earlier mail's part. When it does not, the caller answers the mail WHOLE.
+         *
+         * The parts count since the fix of EE-2: the old texts are the plain part's (D5), and a mail program writes
+         * its own rendering of the earlier mails there (Outlook leaves the quoted signatures and lists out, a link
+         * becomes "text<address>", a forwarded mail can be worded otherwise). The HTML's lines of those mails stand in
+         * their parts, which the round-9 clients draw (and the reader shows the HTML whole), but they stood in no old
+         * text, so every such mail fell back to WHOLE: the whole chain in one bubble, the complaint "mails onder elkaar".
          */
-        private Result checked(Result result) {
+        private boolean lossless(Result result) {
+            String[] texts = texts(result);
+            return covered(fromHtml ? lines : plainLines, texts, false);
+        }
+
+        /**
+         * Whether every line of the plain part stands in one of the result's texts (its parts included): the old
+         * texts may then come from the HTML without a word of the plain part going missing from what is stored. A
+         * link's target (<https://…>, <mailto:…>, [mailto:…]) and a picture's place ([cid:…]) that a plain part writes
+         * are no words of the mail.
+         */
+        private boolean keepsPlain(Result result) {
+            return plainLines == null || covered(plainLines, texts(result), true);
+        }
+
+        private static String[] texts(Result result) {
+            List<String> texts = new ArrayList<>(List.of(nullToEmpty(result.ownText()),
+                    nullToEmpty(result.signatureText()), nullToEmpty(result.footerText()), nullToEmpty(result.bodyText()),
+                    nullToEmpty(result.quotedText())));
+            for (Part part : result.parts()) texts.add(part.text());
+            return texts.toArray(new String[0]);
+        }
+
+        /** Every line with words of lines stands in one of texts (as D10 compares them). */
+        private static boolean covered(List<Line> lines, String[] texts, boolean withoutTargets) {
             Set<String> have = new HashSet<>();
             StringBuilder corpus = new StringBuilder();
-            for (String text : new String[] {result.ownText(), result.signatureText(), result.footerText(), result.bodyText(),
-                    result.quotedText()}) {
-                if (text == null) continue;
+            for (String text : texts) {
+                if (text == null || text.isEmpty()) continue;
                 for (Line line : plainLines(text)) {
                     String flat = checkFlat(line.text);
                     if (!flat.isEmpty()) have.add(flat);
@@ -1552,15 +1625,23 @@ public final class MailChain {
                 corpus.append(checkFlat(text)).append(' ');
             }
             String all = corpus.toString();
-            List<Line> source = fromHtml ? lines : plainLines;
-            for (Line line : source) {
-                String flat = checkFlat(line.text);
+            for (Line line : lines) {
+                String flat = checkFlat(withoutTargets ? TARGETS.matcher(line.text).replaceAll("") : line.text);
                 if (flat.isEmpty() || flat.matches("[-_=*~.·•]+") || have.contains(flat)) continue;
                 if (all.contains(flat)) continue;
-                return whole(html, plain, State.WHOLE, "lost");
+                return false;
             }
-            return result;
+            return true;
         }
+    }
+
+    /** What a plain part writes for a link's target or a picture, which the HTML has as markup, not as words. */
+    private static final Pattern TARGETS = Pattern.compile(
+            "<(?:https?://|mailto:)[^>\\s]{0,500}>|\\[(?:mailto:|cid:|https?://)[^\\]\\s]{0,500}]|\\bmailto:",
+            Pattern.CASE_INSENSITIVE);
+
+    private static String nullToEmpty(String text) {
+        return text == null ? "" : text;
     }
 
     /* ================================================================== the whole mail */

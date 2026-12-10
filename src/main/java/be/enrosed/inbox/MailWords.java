@@ -79,9 +79,9 @@ public final class MailWords {
         for (String word : List.of("from", "van", "de", "von", "da", "kimden", "od", "από", "发件人", "寄件者", "från", "fra",
                 "lähettäjä", "от")) map.put(word, Role.FROM);
         for (String word : List.of("sent", "date", "verzonden", "datum", "envoyé", "envoyé le", "gesendet", "gesendet am",
-                "enviado", "enviado el", "enviada em", "fecha", "data", "inviato", "gönderilen", "gönderildi", "tarih", "wysłano",
-                "αποστολή", "στάλθηκε", "ημερομηνία", "发送时间", "日期", "时间", "時間", "寄件日期", "skickat", "sendt", "dato",
-                "lähetetty", "päivämäärä", "отправлено", "дата")) map.put(word, Role.SENT);
+                "enviado", "enviado el", "enviada", "enviada em", "fecha", "data", "inviato", "gönderilen", "gönderildi",
+                "tarih", "wysłano", "αποστολή", "στάλθηκε", "ημερομηνία", "发送时间", "日期", "时间", "時間", "寄件日期", "skickat",
+                "sendt", "dato", "lähetetty", "päivämäärä", "отправлено", "дата")) map.put(word, Role.SENT);
         for (String word : List.of("to", "aan", "à", "a", "an", "para", "kime", "do", "προς", "收件人", "收件者", "till", "til",
                 "vastaanottaja", "кому")) map.put(word, Role.TO);
         for (String word : List.of("cc", "bcc", "cci", "cco", "ccn", "bilgi", "dw", "udw", "κοιν.", "κοιν", "抄送", "副本",
@@ -235,7 +235,8 @@ public final class MailWords {
      */
     private static final Pattern DEVICE_LEAD = Pattern.compile(
             "^(?:sent|get|download|verstuurd|verzonden|envoy[ée]|obtenir|t[ée]l[ée]charger|gesendet|von meinem|von meiner"
-                    + "|enviado|obtener|descargar|baixe|inviato|scarica|wysłane|wysłano|στάλθηκε|отправлено|skickat|sendt)(?![\\p{L}])",
+                    + "|enviado|obtener|descargar|baixe|obter|inviato|scarica|ottieni|wysłane|wysłano|pobierz|στάλθηκε|λήψη"
+                    + "|отправлено|skickat|sendt|获取|取得)(?![\\p{L}])",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     /** The verb a device line ends with in the languages that put it last ("Outlook für iOS beziehen", "iPhone'umdan gönderildi"). */
     private static final Pattern DEVICE_TRAIL = Pattern.compile(
@@ -250,7 +251,7 @@ public final class MailWords {
     private static final Set<String> DEVICE_GLUE = Set.copyOf(List.of("from", "my", "with", "via", "the", "on", "for", "using",
             "a", "an", "vanaf", "vanuit", "mijn", "met", "de", "mon", "ma", "depuis", "à", "partir", "d'", "von", "meinem",
             "meiner", "mit", "der", "desde", "mi", "do", "meu", "minha", "da", "dal", "mio", "mia", "z", "mojego", "mojej",
-            "από", "το", "с", "från", "min", "mitt", "fra", "mine"));
+            "από", "το", "του", "с", "från", "min", "mitt", "fra", "mine", "o", "aplikację", "aplikacji"));
 
     /**
      * A short line a mail program or phone writes under the text ("Sent from my iPhone", "Get Outlook for iOS", "Sent with

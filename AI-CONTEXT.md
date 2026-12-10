@@ -5108,8 +5108,8 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   answer, but contact lines right under a quoted question are, and automatic mail never has a signature there);
   `WHOLE` (automatic mail without a container; nothing left of a reply without files; the "nothing lost" check failed;
   any exception). INTERLEAVED and WHOLE take nothing off and leave the HTML as it came. "Nothing lost" is checked twice:
-  every input line stands in one of the texts, and every own line in ownText/signatureText/footerText and every
-  earlier-mail line in its part (what the clients draw).
+  every input line stands in one of the texts (the earlier mails' parts count since be-fix, contract 3.3), and every own
+  line in ownText/signatureText/footerText and every earlier-mail line in its part (what the clients draw).
 - **Old fields keep their meaning.** A reply: `bodyText`/`quotedText` from the plain part cut where the HTML's boundary
   line stands in it (the underscore line above it included), else from the HTML's text; `hasQuote` exactly when
   something folds. A forward is content: whole `bodyText`, `quotedText` null, no `data-inbox-quote`.
@@ -5125,7 +5125,7 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   no "PS", no line of three lower-case words with an end mark, so an order typed under "Bedankt!" stays). Legal
   footer: trailing paragraphs, the first of 120+ characters with two marker phrases of one language (overlapping
   phrases count once) after a signature or a contact line, three after only a closing. Never when no own words would
-  remain.
+  remain, except for a mail with a file or a forward (be-fix: own text "" then).
 - **`CleanStore`** (a `StoreListener`): keeps `in_reply_to`; on a store with new mail or a new body it matches the parts
   (`chain_json`: `mid`, `lm` local mail, `fc` oldest carrier of the same unmatched part = `repeat` for later ones; two
   parts are the same mail only when sender, date as written, subject and every word agree) by Message-ID (In-Reply-To,
@@ -5151,7 +5151,7 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   20 MB of HTML a minute, from the stored columns only; `POST /api/inbox/maintenance/clean {limit}` by hand;
   `GET /api/inbox/maintenance/clean?dry=n` numbers only; at every start while the pass is off one log line with the
   dry run of the newest 50. A refused row keeps its columns and becomes WHOLE; a kept translation goes only when the
-  own words differ from the old body text. A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
+  own words differ from the old own words (a row from before round 9: the old body text). A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
   as the plain part when that holds the start of what the old HTML folded (the whole plain part), else none (an
   HTML-only mail). `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
 - Checks live outside the repository (the round-9 work folder): the driver over the fixture mails, the walk section
@@ -5371,3 +5371,32 @@ answered last). Behind `INBOX_LEGS_ENABLED` (off until Emre says so) each mail s
 - **Rollback**: `docs/operations/gmail-inbox.md` section 15 (switch off, the pass until nothing is left, then the build;
   should an older build meet legs, its SQL moves the notes, tasks and outbox items of the rows it emptied to the row of
   the same Gmail conversation that holds the mails before it removes them, in one transaction that holds new mail back).
+
+## Inbox round 9: the fix round after the web review (be-fix, 2026-12-10)
+
+Faults the web review found against the merged backend, fixed in `r9/be-fix`.
+
+- **Long Outlook chains stayed WHOLE (EE-2, Emre's "Google wired ook soms mails onderelkaar")**. Cause: the "nothing
+  lost" check (D10) compared the HTML's lines with the old texts, which come from the plain part (D5), and a mail
+  program writes its own rendering of the earlier mails there (the quoted signatures and lists left out, a link as
+  `text<address>`, a forwarded mail worded otherwise). Every such mail fell back to WHOLE: greeting, signature, the
+  `Van:/Verzonden:` blocks and every quoted mail in one bubble. Now the earlier mails' parts count as a place (contract
+  3.3: "in one of the earlier mails"), so the split stands and keeps both renderings (the plain part in
+  `bodyText`/`quotedText`, the HTML's in the parts, the HTML whole in `body_html`). When the plain part says less than
+  the HTML outside the parts (a header block written otherwise, a part past the cap), the old texts come from the HTML
+  instead, but only when no word of the plain part goes missing that way (`keepsPlain`; a link target or a `[cid:]`
+  picture place is no word). Else WHOLE as before. The log's reason now says which place missed a line ("lost (own
+  part)", "lost (part 2)", "lost (check)"; never a word of the mail). Also: Portuguese Outlook's "Enviada:" is a header
+  label, and Outlook mobile's device lines in Portuguese, Italian, Polish, Greek and Chinese are signatures.
+- **`MailChain.VERSION` is 2**: the clean pass splits every stored body again (rows of version 1 included); a kept
+  translation stays when the own words did not change (a mail sent with "Vertaal" keeps the writer's Dutch). Run the
+  dry run, then the pass, after the deploy (`docs/operations/gmail-inbox.md` section 12).
+- **A row's words (EE-6)**: a mail that carries a file or passes a mail on may have no own words (contract 3.1); its
+  signature (a program's block, a `-- ` block, a device line, or an unmarked block of two or more contact lines with a
+  name on top and nothing above it) comes off, so an answer of only a file from the app reads `FILES` and a forward
+  without a note reads `SUBJECT` (or `FILES` when it carries files), never "Enrosed · preserved roses …". A text that
+  opens with an earlier mail (`MailChain.opensWithEarlier`: a forward or "original message" separator, a header block)
+  has no words for the row; `ChatClean.preview` reads stored words that open so again (from Gmail's first words).
+- Checks live outside the repository (`work/mail-r9/run/be-fix`): nested chains of every program and language
+  (`chains/make-chains.mjs` + `ChainsProbe`), the stored rows split again (`RowsProbe`), be-clean's offline checks and a
+  fuzz count of lines in no text (`FuzzLost`), the walk.

@@ -147,7 +147,10 @@ public class InboxCleanBackfill {
         for (Long id : ids) {
             InboxMessageEntity row = em.find(InboxMessageEntity.class, id);
             if (row == null || row.bodyFetchedAt == null) continue;
-            String before = row.bodyText;
+            /* What a kept translation was made of: the own words of a row an earlier splitter wrote (since round 9
+               Claude reads and translates ownText, and a mail sent with "Vertaal" keeps the writer's Dutch for its own
+               words), else the body text (a row stored before round 9). Unchanged words keep their translation. */
+            String before = row.chainV != null && row.ownText != null ? row.ownText : row.bodyText;
             MailChain.Result result = split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote, row.automated,
                     row.subject, row.hasAttachments);
             if (result.problem() != null) {

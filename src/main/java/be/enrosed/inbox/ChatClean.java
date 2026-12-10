@@ -275,7 +275,12 @@ public class ChatClean {
         if (newest == null) return new ChatCleanDtos.RowPreview("", "EMPTY");
         String text = newest.preview;
         String kind = newest.previewKind;
-        if (text == null || kind == null) {
+        /* Round 9 fix (EE-6): words an older rule kept that open with an earlier mail (a forward without a note) are no
+           words of the mail: read again from Gmail's first words, which then give the subject. The clean pass keeps the
+           right words from then on. */
+        boolean stale = text != null && ("TEXT".equals(kind) || KIND_LONG.equals(kind))
+                && MailChain.opensWithEarlier(text);
+        if (text == null || kind == null || stale) {
             Words words = words(null, newest.snippet, newest.subject, List::of, true);
             text = words.text();
             kind = words.kind();

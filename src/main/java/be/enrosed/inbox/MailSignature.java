@@ -49,10 +49,21 @@ final class MailSignature {
 
     /** The signature and footer of the own part (lines of the own part, the program's signature blocks of the whole HTML). */
     static Found find(List<MailChain.Line> own, List<MailChain.Box> boxes) {
+        return find(own, boxes, false);
+    }
+
+    /**
+     * emptyAllowed (round 9 fix, EE-6): the mail carries a file or passes a mail on, so it may hold no words of its
+     * own at all (be-contract.md 3.1: ownText "" for "a forward without a note, a mail that is only files"). A
+     * signature the mail program marks, a "-- " block or a device line then comes off also when nothing stands above
+     * it: an answer of only a file from the app is not its signature "Enrosed · preserved roses …" in the bubble and
+     * in the row.
+     */
+    static Found find(List<MailChain.Line> own, List<MailChain.Box> boxes, boolean emptyAllowed) {
         int end = own.size();
         int footer = footer(own, 2);
         int limit = footer >= 0 ? footer : end;
-        Found signature = signature(own, boxes, limit);
+        Found signature = signature(own, boxes, limit, emptyAllowed);
         if (footer >= 0) {
             /* A footer needs a signature or a contact line before it, or a closing and three marks: a last paragraph of
                the writer's own that says "vertrouwelijk en uitsluitend bestemd voor ons team" is not a disclaimer. */
@@ -65,11 +76,11 @@ final class MailSignature {
             if (!signed && closed) {
                 footer = footer(own, 3);
                 limit = footer >= 0 ? footer : end;
-                signature = signature(own, boxes, limit);
+                signature = signature(own, boxes, limit, emptyAllowed);
             } else if (!signed) {
                 footer = -1;
             }
-            if (footer < 0) signature = signature(own, boxes, end);
+            if (footer < 0) signature = signature(own, boxes, end, emptyAllowed);
         }
         if (signature.signatureStart < 0 && footer < 0) return Found.NONE;
         return new Found(signature.box, signature.signatureStart, signature.signatureEnd, footer, signature.delimiter);
@@ -77,19 +88,21 @@ final class MailSignature {
 
     /* ------------------------------------------------------------------ the signature (D6) */
 
-    private static Found signature(List<MailChain.Line> own, List<MailChain.Box> boxes, int limit) {
-        Found found = marked(own, boxes, limit);
+    private static Found signature(List<MailChain.Line> own, List<MailChain.Box> boxes, int limit,
+                                   boolean emptyAllowed) {
+        Found found = marked(own, boxes, limit, emptyAllowed);
         if (found != null) return found;
-        found = delimited(own, limit);
+        found = delimited(own, limit, emptyAllowed);
         if (found != null) return found;
-        found = device(own, limit);
+        found = device(own, limit, emptyAllowed);
         if (found != null) return found;
         found = contact(own, limit);
+        if (found == null && emptyAllowed) found = bare(own, limit);
         return found != null ? found : Found.NONE;
     }
 
     /** Rule 1: a block the sender's mail program marks as its signature (with a "-- " block right before it). */
-    private static Found marked(List<MailChain.Line> own, List<MailChain.Box> boxes, int limit) {
+    private static Found marked(List<MailChain.Line> own, List<MailChain.Box> boxes, int limit, boolean emptyAllowed) {
         if (boxes == null || boxes.isEmpty()) return null;
         List<MailChain.Box> inside = new ArrayList<>();
         for (MailChain.Box box : boxes) if (box.start() < limit && box.end() > box.start()) inside.add(box);
@@ -109,18 +122,18 @@ final class MailSignature {
                 if (later.start() > end + 1) break;
                 end = Math.max(end, Math.min(later.end(), limit));
             }
-            if (!words(own, 0, start)) return null;
+            if (!emptyAllowed && !words(own, 0, start)) return null;
             return new Found(box, start, end, -1, -1);
         }
         return null;
     }
 
     /** Rule 2: a line that is "-- " or "--"; the signature is what follows it. */
-    private static Found delimited(List<MailChain.Line> own, int limit) {
+    private static Found delimited(List<MailChain.Line> own, int limit, boolean emptyAllowed) {
         for (int index = limit - 1; index >= 0; index--) {
             String text = own.get(index).text.strip();
             if (!"--".equals(text)) continue;
-            if (!words(own, 0, index) || !words(own, index + 1, limit)) return null;
+            if ((!emptyAllowed && !words(own, 0, index)) || !words(own, index + 1, limit)) return null;
             if (count(own, index + 1, limit) > MAX_SIGNATURE_LINES) return null;
             return new Found(null, index + 1, limit, -1, index);
         }
@@ -131,7 +144,7 @@ final class MailSignature {
      * Rule 3: device lines ("Verstuurd vanaf mijn iPhone", "Get Outlook for iOS") at the very end of the own part: the
      * last lines with text, nothing after them but another device line or a bare link (at most three lines together).
      */
-    private static Found device(List<MailChain.Line> own, int limit) {
+    private static Found device(List<MailChain.Line> own, int limit, boolean emptyAllowed) {
         int found = -1;
         int seen = 0;
         for (int index = Math.min(limit, own.size()) - 1; index >= 0 && seen < 3; index--) {
@@ -144,7 +157,7 @@ final class MailSignature {
             }
             if (!linkOnly(line.text)) break;
         }
-        if (found < 0 || !words(own, 0, found)) return null;
+        if (found < 0 || (!emptyAllowed && !words(own, 0, found))) return null;
         return new Found(null, found, limit, -1, -1);
     }
 
@@ -194,6 +207,32 @@ final class MailSignature {
         }
         if (!reach) return null;
         return new Found(null, filled.get(at), limit, -1, -1);
+    }
+
+    /**
+     * Round 9 fix (EE-6), only for a mail that carries a file or passes a mail on (emptyAllowed): its own part is
+     * nothing but a signature block that no program marked and no closing introduces (Outlook writes its signature under
+     * an empty forward or an answer of only a file): 2 to 15 lines, the first a name, none a sentence, a closing or
+     * longer than 120 characters, and at least two that say how to reach someone. Its words are then no words of the
+     * mail (the row shows the files or the subject), and they stay in signatureText.
+     */
+    private static Found bare(List<MailChain.Line> own, int limit) {
+        List<Integer> filled = new ArrayList<>();
+        for (int index = 0; index < Math.min(limit, own.size()); index++) {
+            if (!own.get(index).blank()) filled.add(index);
+        }
+        if (filled.size() < 2 || filled.size() > 15) return null;
+        String first = own.get(filled.get(0)).text;
+        if (!MailWords.nameLine(first) || MailWords.contactLine(first)) return null;
+        int reach = 0;
+        for (int index : filled) {
+            String text = own.get(index).text;
+            if (text.length() > 120 || sentence(text) || MailWords.closing(text) || text.strip().endsWith("?")) {
+                return null;
+            }
+            if (MailWords.contactLine(text)) reach++;
+        }
+        return reach >= 2 ? new Found(null, filled.get(0), limit, -1, -1) : null;
     }
 
     /** The first line of a signature block: a name ("Anna Peeters", "Bloemenhuis Peeters") or a contact line. */

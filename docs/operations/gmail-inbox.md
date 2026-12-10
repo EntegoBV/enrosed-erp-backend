@@ -178,6 +178,12 @@ mail the state before and after, the length of the own words before and after an
 nothing waits (`left: 0`). `POST /api/inbox/maintenance/clean` with `{"limit": 200}` does a batch by hand.
 `INBOX_CLEAN_BACKFILL=false` stops the pass where it is.
 
+A newer cleaner splits again what an older one wrote: the pass takes every stored body whose version (`chain_v`) is
+older. Version 2 (2026-12-10, after the review of the new mail app: long Outlook answers no longer stay one block with
+every earlier mail and signature in it; an answer of only a file no longer reads as the signature) needs the same steps
+after its deploy: the dry run (`GET /api/inbox/maintenance/clean?dry=20`), then `INBOX_CLEAN_BACKFILL=true` until
+`left: 0`, then the variable off again. A kept translation stays when the words did not change.
+
 ## 13. Pictures and PDFs as thumbnails (round 9)
 
 The mail app shows pictures and the first page of PDFs as small previews. The first time a preview is asked, the
