@@ -47,7 +47,8 @@ public class TicaProductListExport {
         for (var level : entities.createQuery("from StockLevelEntity s where s.locationId = :point", StockLevelEntity.class)
                 .setParameter("point", locationId).getResultList()) {
             levels.put(level.productId, level);
-            if (level.quantity > 0 || (level.loosePieces != null && level.loosePieces > 0)) ids.add(level.productId);
+            if (level.quantity > 0 || (level.quantity == 0 && level.loosePieces != null && level.loosePieces > 0))
+                ids.add(level.productId);
         }
         Map<Long, ProductTicaLocationPriceEntity> localPrices = new HashMap<>();
         for (var price : entities.createQuery("""
@@ -58,7 +59,8 @@ public class TicaProductListExport {
             localPrices.put(price.productId, price);
             if (!price.inherited) ids.add(price.productId);
         }
-        if (selected != null) ids = selected;
+        if (selected == null) addPreviouslyStocked(locationId, ids);
+        else ids = selected;
         if (ids.isEmpty()) throw emptyAssortment();
         // Fetch the translated names in the product query; load photo metadata separately in bulk.
         var textGraph = entities.createEntityGraph(ProductEntity.class);
@@ -75,11 +77,14 @@ public class TicaProductListExport {
 
         Map<Long, Labels> labels = new HashMap<>();
         for (var item : entities.createQuery("""
-                select p.id, f.name, coalesce(c.name, f.categoryName)
+                select p.id, coalesce(nullif(trim(nl.name), ''), nullif(trim(en.name), ''), f.name),
+                       coalesce(c.name, f.categoryName)
                 from ProductEntity p left join ProductFamilyEntity f on f.id = p.familyId
+                left join f.texts nl on nl.language = :dutch left join f.texts en on en.language = :english
                 left join CategoryEntity c on c.id = p.categoryId
                 where p.id in :ids
-                """, Labels.class).setParameter("ids", ids).getResultList()) {
+                """, Labels.class).setParameter("dutch", Language.NL).setParameter("english", Language.EN)
+                .setParameter("ids", ids).getResultList()) {
             labels.put(item.productId(), item);
         }
         Map<Long, ProductChannelPriceEntity> general = new HashMap<>();
@@ -120,9 +125,32 @@ public class TicaProductListExport {
                 rows, thumbnails);
     }
 
+    private void addPreviouslyStocked(long locationId, Set<Long> ids) {
+        // The before-balance is after minus delta. This also covers a seeded balance whose only movement
+        // is the final sale/transfer; a zero-to-zero count and a negative balance's loose remainder do not qualify.
+        // Damage reported on arrival is a note against the receipt, without a deduction from the shelf.
+        ids.addAll(entities.createQuery("""
+                select distinct m.productId from StockMovementEntity m where m.locationId = :point and (
+                    m.quantityAfter > 0 or (m.quantityAfter = 0 and coalesce(m.loosePiecesAfter, 0) > 0)
+                    or ((m.quantityAfter > m.delta or (m.quantityAfter = m.delta and
+                          coalesce(m.loosePiecesAfter, 0) > coalesce(m.looseDelta, 0)))
+                        and (m.kind <> 'DAMAGED' or m.purchaseOrderId is not null or not exists (
+                            select 1 from PurchaseOrderLineEntity line where line.productId = m.productId
+                            and line.order.receivingLocationId = :point and line.order.number = m.reference
+                            and line.damagedQuantity > 0))))
+                """, Long.class).setParameter("point", locationId).getResultList());
+        // Booked counts can outlive an ordinary editable ledger line; open counts are only drafts.
+        ids.addAll(entities.createQuery("""
+                select distinct line.productId from StockCountLineEntity line
+                join StockCountEntity sheet on sheet.id = line.countId
+                where sheet.locationId = :point and sheet.status = 'GEBOEKT' and line.bookedAt is not null
+                and (line.bookedQuantity > 0 or line.liveAtBooking > 0)
+                """, Long.class).setParameter("point", locationId).getResultList());
+    }
+
     private static UnprocessableBusinessRuleException emptyAssortment() {
         return new UnprocessableBusinessRuleException(
-                "Dit verkooppunt heeft geen producten met voorraad of een eigen TICA-prijs. Kies zelf producten.");
+                "Dit verkooppunt heeft geen producten met huidige of eerdere voorraad of een eigen TICA-prijs. Kies zelf producten.");
     }
 
     private static String priceUnit(ProductChannelPriceService.Price price, Packaging pack) {
