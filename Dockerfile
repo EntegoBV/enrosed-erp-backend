@@ -163,6 +163,10 @@ COPY docs/migrations/2026-11-26/sales-order-pallet-spill-postgresql.sql ./migrat
 COPY docs/migrations/2026-11-26/catalog-export-load-basis-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-07/inbox-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-08/inbox-round7-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-10/product-tica-location-prices-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-10/product-tica-price-sales-points-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-10/product-sku-codes-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-10/sales-load-record-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/inbox-round9-clean-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/inbox-round9-send-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/inbox-round9-fast-postgresql.sql ./migrations/

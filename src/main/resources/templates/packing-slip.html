@@ -106,6 +106,31 @@
 
     .nowrap { white-space: nowrap; }
     .product-code { color: #736b65; }
+
+    /* "Per pallet een blad" (2026-12-10): an overview on the first page, then every pallet on a page of its own,
+       stuck on the pallet: its head must read from a few metres away. */
+    .overview-title { margin-top: 16px; color: #7a2036; font-size: 13pt; font-weight: bold; }
+    table.pallet.overview td.unit-name { font-weight: bold; }
+    .unit-page { page-break-before: always; }
+    .unit-head {
+      padding: 12px 14px 14px; color: #ffffff; background: #7a2036; border-top: 4px solid #c9a45c;
+      page-break-inside: avoid;
+    }
+    .unit-big { font-size: 40pt; font-weight: bold; line-height: 1.12; }
+    .unit-pos { margin-top: 4px; color: #f4dfac; font-size: 26pt; font-weight: bold; line-height: 1.15; }
+    table.unit-facts {
+      width: 100%; margin-top: 10px; border-collapse: separate; border-spacing: 0 0;
+      background: #f7f1e8; border-top: 2px solid #c9a45c; page-break-inside: avoid;
+    }
+    table.unit-facts td { padding: 9px 12px; vertical-align: top; }
+    .unit-order { font-size: 22pt; font-weight: bold; line-height: 1.15; }
+    .unit-customer { margin-top: 3px; font-size: 14pt; font-weight: bold; line-height: 1.25; }
+    .unit-load { font-size: 14pt; font-weight: bold; line-height: 1.3; }
+    .unit-meta { margin-top: 3px; font-size: 11pt; line-height: 1.35; }
+    .unit-foot {
+      margin-top: 14px; padding: 8px 12px; border: 2px solid #7a2036; color: #7a2036;
+      font-size: 12pt; font-weight: bold; text-align: center; page-break-inside: avoid;
+    }
   </style>
 </head>
 <body>
@@ -153,11 +178,143 @@
   </tr>
 </table>
 
+{#fragment id=itemrow rendered=false}
+      <tr class="{#if alt}alt{/if}">
+        <td>
+          <div class="product-name">{item.description}</div>
+          {#if showOuterCarton || showBarcode}<div class="product-details">
+            {#if showBarcode}{#if item.barcode}<span class="product-detail"><b>EAN:</b> {item.barcode}</span>{/if}{/if}
+            {#if showOuterCarton}<span class="product-detail"><b>{t.catalogCarton}:</b>
+              {#if item.outerCartonDimensions}<span class="nowrap">{item.outerCartonDimensions}</span>{/if}
+              {#if item.cartonContentsText} · <span class="nowrap">{item.cartonContentsText}</span>{#else if item.piecesPerOuterCarton} · <span class="nowrap">{item.piecesPerOuterCarton} {t.piecesPerCarton}</span>{/if}
+              {#if item.outerCartonVolume} · <span class="nowrap">{item.outerCartonVolume}</span>{/if}
+              {#if item.outerCartonWeight} · <span class="nowrap">{item.outerCartonWeight}</span>{/if}
+              {#if showBarcode}{#if item.outerCartonBarcode}<br/><span class="product-code">EAN {item.outerCartonBarcode}</span>{/if}{/if}
+            </span>{/if}
+          </div>{/if}
+        </td>
+        <td class="r">{item.cartons}</td>
+        <td class="r nowrap">{#if item.quantityText}{item.quantityText}{#else}{item.pieces}{/if}</td>
+      </tr>
+{/fragment}
+{#if perPallet}
+
+<div class="overview-title">{t.overview}</div>
+<table class="pallet overview">
+  <thead>
+    <tr class="column-head"><th>{loadUnits}</th><th>{t.loadType}</th><th class="r">{t.loadHeight}</th><th class="r">{t.cartons}</th><th class="r">{t.productCount}</th></tr>
+  </thead>
+  <tbody>
+  {#for pallet in slip.pallets}
+    <tr class="{#if pallet_even}alt{/if}">
+      <td class="unit-name">{pallet.heading}</td>
+      <td>{#if pallet.type}{pallet.type}{#else}-{/if}</td>
+      <td class="r nowrap">{#if pallet.heightCm}{pallet.heightCm} cm{#else}-{/if}</td>
+      <td class="r">{pallet.cartons}</td>
+      <td class="r">{pallet.items.size}</td>
+    </tr>
+  {/for}
+  {#if slip.loose}
+    <tr>
+      <td class="unit-name">{notOnLoad}</td>
+      <td>-</td>
+      <td class="r">-</td>
+      <td class="r">{slip.looseCartonCount}</td>
+      <td class="r">{slip.loose.size}</td>
+    </tr>
+  {/if}
+  </tbody>
+</table>
+
+<table class="totals">
+  <tr>
+    <td class="summary">{t.loadCheck}</td>
+    <td class="r total-value">{slip.totalCartons} {t.cartons}{#if slip.totalQuantityText} · {slip.totalQuantityText}{/if} · {slip.pallets.size} {loadUnits}</td>
+  </tr>
+</table>
+
+<table class="sign">
+  <tr>
+    <td><div class="sign-line">{t.loadedByDate}</div></td>
+    <td><div class="sign-line">{t.receivedByDate}</div></td>
+  </tr>
+</table>
+
+{#for pallet in slip.pallets}
+<div class="unit-page">
+  <div class="unit-head">
+    {#if pallet.ownName}<div class="unit-big">{pallet.ownName}</div><div class="unit-pos">{pallet.position}</div>
+    {#else}<div class="unit-big">{pallet.heading}</div>{/if}
+  </div>
+  <table class="unit-facts">
+    <tr>
+      <td>
+        <span class="label">{t.packingSlip}</span>
+        <div class="unit-order">{slip.order.number}</div>
+        {#if slip.customer}<div class="unit-customer">{slip.customer.company}</div>
+        <div class="unit-meta">{#if slip.customer.contact}{slip.customer.contact}<br/>{/if}{#if slip.customer.city}{slip.customer.postalCode} {slip.customer.city}{/if}{#if slip.customer.countryCode} ({slip.customer.countryCode}){/if}</div>{/if}
+      </td>
+      <td class="r">
+        <span class="label">{t.contents}</span>
+        <div class="unit-load">{pallet.cartons} {t.cartons}{#if pallet.quantityText}<br/>{pallet.quantityText}{/if}</div>
+        <div class="unit-meta">{#if pallet.type}{pallet.type}{/if}{#if pallet.type && pallet.heightCm} · {/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</div>
+      </td>
+    </tr>
+  </table>
+  <table class="pallet">
+    <thead>
+      <tr class="pallet-title">
+        <th colspan="3">{pallet.heading}
+          <span class="pallet-sub"> - {slip.order.number}</span>
+        </th>
+      </tr>
+      <tr class="column-head"><th>{t.description}</th><th class="r">{t.cartons}</th><th class="r">{t.quantity}</th></tr>
+    </thead>
+    <tbody>
+    {#for item in pallet.items}
+      {#include $itemrow item=item alt=item_even /}
+    {/for}
+    </tbody>
+  </table>
+  <div class="unit-foot">{onlyThisUnit}</div>
+</div>
+{/for}
+
+{#if slip.loose}
+<div class="unit-page">
+  <div class="unit-head"><div class="unit-big">{notOnLoad}</div></div>
+  <table class="unit-facts">
+    <tr>
+      <td>
+        <span class="label">{t.packingSlip}</span>
+        <div class="unit-order">{slip.order.number}</div>
+        {#if slip.customer}<div class="unit-customer">{slip.customer.company}</div>{/if}
+      </td>
+      <td class="r">
+        <span class="label">{t.contents}</span>
+        <div class="unit-load">{slip.looseCartonCount} {t.cartons}</div>
+      </td>
+    </tr>
+  </table>
+  <table class="pallet">
+    <thead>
+      <tr class="column-head"><th>{t.description}</th><th class="r">{t.cartons}</th><th class="r">{t.quantity}</th></tr>
+    </thead>
+    <tbody>
+    {#for item in slip.loose}
+      {#include $itemrow item=item alt=item_even /}
+    {/for}
+    </tbody>
+  </table>
+</div>
+{/if}
+
+{#else}
 {#for pallet in slip.pallets}
   <table class="pallet">
     <thead>
       <tr class="pallet-title">
-        <th colspan="3">{pallet.label}
+        <th colspan="3">{pallet.heading}
           <span class="pallet-sub"> - {pallet.type}{#if pallet.heightCm} · {pallet.heightCm} cm {t.height}{/if}</span>
         </th>
       </tr>
@@ -232,6 +389,8 @@
     <td><div class="sign-line">{t.receivedByDate}</div></td>
   </tr>
 </table>
+
+{/if}
 
 </body>
 </html>

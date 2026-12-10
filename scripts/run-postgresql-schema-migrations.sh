@@ -189,6 +189,10 @@ exec psql \
     --file=/app/migrations/catalog-export-load-basis-postgresql.sql \
     --file=/app/migrations/inbox-postgresql.sql \
     --file=/app/migrations/inbox-round7-postgresql.sql \
+    --file=/app/migrations/product-tica-location-prices-postgresql.sql \
+    --file=/app/migrations/product-sku-codes-postgresql.sql \
+    --file=/app/migrations/product-tica-price-sales-points-postgresql.sql \
+    --file=/app/migrations/sales-load-record-postgresql.sql \
     --file=/app/migrations/inbox-round9-clean-postgresql.sql \
     --file=/app/migrations/inbox-round9-send-postgresql.sql \
     --file=/app/migrations/inbox-round9-fast-postgresql.sql \

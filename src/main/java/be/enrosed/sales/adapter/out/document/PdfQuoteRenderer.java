@@ -856,6 +856,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 /* A Deense kar's slip counts karren and names what is on none of them; a pallet's as always. */
                 .data("loadUnits", text.get(kar ? "karren" : "pallets"))
                 .data("notOnLoad", text.get(kar ? "notOnKar" : "notOnPallet"))
+                /* "Per pallet een blad": an overview, then a page per pallet; without any pallet the usual slip. */
+                .data("perPallet", options.packingSlipPerPallet() && slip.pallets() != null && !slip.pallets().isEmpty())
+                .data("onlyThisUnit", text.get(kar ? "onlyThisKar" : "onlyThisPallet"))
                 .data("showOuterCarton", options.showOuterCarton())
                 .data("showBarcode", options.showBarcode())
                 .render();

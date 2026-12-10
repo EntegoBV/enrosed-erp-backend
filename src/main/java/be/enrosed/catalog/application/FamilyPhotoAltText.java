@@ -19,7 +19,7 @@ import java.util.List;
  * generated alt keeps strict website builds exact without nine hand-written alts per photo.
  */
 public final class FamilyPhotoAltText {
-    static final String COLOUR_SEPARATOR = " — ";
+    private static final String NAME_SEPARATOR = " - ";
 
     private FamilyPhotoAltText() {}
 
@@ -39,7 +39,7 @@ public final class FamilyPhotoAltText {
             /* Only an exact colour may join an exact name; a borrowed colour would mislabel it. */
             String colour = exactColour(variant, requested);
             return new LanguageFallback.Resolved<>(
-                    colour == null ? familyName : familyName + COLOUR_SEPARATOR + colour, requested);
+                    withColour(familyName, colour), requested);
         }
 
         LanguageFallback.Resolved<String> fallbackAlt = LanguageFallback.text(
@@ -56,9 +56,14 @@ public final class FamilyPhotoAltText {
                 ? new LanguageFallback.Resolved<>(null, null)
                 : LanguageFallback.text(variant.texts, requested, text -> text.language,
                         text -> text.colour, variant.colour);
-        return new LanguageFallback.Resolved<>(blank(colour.value())
-                ? name.value() : name.value() + COLOUR_SEPARATOR + colour.value(),
-                name.sourceLanguage());
+        return new LanguageFallback.Resolved<>(withColour(name.value(), colour.value()), name.sourceLanguage());
+    }
+
+    private static String withColour(String familyName, String colour) {
+        if (blank(colour)) return familyName;
+        return familyName.contains(NAME_SEPARATOR)
+                ? familyName + " (" + colour + ")"
+                : familyName + NAME_SEPARATOR + colour;
     }
 
     private static String exactFamilyName(ProductFamilyEntity family, Language requested) {

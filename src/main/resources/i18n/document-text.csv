@@ -293,3 +293,12 @@ karren;Karren;Chariots CC;CC trolleys;CC-Container;Carros CC;Wózki CC;Carros CC
 karType;Deense kar;Chariot danois (CC);Danish trolley (CC);CC-Container;Carro danés (CC);Wózek duński (CC);Carro dinamarquês (CC);Danimarka arabası (CC);Δανέζικο καρότσι (CC)
 notOnKar;Niet op een kar;Hors chariot;Not on a trolley;Nicht im CC-Container;Sin carro;Poza wózkiem;Fora do carro;Arabaya yerleştirilmemiş;Εκτός καροτσιού
 portalKarrenShort;kar(ren);chariot(s) CC;CC trolley(s);CC-Container;carro(s) CC;wózki CC;carro(s) CC;CC arabası;καρότσια CC
+palletOf;Pallet %s van %s;Palette %s sur %s;Pallet %s of %s;Palette %s von %s;Palé %s de %s;Paleta %s z %s;Palete %s de %s;Palet %s / %s;Παλέτα %s από %s
+karOf;Kar %s van %s;Chariot %s sur %s;Trolley %s of %s;CC-Container %s von %s;Carro %s de %s;Wózek %s z %s;Carro %s de %s;Araba %s / %s;Καρότσι %s από %s
+unitPosition;%s van %s;%s sur %s;%s of %s;%s von %s;%s de %s;%s z %s;%s de %s;%s / %s;%s από %s
+onlyThisPallet;Alleen de inhoud van deze pallet.;Uniquement le contenu de cette palette.;Only the contents of this pallet.;Nur der Inhalt dieser Palette.;Solo el contenido de este palé.;Tylko zawartość tej palety.;Apenas o conteúdo desta palete.;Yalnızca bu paletin içeriği.;Μόνο το περιεχόμενο αυτής της παλέτας.
+onlyThisKar;Alleen de inhoud van deze kar.;Uniquement le contenu de ce chariot.;Only the contents of this trolley.;Nur der Inhalt dieses CC-Containers.;Solo el contenido de este carro.;Tylko zawartość tego wózka.;Apenas o conteúdo deste carro.;Yalnızca bu arabanın içeriği.;Μόνο το περιεχόμενο αυτού του καροτσιού.
+overview;Overzicht;Aperçu;Overview;Übersicht;Resumen;Przegląd;Resumo;Genel bakış;Επισκόπηση
+loadType;Type;Type;Type;Typ;Tipo;Typ;Tipo;Tür;Τύπος
+loadHeight;Hoogte;Hauteur;Height;Höhe;Altura;Wysokość;Altura;Yükseklik;Ύψος
+productCount;Producten;Produits;Products;Produkte;Productos;Produkty;Produtos;Ürünler;Προϊόντα

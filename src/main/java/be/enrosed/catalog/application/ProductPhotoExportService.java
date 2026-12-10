@@ -14,6 +14,7 @@ import be.enrosed.catalog.application.ProductPhotoExport.Request;
 import be.enrosed.catalog.application.ProductPhotoExport.Scope;
 import be.enrosed.catalog.application.ProductPhotoExport.Source;
 import be.enrosed.catalog.application.port.out.PhotoStorage;
+import be.enrosed.catalog.application.port.out.ProductRepository;
 import be.enrosed.catalog.domain.CatalogChannel;
 import be.enrosed.catalog.domain.Category;
 import be.enrosed.catalog.domain.Photo;
@@ -40,6 +41,7 @@ import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -74,7 +76,7 @@ public class ProductPhotoExportService {
     /** Dates and times in the export are Belgian local time, whatever the server's zone. */
     static final ZoneId ZONE = ZoneId.of("Europe/Brussels");
 
-    private final ProductService products;
+    private final ProductRepository products;
     private final CatalogDaos.Products productRows;
     private final CanonicalCatalogDaos.Families families;
     private final CategoryService categories;
@@ -85,7 +87,7 @@ public class ProductPhotoExportService {
     private final PhotoExportTokenStore tokens;
 
     public ProductPhotoExportService(
-            ProductService products,
+            ProductRepository products,
             CatalogDaos.Products productRows,
             CanonicalCatalogDaos.Families families,
             CategoryService categories,
@@ -151,9 +153,15 @@ public class ProductPhotoExportService {
         Map<Long, Category> categoryById = categories.list().stream()
                 .collect(Collectors.toMap(Category::id, Function.identity()));
 
-        List<Product> selected = overviewOrder.sort(products.list().stream()
+        List<Product> candidates = request.scope() == Scope.SELECTED
+                ? products.findAllById(request.productIds()) : products.findAll();
+        List<Product> selected = overviewOrder.sort(candidates.stream()
                 .filter(product -> inScope(product, request.scope(), familyById))
                 .toList());
+        if (request.scope() == Scope.SELECTED && selected.size() != request.productIds().size()) {
+            throw new UnprocessableBusinessRuleException(
+                    "Een gekozen product bestaat niet meer of is een demoproduct. Controleer je selectie.");
+        }
 
         Map<Long, List<ProductFamilyPhotoEntity>> websiteImagesByFamily = new HashMap<>();
         PhotoExportNames.Unique folders = new PhotoExportNames.Unique();
@@ -215,17 +223,17 @@ public class ProductPhotoExportService {
                 continue;
             }
             String folder = root + product.folder() + "/";
-            directory(zip, folder, stamp);
             List<FileEntry> files = new ArrayList<>(product.files().size());
             for (FileEntry file : product.files()) {
                 byte[] bytes = original(file);
                 if (bytes == null) continue;
+                if (files.isEmpty()) directory(zip, folder, stamp);
                 stored(zip, folder + file.name(), bytes, stamp);
                 files.add(file);
                 photoCount++;
                 photoBytes += bytes.length;
             }
-            written.add(new ProductEntry(product.folder(), product.sku(), product.name(),
+            written.add(new ProductEntry(files.isEmpty() ? null : product.folder(), product.sku(), product.name(),
                     product.colour(), product.size(), product.series(), product.category(),
                     product.dimensions(), product.packaging(), product.carton(),
                     product.pieceEan(), product.outerItf(), files));
@@ -249,7 +257,7 @@ public class ProductPhotoExportService {
     static boolean inScope(Product product, Scope scope, Map<Long, ProductFamilyEntity> families) {
         if (product.demo()) return false;
         return switch (scope) {
-            case ALL -> true;
+            case ALL, SELECTED -> true;
             case ACTIVE -> product.active();
             case WEBSITE -> product.active() && websitePublished(product, families);
         };
@@ -265,6 +273,7 @@ public class ProductPhotoExportService {
     private List<FileEntry> files(Product product, ProductEntity row, ProductFamilyEntity family,
                                   List<ProductEntity> members, PhotoSelection selection,
                                   Map<Long, List<ProductFamilyPhotoEntity>> websiteImagesByFamily) {
+        if (selection == PhotoSelection.CATALOGUE) return catalogueFiles(product, row, family, members);
         Map<Long, ProductFamilyPhotoEntity> familyPhotos = family == null ? Map.of()
                 : family.photos.stream().filter(image -> image.id != null)
                         .collect(Collectors.toMap(image -> image.id, Function.identity(), (a, b) -> a));
@@ -314,6 +323,45 @@ public class ProductPhotoExportService {
         return arrange(carousel, website, lead == null ? null : lead.id(), selection);
     }
 
+    /** Only explicit catalogue assignments. PDF layout fillers and website fallbacks are outside this selection. */
+    private List<FileEntry> catalogueFiles(Product product, ProductEntity row, ProductFamilyEntity family,
+                                            List<ProductEntity> members) {
+        // Series selections use positive series-photo IDs and negative product-photo IDs.
+        Long detail = family == null ? null : family.catalogueDetailPhotoId;
+        Long overview = family == null ? null : family.catalogueOverviewPhotoId;
+        Map<Long, Candidate> available = new LinkedHashMap<>();
+        Set<Long> order = new LinkedHashSet<>();
+        for (Photo photo : product.photos()) {
+            if (photo.id() == null) continue;
+            Long id = photo.inherited() ? photo.familyPhotoId() : -photo.id();
+            boolean lead = photo.leads(PhotoRole.CATALOGUE);
+            if (lead) order.add(id);
+            if (!photo.inherited() && (lead || id.equals(detail) || id.equals(overview))
+                    && !blank(photo.storageKey()) && photo.sizeBytes() > 0) {
+                available.put(id, Candidate.of(photo, null));
+            }
+        }
+        if (family != null && row != null) {
+            // Validate inherited leads and series choices against the canonical channel and colour.
+            family.photos.stream()
+                    .filter(image -> image.id != null && photoPublication.isUsableBy(
+                            image, row, members, CatalogChannel.CATALOGUE))
+                    .sorted(Comparator.comparingInt((ProductFamilyPhotoEntity image) -> image.position)
+                            .thenComparing(image -> image.id))
+                    .forEach(image -> available.put(image.id, Candidate.of(image)));
+        }
+        if (detail != null) order.add(detail);
+        if (overview != null) order.add(overview);
+        order.addAll(available.keySet());
+        // Different originals can have identical file size, pixel dimensions and MIME type.
+        Map<String, Kept> byStorageKey = new LinkedHashMap<>();
+        for (Long id : order) {
+            Candidate candidate = available.get(id);
+            if (candidate != null) byStorageKey.putIfAbsent(candidate.storageKey(), new Kept(candidate, false));
+        }
+        return fileEntries(List.copyOf(byStorageKey.values()));
+    }
+
     /**
      * Orders one folder: the Hoofdfoto first, then the website photos in
      * their gallery order, then the rest in carousel order. Identical content
@@ -356,6 +404,10 @@ public class ProductPhotoExportService {
             candidate.contentKeys().forEach(key -> byContent.put(key, entry));
         }
 
+        return fileEntries(kept);
+    }
+
+    private static List<FileEntry> fileEntries(List<Kept> kept) {
         List<FileEntry> files = new ArrayList<>(kept.size());
         for (int index = 0; index < kept.size(); index++) {
             Kept entry = kept.get(index);

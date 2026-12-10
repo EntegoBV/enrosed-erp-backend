@@ -12,7 +12,23 @@ Admin endpoints:
 - `PUT /api/products/{id}/channel-prices/TICA` with `priceExclVat` and `unit`
 - `GET /api/products/{id}/channel-prices/TICA/history`
 
-The effective price is an explicit manual price, or otherwise the latest
+The list starts with the general TICA price, followed by every active ERP
+sales point, including new ones without sales or stock mappings. On PUT
+and history endpoints, `stockLocationId` selects the sales point by its
+stable ERP ID. A manual price takes precedence for that product. Sending
+a null amount restores the current general price and unit for that point.
+
+A price keeps its sales-point ID across renames. Deactivated or repurposed
+points with history for the product remain available for read-only review.
+History records the effective general price at the time of each reset.
+
+Earlier name-based price records are attached to a sales-point ID when an
+explicit TICA stock mapping, or otherwise a unique ERP name or code, resolves
+the identity. Conflicting overrides and ambiguous or unmatched names retain
+their original history as read-only entries. The old `location` query
+parameter can read these names and can update an unambiguous active point.
+
+The effective general price is an explicit manual price, or otherwise the latest
 positive, active TICA sale with zero discount. Its gross line amount divided
 by quantity is the observed unit price, exclusive of VAT. Discounted and
 return rows never replace this observed price. This deliberately avoids
