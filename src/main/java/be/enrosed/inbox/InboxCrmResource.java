@@ -120,10 +120,28 @@ public class InboxCrmResource {
 
     /* ---- Claude on a click ---- */
 
+    /**
+     * {hint} alone is the draft of before. UX round (be-contract.md 13.2): task, language, languageCode, formal,
+     * useHistory, useErp, useNotes and text, all optional; the answer keeps its shape.
+     */
     @POST
     @Path("/threads/{id}/ai/draft")
     public CrmDtos.AiDraft draft(@PathParam("id") long id, CrmDtos.AiDraftInput input) {
-        return ai.draft(id, input == null ? null : input.hint());
+        return ai.draft(id, input);
+    }
+
+    /** UX round (be-contract.md 13.1, capability "ai-options"): what the Claude sheet offers for this conversation. */
+    @GET
+    @Path("/threads/{id}/ai/options")
+    public Response aiOptions(@PathParam("id") long id) {
+        return InboxResource.noStore(ai.options(id));
+    }
+
+    /** UX round (be-contract.md 13.5, capability "ai-search"): a question in plain words, read as search filters. */
+    @POST
+    @Path("/ai/search")
+    public Response aiSearch(CrmDtos.AiSearchInput input) {
+        return InboxResource.noStore(ai.search(input));
     }
 
     @POST

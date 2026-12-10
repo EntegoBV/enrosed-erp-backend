@@ -5564,3 +5564,42 @@ The reviews of the final head (`r9/be-final`: be-rel on be-fix, `work/mail-r9/ru
   (Railway's health check and teardown end the old instance before the pass's second look), and the pass's write of a
   conversation's preview racing a store (a window of one conversation's matching, now that each conversation is flushed
   at once).
+
+## Inbox UX round after round 9: Claude sheet, files, AI search, our greeting (r9ux/be, 2026-12-10)
+
+Emre's six points after using the live round-9 mail (`work/mail-r9/run/ux/PLAN.md` section 7; the contract is
+`work/mail-r9/design/be-contract.md` section 13 with served examples). All additive; no migration (the files query
+uses `idx_inbox_attachment_message`).
+
+- **Capability words** (`AiOptionsCapability`, `AiSearchCapability`: on only with a Claude key; `FilesCapability`:
+  always): `ai-options`, `ai-search`, `files`.
+- **`GET /threads/{id}/ai/options`** (`InboxAi.options`, no-store, visible-thread 404): `mailLanguage` (the newest
+  incoming mail's language by the draft's own rule `languageOf`), `customerLanguage` (the relation's language on file),
+  `languages` (`InboxAi.LANGUAGES`: nl en fr de es it pt pl tr el, Dutch names), `hasErpFacts`, `hasNotes`.
+- **Draft options** (`CrmDtos.AiDraftInput` gained `task, language, languageCode, formal, useHistory, useErp, useNotes,
+  text`; `InboxAi.Ask` checks them). **Trap: `{hint}` alone must stay today's question word for word.** Today's
+  instructions are the constant `DRAFT_SYSTEM`; a choice replaces one exact sentence of it (`MAIL_LANGUAGE_RULE`,
+  `FORMAL_RULE`), so a changed wording there silently stops the replacement: change the constant and the rule
+  together. `Ask.today()` keeps the old answer schema (`Draft`); every other request uses `Version` (same property
+  names, neutral descriptions). REPLY stays on the strong route; IMPROVE, SHORTER, FORMAL, FRIENDLY and TRANSLATE run
+  on the fast route (`rewritePrompt`: the text between its own tags, context blocks per switch, keeps meaning,
+  placeholders, greeting and closing, adds nothing). 400s go through `FileSearchDtos.invalid` (`{status 400, code
+  INVALID, message, timestamp}`): a 400 with a body, unlike the older bodiless 400s.
+- **`GET /files`** (`FileSearch.files`, `FileSearchDtos`): native SQL over attachment, message and conversation in the
+  visible mailboxes; `kind` is one CASE expression (mime type first, the extension only for a generic mime type), so
+  OTHER is exactly "none of the four". The chat name comes from `InboxChats.chatNames` (the rule of a search hit:
+  relation name, else the person, an automatic sender's brand). Cursor and total as `/chat/files` (`ChatFiles.Cursor`).
+- **`/chats?after&before`** (`InboxChats.list` overload): `MailMatch` keeps every mail that holds all words with its
+  moment (`Found`), so a period picks its hits from the newest 2,000 scanned without a second query and without
+  touching the cache key; rows, notices and pinned are untouched.
+- **`POST /ai/search`** (`InboxAi.search`, `searchFilters`): fast route, schema `SearchFilters`, today's date and
+  weekday, at most 200 candidate chats (`FileSearch.candidates`: person/address/relation holds a word of 3+ letters;
+  names and addresses only, never mail). Every field is checked after the answer (unknown enum null, days parsed and
+  kept between 2000 and a year ahead, swapped when reversed, person only when the question or a candidate holds it,
+  chat only on one fitting candidate, note ≤ 80).
+- **Our greeting in the row** (`MailChain.preview(text, cutEarlier, keep)`, `ChatClean.words` passes
+  `direction == OUT`): the newest mail is ours, its greeting stays. Stored rows: `InboxCleanBackfill.outPreviews`, a
+  once-per-start pass of the conversations whose `last_direction` is OUT, behind `ENROSED_INBOX_CLEAN_OUT_PREVIEWS`
+  (default false) and only while `INBOX_CLEAN_BACKFILL` runs. **Production only on Emre's go.**
+- Checked on the ux stack (`work/mail-r9/run/ux/be/RESULT.md`) against the Anthropic stand-in: it proves the requests
+  and the checks, not what a real model writes.

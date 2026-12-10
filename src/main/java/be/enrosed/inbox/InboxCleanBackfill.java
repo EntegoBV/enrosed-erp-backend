@@ -8,6 +8,7 @@ import io.quarkus.scheduler.Scheduled;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.persistence.EntityManager;
+import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
 
 import java.sql.SQLException;
@@ -70,6 +71,18 @@ public class InboxCleanBackfill {
     private volatile Instant nextLook;
     /** The last look found nothing waiting (the pause is logged once, when it begins). */
     private volatile boolean idle;
+    /**
+     * UX round (2026-12-10, be-contract.md 13.6): the row words of the conversations whose newest mail is ours are made
+     * again once, so they keep their greeting (MailChain.preview keep). Off unless ENROSED_INBOX_CLEAN_OUT_PREVIEWS=true,
+     * and only while the clean pass itself runs (INBOX_CLEAN_BACKFILL); production only on Emre's go. New stores write
+     * the new words without it.
+     */
+    @ConfigProperty(name = "enrosed.inbox.clean.out-previews", defaultValue = "false") boolean outPreviews;
+    /** This process went through every such conversation (the pass runs once per start while the switch is on). */
+    private volatile boolean outPreviewsDone;
+    /** The conversation id the pass of our own rows goes on after. */
+    private volatile long outPreviewsAfter;
+
     /** The first look of this process says that the pass is on and how many bodies wait. */
     private final AtomicBoolean announced = new AtomicBoolean();
     /** The application is stopping: the pass takes no further row; what it did not take waits for the next start. */
@@ -98,6 +111,7 @@ public class InboxCleanBackfill {
     @Scheduled(identity = "inbox-clean-backfill", every = "60s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     void tick() {
         if (stopping || !config.cleanEnabled() || !config.cleanBackfill()) return;
+        if (outPreviews && !outPreviewsDone) outPreviews();
         if (announced.compareAndSet(false, true)) announce();
         Instant next = nextLook;
         if (next != null && Instant.now().isBefore(next)) return;
@@ -119,6 +133,55 @@ public class InboxCleanBackfill {
             LOG.warnf("Inbox clean pass on (INBOX_CLEAN_BACKFILL); the bodies that wait could not be counted (%s)",
                     reason(failure));
         }
+    }
+
+    /**
+     * The row words of the conversations whose newest mail is ours, a batch per transaction in the order of their ids,
+     * written only where they change (and then updated_at moves, so open lists read the row again). Never stops the
+     * clean pass: a batch that fails is logged and tried again at the next tick.
+     */
+    void outPreviews() {
+        int batch = config.cleanBackfillBatch();
+        int changed = 0;
+        int seen = 0;
+        try {
+            while (!stopping) {
+                long after = outPreviewsAfter;
+                int[] step = QuarkusTransaction.requiringNew().call(() -> outPreviewBatch(after, batch));
+                seen += step[0];
+                changed += step[1];
+                if (step[0] < batch) {
+                    outPreviewsDone = true;
+                    break;
+                }
+            }
+            LOG.infof("Inbox clean pass, our own rows (ENROSED_INBOX_CLEAN_OUT_PREVIEWS): %d conversations whose newest mail"
+                    + " is ours read, %d rows got their greeting back%s", seen, changed, outPreviewsDone ? "; done" : "");
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox clean pass, our own rows: stopped for now after %d (%s)", seen, reason(failure));
+        }
+    }
+
+    /** One batch: {conversations read, rows changed}; moves outPreviewsAfter past what it read. */
+    private int[] outPreviewBatch(long after, int size) {
+        List<InboxThreadEntity> threads = InboxThreadEntity.<InboxThreadEntity>find(
+                "lastDirection = ?1 and id > ?2 order by id", InboxMessageEntity.OUT, after).page(0, size).list();
+        int changed = 0;
+        Instant now = Instant.now();
+        for (InboxThreadEntity thread : threads) {
+            List<InboxMessageEntity> newest = InboxMessageEntity.<InboxMessageEntity>find("threadId = ?1 order by sentAt desc, id desc",
+                    thread.id).page(0, 1).list();
+            if (newest.isEmpty() || !InboxMessageEntity.OUT.equals(newest.get(0).direction)) continue;
+            InboxMessageEntity mail = newest.get(0);
+            ChatClean.Words words = ChatClean.words(mail, thread.subject, () -> ChatClean.fileNames(mail.id));
+            if (words.text().equals(thread.preview) && words.kind().equals(thread.previewKind)) continue;
+            thread.preview = words.text();
+            thread.previewKind = words.kind();
+            thread.updatedAt = now;
+            changed++;
+        }
+        if (!threads.isEmpty()) outPreviewsAfter = threads.get(threads.size() - 1).id;
+        return new int[] {threads.size(), changed};
     }
 
     void onStop(@Observes ShutdownEvent event) {
