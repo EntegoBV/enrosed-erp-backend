@@ -815,9 +815,13 @@ public class InboxChats {
         StringBuilder sql = new StringBuilder(like("lower(m.subject)", "w" + index)).append(" or ")
                 .append(like("lower(m.snippet)", "w" + index));
         if (text) sql.append(" or ").append(like("lower(m.body_text)", "w" + index));
+        /* Round 9 (be-clean C8, be-contract.md 3.8): the earlier mails a mail carries only when one of them is in no
+           mailbox here (chain_loose), so a sentence is found once, in the mail that wrote it. */
+        if (text) sql.append(" or (m.chain_loose = true and ").append(like("lower(m.quoted_text)", "w" + index)).append(')');
         if (search.cased(index)) {
             sql.append(" or ").append(like("m.subject", "c" + index)).append(" or ").append(like("m.snippet", "c" + index));
             if (text) sql.append(" or ").append(like("m.body_text", "c" + index));
+            if (text) sql.append(" or (m.chain_loose = true and ").append(like("m.quoted_text", "c" + index)).append(')');
         }
         return sql.toString();
     }
@@ -986,8 +990,9 @@ public class InboxChats {
         /* The text itself is read through the entity's own mapping: a text column is not the same thing on both databases. */
         Map<Long, Object[]> mails = new HashMap<>();
         Set<Long> threadIds = new HashSet<>();
-        for (Object[] row : em.createQuery("select m.id, m.threadId, m.subject, m.snippet, m.bodyText, m.sentAt, m.direction"
-                        + " from InboxMessageEntity m where m.id in :ids and m.mailboxId in :boxes", Object[].class)
+        for (Object[] row : em.createQuery("select m.id, m.threadId, m.subject, m.snippet, m.bodyText, m.sentAt, m.direction,"
+                        + " m.quotedText, m.chainLoose from InboxMessageEntity m where m.id in :ids and m.mailboxId in :boxes",
+                        Object[].class)
                 .setParameter("ids", ids).setParameter("boxes", boxes).getResultList()) {
             mails.put((Long) row[0], row);
             threadIds.add((Long) row[1]);
@@ -1011,8 +1016,14 @@ public class InboxChats {
             String name = party != null ? party.name() : automaticName(thread.kind, person(thread, null, known),
                     thread.counterpartEmail == null ? "" : thread.counterpartEmail, own);
             String subject = mail[2] == null || ((String) mail[2]).isBlank() ? thread.subject : ((String) mail[2]).strip();
+            /* Round 9 (be-clean C8): a word found only in an earlier mail the app does not have shows from there. */
+            String text = (String) mail[4];
+            String quoted = (String) mail[7];
+            if (Boolean.TRUE.equals(mail[8]) && quoted != null && holding(quoted, search.words()) > holding(text, search.words())) {
+                text = quoted;
+            }
             hits.add(new ChatHit(id, Key.of(thread).text(), name, subject,
-                    excerpt((String) mail[4], (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6],
+                    excerpt(text, (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6],
                     InboxThreadEntity.CONVERSATION.equals(thread.kind) ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS));
         }
         return hits;
@@ -1045,6 +1056,14 @@ public class InboxChats {
         }
         String line = ThreadStore.oneLine(source.substring(from, to));
         return (from > 0 ? "… " : "") + line + (to < source.length() ? " …" : "");
+    }
+
+    /** How many of the words a text holds, whatever the case (round 9, hits: the excerpt comes from where most stand). */
+    private static int holding(String text, List<String> words) {
+        if (text == null || text.isEmpty()) return 0;
+        int count = 0;
+        for (String word : words) if (indexOf(text, word) >= 0) count++;
+        return count;
     }
 
     /** Where a word stands in a text, whatever the case; the positions are those of the text itself. */

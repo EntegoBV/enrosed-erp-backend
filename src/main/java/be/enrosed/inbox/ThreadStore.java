@@ -312,7 +312,10 @@ public class ThreadStore {
                 if (!part.inline()) files = true;
             }
         }
-        MailHtml.Clean clean = MailHtml.sanitise(body.html(), byCid::get);
+        /* Round 9 (be-clean C4): with the cleaner on, the HTML is sanitised without the old quote mark; MailChain marks
+           the whole rest itself. */
+        boolean cleaner = config.cleanEnabled();
+        MailHtml.Clean clean = MailHtml.sanitise(body.html(), byCid::get, !cleaner);
         if (clean != null && byCid.size() > 0) {
             /* An inline part the HTML never shows is a file after all (some clients mark every part inline). */
             Set<String> shown = new HashSet<>();
@@ -325,6 +328,15 @@ public class ThreadStore {
                 }
             }
         }
+        if (cleaner && clean(row, clean, body.text(), files, now)) {
+            row.hasAttachments = files;
+            row.bodyFetchedAt = now;
+            if ((row.snippet == null || row.snippet.isBlank()) && row.bodyText != null) {
+                row.snippet = cut(oneLine(row.bodyText), 200);
+            }
+            return;
+        }
+        if (cleaner) clean = MailHtml.sanitise(body.html(), byCid::get, true);
         row.bodyHtml = clean == null ? null : safe(clean.html());
         if (body.text() != null && !body.text().isBlank()) {
             /* Capped before any pattern runs over it; the stored text is the cut one. */
@@ -350,11 +362,52 @@ public class ThreadStore {
         }
     }
 
+    /**
+     * Round 9 (be-build.md 6.3 C4): one MailChain.split fills every body column (body_html with our marks, body_text,
+     * quoted_text, has_quote, own_text, signature_text, footer_text, chain_json, chain_state, chain_v, chain_at,
+     * own_rich). False when the cleaner could not be used (then the caller stores the mail as before round 9).
+     */
+    private boolean clean(InboxMessageEntity row, MailHtml.Clean clean, String text, boolean files, Instant now) {
+        try {
+            String plain = text == null || text.isBlank() ? null : safe(text);
+            if (plain != null && plain.length() > MAX_TEXT_CHARS) plain = plain.substring(0, MAX_TEXT_CHARS);
+            MailChain.Result split = MailChain.split(clean == null ? null : clean.html(), plain, row.automated, row.subject, files);
+            if (split.problem() != null) LOG.infof("Inbox: mail %s is kept whole by the cleaner (%s)", row.id, split.problem());
+            CleanStore.write(row, split, now);
+            return true;
+        } catch (RuntimeException | LinkageError failure) {
+            LOG.warnf("Inbox: the cleaner failed on mail %s (%s); stored as before round 9", row.id,
+                    failure.getClass().getSimpleName());
+            /* Nothing half-written stays: the clean pass takes the row up again (chain_v is null). */
+            row.ownText = null;
+            row.signatureText = null;
+            row.footerText = null;
+            row.chainJson = null;
+            row.chainState = null;
+            row.chainV = null;
+            row.chainAt = null;
+            row.chainLoose = null;
+            row.ownRich = null;
+            return false;
+        }
+    }
+
     private void aggregate(InboxThreadEntity thread, List<InboxMessageEntity> all, Own own) {
         InboxMessageEntity first = all.get(0);
         InboxMessageEntity newest = all.get(all.size() - 1);
         thread.subject = cut(first.subject == null || first.subject.isBlank() ? NO_SUBJECT : first.subject.strip(), 500);
         thread.snippet = newest.snippet == null ? "" : newest.snippet;
+        /* Round 9 (be-clean C6): the row's words of the newest mail and their kind (be-contract.md 3.7). They can
+           never stop a store: on a failure they stay empty and the row computes them when it is read. */
+        try {
+            ChatClean.Words words = ChatClean.words(newest, thread.subject, () -> ChatClean.fileNames(newest.id));
+            thread.preview = words.text();
+            thread.previewKind = words.kind();
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the row's words of conversation %s failed (%s)", thread.id, failure.getClass().getSimpleName());
+            thread.preview = null;
+            thread.previewKind = null;
+        }
         thread.lastMessageAt = newest.sentAt;
         thread.lastDirection = newest.direction;
         thread.messageCount = all.size();
@@ -570,7 +623,8 @@ public class ThreadStore {
                 String.valueOf(thread.hasAttachments), thread.kind, thread.state, String.valueOf(thread.followUpOn),
                 String.valueOf(thread.partyType), String.valueOf(thread.partyId), String.valueOf(thread.linkSource),
                 thread.counterpartName, thread.counterpartEmail, thread.participants, String.valueOf(thread.language),
-                String.valueOf(thread.topic), String.valueOf(thread.urgent));
+                String.valueOf(thread.topic), String.valueOf(thread.urgent), String.valueOf(thread.preview),
+                String.valueOf(thread.previewKind));
     }
 
     static String labels(List<String> labels) {

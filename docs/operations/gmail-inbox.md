@@ -154,6 +154,30 @@ one side gives the access back to Google, which can end the other side's connect
 copied to test with the database stays "Opnieuw koppelen" there (section 6): leave it so. If test should read Gmail,
 connect an account there that production does not sync.
 
+## 12. One mail, only the writer's words (round 9)
+
+Since round 9 every mail that is stored is taken apart: the bubble shows only what that person wrote in it; the
+earlier mails it carries (an Outlook or iPhone answer with the whole conversation under it, a forward) become parts of
+their own, and a signature block or a legal footer is taken off. "Volledige mail" always shows the mail as it came.
+When the cleaner is not sure (answers typed between the quoted lines, "zie hieronder in het rood", automatic mail) it
+takes nothing off.
+
+Three variables, none of which needs setting:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INBOX_CLEAN_ENABLED` | `true` | New mail is taken apart. `false`: new mail is stored as before round 9 (the mail app keeps working; nothing needs undoing). |
+| `INBOX_CLEAN_BACKFILL` | `false` | The pass that takes apart the mail stored before round 9, newest first, without asking Gmail anything. |
+| `INBOX_CLEAN_BACKFILL_BATCH` | `200` | Mails per minute for that pass. |
+
+Before switching the pass on, look at what it would do. Every start of the backend writes one line like "Inbox clean
+dry run on the newest 50 of 1234 stored bodies the pass would split again: states {SPLIT=12, NONE=38}, lossless 50,
+..." in the log (numbers only). For more: `GET /api/inbox/maintenance/clean?dry=20` (signed in as staff) answers per
+mail the state before and after, the length of the own words before and after and whether every line was kept
+(`lossless`). All `lossless` and mostly `SPLIT` or `NONE`: set `INBOX_CLEAN_BACKFILL=true`; it stops by itself when
+nothing waits (`left: 0`). `POST /api/inbox/maintenance/clean` with `{"limit": 200}` does a batch by hand.
+`INBOX_CLEAN_BACKFILL=false` stops the pass where it is.
+
 ## What breaks a connection, and how to repair it
 
 The mailbox shows "Opnieuw koppelen" with a sentence why. Causes:

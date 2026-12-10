@@ -78,6 +78,14 @@ public final class MailHtml {
      * our attachment id, or null when the mail does not carry that part (the picture is dropped then).
      */
     public static Clean sanitise(String rawHtml, Function<String, Long> cidToAttachmentId) {
+        return sanitise(rawHtml, cidToAttachmentId, true);
+    }
+
+    /**
+     * Round 9 (be-build.md 6.3 C4): markQuote false leaves the quote unmarked, for the cleaner (MailChain), which marks
+     * the whole rest itself; true is the round-7 behaviour (one data-inbox-quote wrapper around the first marker).
+     */
+    public static Clean sanitise(String rawHtml, Function<String, Long> cidToAttachmentId, boolean markQuote) {
         if (rawHtml == null || rawHtml.isBlank()) return null;
         String raw = rawHtml.length() > MAX_HTML_CHARS ? rawHtml.substring(0, MAX_HTML_CHARS) : rawHtml;
         Document dirty = Jsoup.parse(raw);
@@ -120,7 +128,7 @@ public final class MailHtml {
                 image.remove();
             }
         }
-        boolean quoted = markQuote(clean.body());
+        boolean quoted = markQuote && markQuote(clean.body());
         String html = clean.body().html();
         return new Clean(html, quoted, textOf(clean.body(), true));
     }

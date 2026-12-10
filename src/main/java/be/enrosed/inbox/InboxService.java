@@ -541,11 +541,13 @@ public class InboxService {
 
     /** The reading of one mail from outside; unlinked: also who the sender resembles. */
     Insight insight(InboxMessageEntity source, boolean unlinked, ThreadStore.Own own) {
-        InboxInsights.Found raw = InboxInsights.found(source.bodyText, source.fromName, source.fromEmail, own.domains());
+        /* Round 9 (be-clean C8): the own words and the signature, never the earlier mail's signature under them. */
+        String text = ChatClean.withSignature(source);
+        InboxInsights.Found raw = InboxInsights.found(text, source.fromName, source.fromEmail, own.domains());
         Found found = raw.isEmpty() ? null : new Found(raw.phones(), raw.websites(), raw.vatNumber(), raw.person(), raw.company());
         List<Suggestion> suggestions = List.of();
         if (unlinked) {
-            suggestions = directory.similar(source.fromName, source.fromEmail, source.bodyText, 3).stream()
+            suggestions = directory.similar(source.fromName, source.fromEmail, text, 3).stream()
                     .map(hit -> new Suggestion(hit.party().type(), hit.party().id(), hit.party().name(), hit.party().meta(), hit.reason()))
                     .toList();
         }
