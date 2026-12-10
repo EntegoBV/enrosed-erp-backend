@@ -58,13 +58,19 @@ public class CleanStore implements StoreListener {
     /**
      * One earlier mail as chain_json keeps it. k kind, n and e who wrote it, st the date as written, sa the date when it
      * named a zone (ISO), s subject, t text, tr cut at the limit; mid the Message-ID it should have, lm the local mail it
-     * was matched to, fc the oldest mail of the conversation that carries this same unmatched part.
+     * was matched to, fc the oldest mail of the conversation that carries this same unmatched part; lb whether the
+     * guard "the writer answered inside it" has compared the part with lm's stored body (false or absent: not yet, its
+     * body was not stored; matching looks again once it is).
      */
     @JsonIgnoreProperties(ignoreUnknown = true)
     record StoredPart(String k, String n, String e, String st, String sa, String s, String t, boolean tr, String mid,
-                      Long lm, Long fc) {
+                      Long lm, Long fc, Boolean lb) {
         StoredPart matched(String messageId, Long local, Long first) {
-            return new StoredPart(k, n, e, st, sa, s, t, tr, messageId, local, first);
+            return new StoredPart(k, n, e, st, sa, s, t, tr, messageId, local, first, lb);
+        }
+
+        StoredPart looked(Boolean looked) {
+            return new StoredPart(k, n, e, st, sa, s, t, tr, mid, lm, fc, looked);
         }
     }
 
@@ -112,7 +118,8 @@ public class CleanStore implements StoreListener {
             parts.add(new StoredPart(part.kind().name(), ThreadStore.cut(part.fromName(), 200),
                     part.fromEmail() == null ? null : ThreadStore.cut(part.fromEmail().toLowerCase(Locale.ROOT), 254),
                     ThreadStore.cut(part.sentText(), 200), part.sentAt() == null ? null : part.sentAt().toString(),
-                    ThreadStore.cut(part.subject(), 500), ThreadStore.safe(part.text()), part.truncated(), null, null, null));
+                    ThreadStore.cut(part.subject(), 500), ThreadStore.safe(part.text()), part.truncated(), null, null, null,
+                    null));
         }
         return json(parts);
     }
@@ -289,18 +296,27 @@ public class CleanStore implements StoreListener {
                 StoredPart part = parts.get(index);
                 String mid = index < ids.size() ? ids.get(index) : part.mid();
                 Long lm = part.lm();
-                boolean found = false;
+                Boolean looked = part.lb();
                 if (lm == null) {
                     Mail chosen = choose(part, mid, ids, byId, ordered, carrier, used, own);
                     if (chosen != null) {
                         lm = chosen.id();
                         used.add(lm);
-                        found = true;
+                        looked = null;
                     }
                 }
-                /* Once per new match: also when the mail quoted came after its carrier. */
-                if (found && more(part.t(), local.get(lm))) interleaved.add(carrier.id());
-                result.add(part.matched(mid, lm, null));
+                /* The guard runs once per match, when the quoted mail's body is there: at the match, or later, when the
+                   body of a mail matched as a shell arrives (also when the mail quoted came after its carrier). */
+                if (lm != null && !Boolean.TRUE.equals(looked)) {
+                    Mail quoted = local.get(lm);
+                    if (quoted != null && quoted.bodied()) {
+                        if (more(part.t(), quoted)) interleaved.add(carrier.id());
+                        looked = true;
+                    } else {
+                        looked = false;
+                    }
+                }
+                result.add(part.matched(mid, lm, null).looked(lm == null ? null : looked));
             }
             matched.put(carrier.id(), result);
         }
@@ -385,23 +401,58 @@ public class CleanStore implements StoreListener {
     }
 
     /**
-     * The part holds clearly more words than the stored mail it was matched to: at least eight of its words, and a
-     * quarter of them, stand nowhere in that mail. Only when that mail's body is stored (else nothing can be told).
+     * The writer answered inside the earlier mail (Outlook's answers in red, be-threading 8.2): the part, which should be
+     * the stored mail it was matched to, has a line with a word that mail never has, standing between two lines of that
+     * mail, or right under a line of it that asks something ("Welke kleur wil je?" then "Rood."). However short the
+     * answer. Lines above the mail's first line or under its last one (a banner of the receiving side such as "You don't
+     * often get email from …", a gateway's footer) do not count. Only when that mail's body is stored: else nothing can
+     * be told, and matching looks again when it comes (lb).
      */
     static boolean more(String partText, Mail matched) {
         if (matched == null || !matched.bodied() || partText == null || partText.isBlank()) return false;
         Set<String> known = new HashSet<>(words(matched.full()));
-        List<String> words = words(partText);
-        if (words.isEmpty()) return false;
-        int unknown = 0;
-        for (String word : words) if (!known.contains(word)) unknown++;
-        return unknown >= 8 && unknown * 4 >= words.size();
+        if (known.isEmpty()) return false;
+        String[] lines = partText.split("\n", -1);
+        /* 0: no words; 1: every word is the mail's; 2: a word the mail never has. */
+        int[] kind = new int[lines.length];
+        int firstKnown = -1;
+        int lastKnown = -1;
+        for (int index = 0; index < lines.length; index++) {
+            List<String> words = words(LINK_TARGET.matcher(lines[index]).replaceAll(" "));
+            if (words.isEmpty()) continue;
+            kind[index] = known.containsAll(words) ? 1 : 2;
+            if (kind[index] == 1) {
+                if (firstKnown < 0) firstKnown = index;
+                lastKnown = index;
+            }
+        }
+        if (firstKnown < 0) return false;
+        int previous = -1;
+        for (int index = firstKnown; index < lines.length; index++) {
+            if (kind[index] == 0) continue;
+            if (kind[index] == 2) {
+                if (index < lastKnown) return true;
+                if (previous >= 0 && kind[previous] == 1 && asks(lines[previous])) return true;
+            }
+            previous = index;
+        }
+        return false;
+    }
+
+    /** A plain part's link target or picture reference ("<http://www.x.example/>", "[cid:image001.png@01DB…]"). */
+    private static final java.util.regex.Pattern LINK_TARGET =
+            java.util.regex.Pattern.compile("<(?:https?://|mailto:)[^>\\s]{0,500}>|\\[cid:[^\\]\\s]{0,300}]");
+
+    private static boolean asks(String line) {
+        String text = line.strip();
+        return text.endsWith("?") || text.endsWith("？");
     }
 
     private static List<String> words(String text) {
         List<String> words = new ArrayList<>();
         StringBuilder word = new StringBuilder();
-        String value = text.length() > 60_000 ? text.substring(0, 60_000) : text;
+        String raw = text.length() > 60_000 ? text.substring(0, 60_000) : text;
+        String value = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFC);
         for (int index = 0; index <= value.length(); index++) {
             char c = index < value.length() ? value.charAt(index) : ' ';
             if (Character.isLetterOrDigit(c)) {
@@ -414,13 +465,18 @@ public class CleanStore implements StoreListener {
         return words;
     }
 
-    /** What makes two unmatched parts of one conversation the same mail: who wrote it and how its words start. */
+    /**
+     * What makes two unmatched parts of one conversation the same mail (repeat: only the oldest carrier draws it): who
+     * wrote it, its date as written, its subject and all of its words. Two order confirmations of one shop share their
+     * opening but not their order: any difference makes them two mails, and drawing one twice is the safe side.
+     */
     static String identity(StoredPart part) {
         String who = part.e() != null ? part.e().toLowerCase(Locale.ROOT) : part.n() != null ? MailWords.fold(part.n()) : "";
         String text = MailChain.compact(part.t() == null ? "" : part.t());
-        if (text.length() > 100) text = text.substring(0, 100);
         if (who.isEmpty() && text.length() < 20) return null;
-        return who + "|" + text;
+        String when = part.st() == null ? "" : MailChain.compact(part.st());
+        String subject = part.s() == null ? "" : MailChain.compact(MailWords.bare(part.s()));
+        return who + "|" + when + "|" + subject + "|" + (part.tr() ? "cut|" : "") + text;
     }
 
     /* ================================================================== Message-IDs */
