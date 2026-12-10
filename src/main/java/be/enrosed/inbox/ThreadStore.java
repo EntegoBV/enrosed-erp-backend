@@ -279,16 +279,16 @@ public class ThreadStore {
 
     /**
      * Whether a party change of this row must file its whole Gmail conversation again (refile) instead of looking its
-     * party up on its own (applyParty): when the conversation has legs (with the switch off that merges them), or, with
-     * the switch on, when it was filed per correspondent before and is one row (its mails have their peers): a new party
-     * may part it now. A conversation that was never filed keeps today's look-up, also with the switch on: stored
-     * conversations are filed by their next store or by the refile pass (INBOX_LEGS_REFILE), never by a party change, so
-     * switching filing on moves no stored mail by itself (be-build.md 11, 12.2). One marked as not fileable (every peer
-     * "", markUnfiled) is left to its next store too.
+     * party up on its own (applyParty). With the switch on: when the conversation has legs, or was filed per
+     * correspondent before and is one row (its mails have their peers): a new party may part it, or join two parts.
+     * Never otherwise, so a switch moves no stored mail by itself (be-build.md 11, 12.2): a conversation never filed
+     * keeps today's look-up with the switch on, and with the switch off the legs a party change meets look up their own
+     * party each (as a leg does) and merge at their conversation's next store or in the refile pass, the step someone
+     * takes after its dry run. One marked as not fileable (every peer "", markUnfiled) is left to its next store too.
      */
     public boolean refiles(InboxThreadEntity row) {
-        if (row.leg != null) return true;
         if (!config.legsEnabled()) return false;
+        if (row.leg != null) return true;
         return InboxMessageEntity.count("threadId = ?1 and peerEmail is not null and peerEmail <> ''", row.id) > 0;
     }
 

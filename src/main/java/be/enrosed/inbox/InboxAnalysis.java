@@ -463,13 +463,17 @@ public class InboxAnalysis {
         who.put("thread", threadId);
         who.put("address", asked.address());
 
-        /* Round 9 (be-legs, 9.1 L3): the Gmail conversations filed per correspondent that this links a part of are
-           filed again afterwards (two of their parts that now stand in one chat become one). */
-        jakarta.persistence.Query parts = em.createQuery("select distinct t.mailboxId, t.remoteId from InboxThreadEntity t"
-                + " where t.leg is not null and" + theirs);
-        who.forEach(parts::setParameter);
-        @SuppressWarnings("unchecked")
-        List<Object[]> legged = parts.getResultList();
+        /* Round 9 (be-legs, 9.1 L3): with filing per correspondent on, the Gmail conversations filed so that this links
+           a part of are filed again afterwards (two of their parts that now stand in one chat become one). */
+        List<Object[]> legged = List.of();
+        if (store.legsOn()) {
+            jakarta.persistence.Query parts = em.createQuery("select distinct t.mailboxId, t.remoteId from InboxThreadEntity t"
+                    + " where t.leg is not null and" + theirs);
+            who.forEach(parts::setParameter);
+            @SuppressWarnings("unchecked")
+            List<Object[]> found = parts.getResultList();
+            legged = found;
+        }
 
         Map<String, Object> kind = new HashMap<>(who);
         kind.put("conversation", InboxThreadEntity.CONVERSATION);
