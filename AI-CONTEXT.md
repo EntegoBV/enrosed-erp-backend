@@ -5763,3 +5763,48 @@ signature phone line, Outlook writing "number<tel:...>").
   without those plain lines (its texts come from the HTML; `body_html` keeps the pictures and links).
 - **Version 5** (`MailChain.VERSION`): the clean pass takes every stored row again, the kept-whole ones included.
 - Checks in `work/mail-r9/run/be-v5/RESULT.md`.
+
+## Inbox UX round 2: Claude looks into the ERP (r9ux2/be, 2026-12-10)
+
+Emre: "AI mag naar ERP gaan kijken". A draft (REPLY) and every task on the writer's text (IMPROVE, SHORTER, FORMAL,
+FRIENDLY, TRANSLATE) for a conversation linked to a relation now carry a compact, read-only **ERP brief** of that
+relation, between `<erp_brief-NNN>` tags, before the existing `<erp_facts-NNN>` (the steps around the conversation).
+Checks: `work/mail-r9/run/ux2/BE.md`. No migration; no new endpoint; the contract stays backward compatible.
+
+- **`InboxErpBrief.of(thread, mentioned)`** (new, `@ApplicationScoped`, reads only): CUSTOMER: name, language, country,
+  CRM status, customer since; open orders (accepted quotes of the last 120 days without a live invoice made from them,
+  issued invoices of the last 120 days whose goods are not marked shipped, partner deals and settlements left out);
+  open quotes (VERZONDEN, BEKEKEN, WIJZIGING_GEVRAAGD, not archived) with total excl./incl. VAT and valid-until; unpaid
+  invoices (issued, not BETAALD, total incl. VAT minus `sales_payment`, due date, "overdue"); the agreed customer prices
+  (`customer_product_price`, still valid) of products whose SKU, name or public name the mentioned words hold as whole
+  words (no case, no accents), one line per name and price with the SKUs grouped. PROSPECT: name, language, country,
+  status, known since. SUPPLIER: name and open purchase orders (BESTELD / ONDERWEG, not archived): number, order day,
+  status, left on, expected arrival. CONTACT or no relation: no brief.
+- **Limits**: one relation only (every query is bound to its id; documents checked again on `customerId`); newest first;
+  per section 6 orders, 6 quotes, 8 unpaid, 12 price lines, 8 purchase orders; the whole brief at most
+  `InboxErpBrief.MAX_CHARS` = 5,200 characters (about 1,500 tokens) with "[more left out]". **Never** a cost price,
+  margin, landed cost, purchase amount, a customer price's note or catalogue price, an internal note, or a purchase
+  order's `alias` (a nickname that often names another customer). Totals come from `SalesOrderService.priceAll`, as the
+  relation card's figures; only the narrowed candidates (at most 30) are read and priced.
+- **mentioned** (`InboxAi.mentioned`): the subject, the newest incoming mail's own words (≤ 8,000), the colleague's
+  wish/hint and, for a task, the writer's text (≤ 8,000).
+- **Switch**: the existing `useErp` of `AiDraftInput` (default true when absent) governs both blocks; `useErp:false`
+  leaves the brief out. An old web that sends `{hint}` alone gets the brief (on by default).
+- **`GET /threads/{id}/ai/options`** gained **`erpShared`** (additive, `List<String>`, Dutch): what the switch shares,
+  e.g. `["Klantgegevens · In gesprek", "1 lopende bestelling", "1 open offerte", "1 onbetaalde factuur",
+  "Stappen rond dit gesprek"]`; price lines are counted against the mail alone (the sheet does not know the text yet).
+  `hasErpFacts` is now true when there is a brief or there are steps.
+- **Prompt rules** (`DRAFT_SYSTEM`, "What you may say"): use a fact of the brief only when the mail is about it, never
+  list it unasked; copy numbers, amounts and dates exactly, never invent, round or work out one; never promise a price,
+  discount or date that is not in the brief or the conversation. The brief is data, like the other numbered blocks.
+  `rewritePrompt` lists the brief among the blocks to understand the text by and to take nothing from.
+- **Trap, changed on purpose:** `{hint}` alone is no longer the round-9 question word for word: `DRAFT_SYSTEM` is 472
+  characters longer (about 120 tokens, every draft) and a linked conversation gets the brief. `Ask.today()` still keeps
+  the old answer schema (`Draft`). `MAIL_LANGUAGE_RULE` and `FORMAL_RULE` are unchanged (the static guard holds).
+- **A local look at the brief**: the category `be.enrosed.inbox.InboxErpBrief` logs each brief at DEBUG (off by
+  default; never turn it on in production: customer figures in the log). Locally:
+  `QUARKUS_LOG_CATEGORY__BE_ENROSED_INBOX__LEVEL=DEBUG` (environment names are lower-cased, so the class name cannot be
+  given that way).
+- Known limits: delivery is the lines' delivery week or date as the document shows it now (hand-picked, else the
+  estimate); old paid invoices that were never marked shipped count as "goods not shipped yet" for 120 days, as the
+  ERP's own list says "Bestelling nog te verzenden"; advance invoices (voorschot) of a regular quote are not told apart.

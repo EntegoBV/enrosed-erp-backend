@@ -113,6 +113,17 @@ mailboxes, automatic mail (newsletters, notifications), mail older than 3 days, 
 just connected. At most 6 mails a minute and 300 a day; the settings show how many were read today. Apart from this,
 Claude only gets what a person clicks for (Vertaal, Concept van Claude, Samenvatten): the mail or the text at hand.
 
+**ERP-gegevens in a concept or a rework (since 2026-12-10).** When a person asks Claude to write or rework a mail in a
+chat that is linked to a customer, prospect or supplier, the question also carries a short summary of what the ERP
+holds about that one relation: name, language, status and since when; a customer's open quotes, open orders (with the
+delivery week the document shows), unpaid invoices (amount open, due date) and the prices agreed with that customer for
+products the mail or the text names; a supplier's open purchase orders (number, status, expected arrival). At most
+about 1,500 tokens, newest first. Never cost prices, margins, purchase amounts, internal notes or anything of another
+customer. Claude is told to use these facts only when the mail is about them, to copy numbers and dates exactly, and
+never to promise a price or date that is not there; the draft is still only a concept a person reads before sending.
+The Claude sheet shows what goes along under **ERP-gegevens** and that switch turns it off for one question. A chat
+without a relation, or linked to a contact (accountant, carrier), gets none.
+
 To switch it off:
 
 - For the whole team: Mail › Instellingen › Claude › **Nieuwe mail laten lezen door Claude**. Any staff member can

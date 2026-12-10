@@ -136,10 +136,12 @@ public final class CrmDtos {
      * UX round (be-contract.md 13.1), GET /threads/{id}/ai/options: what the Claude sheet offers for this conversation.
      * mailLanguage: the language of the newest mail from the other side (null without one, or unknown);
      * customerLanguage: the language on file for the relation (null when none or no relation); languages: the list for
-     * "Andere…"; hasErpFacts / hasNotes: whether the question would hold ERP facts / internal notes.
+     * "Andere…"; hasErpFacts / hasNotes: whether the question would hold ERP facts / internal notes; erpShared (UX round 2,
+     * additive): what the switch "ERP-gegevens" (useErp) shares, in a few Dutch words ("Klantgegevens · Actieve klant",
+     * "2 open offertes", "1 onbetaalde factuur", "Stappen rond dit gesprek"; empty when nothing).
      */
     public record AiOptions(String mailLanguage, String customerLanguage, List<AiLanguage> languages,
-                            boolean hasErpFacts, boolean hasNotes) {}
+                            boolean hasErpFacts, boolean hasNotes, List<String> erpShared) {}
 
     /** UX round (be-contract.md 13.5): POST /ai/search, a question in plain words (at most 300 characters). */
     public record AiSearchInput(String question) {}
