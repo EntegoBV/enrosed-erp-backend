@@ -36,11 +36,11 @@ public class SalesCreationPushNotifier {
                     "Aangemaakt door " + ready.actor().displayName());
             case INVOICE_CREATED -> new Message(
                     "sale-invoice",
-                    "Nieuwe factuur " + ready.orderNumber(),
+                    invoiceTitle(ready),
                     "Aangemaakt door " + ready.actor().displayName());
             case INVOICE_FROM_QUOTE_CREATED -> new Message(
                     "sale-invoice",
-                    "Nieuwe factuur " + ready.orderNumber(),
+                    invoiceTitle(ready),
                     "Vanuit offerte " + ready.sourceNumber()
                             + " · door " + ready.actor().displayName());
             case QUOTE_DUPLICATED -> new Message(
@@ -50,10 +50,15 @@ public class SalesCreationPushNotifier {
                             + " · door " + ready.actor().displayName());
             case INVOICE_DUPLICATED -> new Message(
                     "sale-invoice",
-                    "Nieuwe factuur " + ready.orderNumber(),
-                    "Gekopieerd vanuit " + ready.sourceNumber()
+                    invoiceTitle(ready),
+                    "Gekopieerd vanuit " + (ready.sourceNumber() == null ? "een conceptfactuur" : ready.sourceNumber())
                             + " · door " + ready.actor().displayName());
         };
+    }
+
+    /** A concept invoice has no number until it leaves (2026-12-10). */
+    private static String invoiceTitle(Ready ready) {
+        return ready.orderNumber() == null ? "Nieuwe conceptfactuur" : "Nieuwe factuur " + ready.orderNumber();
     }
 
     enum Kind {
@@ -70,12 +75,15 @@ public class SalesCreationPushNotifier {
         Ready {
             if (kind == null) throw new IllegalArgumentException("Sales creation kind is required");
             if (orderId <= 0) throw new IllegalArgumentException("Sales order id is required");
-            orderNumber = required(orderNumber, "Sales order number");
+            /* An invoice is made as a concept without a number; it gets one when it leaves. */
+            boolean invoice = kind == Kind.INVOICE_CREATED || kind == Kind.INVOICE_FROM_QUOTE_CREATED
+                    || kind == Kind.INVOICE_DUPLICATED;
+            orderNumber = invoice ? optional(orderNumber) : required(orderNumber, "Sales order number");
             if (actor == null) throw new IllegalArgumentException("Staff actor is required");
             sourceNumber = kind == Kind.INVOICE_FROM_QUOTE_CREATED
                     || kind == Kind.QUOTE_DUPLICATED
-                    || kind == Kind.INVOICE_DUPLICATED
-                    ? required(sourceNumber, "Source document number") : null;
+                    ? required(sourceNumber, "Source document number")
+                    : kind == Kind.INVOICE_DUPLICATED ? optional(sourceNumber) : null;
         }
 
         static Ready quoteCreated(long orderId, String orderNumber, ActorRef actor) {
@@ -100,6 +108,10 @@ public class SalesCreationPushNotifier {
         static Ready invoiceDuplicated(long orderId, String orderNumber,
                                        String sourceNumber, ActorRef actor) {
             return new Ready(Kind.INVOICE_DUPLICATED, orderId, orderNumber, sourceNumber, actor);
+        }
+
+        private static String optional(String value) {
+            return value == null || value.isBlank() ? null : value.strip();
         }
 
         private static String required(String value, String field) {

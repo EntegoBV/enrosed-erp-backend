@@ -24,17 +24,17 @@ final class SalesLifecycle {
         }
         if (order.status() != QuoteStatus.CONCEPT) {
             if (order.isCreditNote()) {
-                throw new BusinessRuleException("Creditnota " + order.number() + " staat op "
+                throw new BusinessRuleException("Creditnota " + order.numberOrConcept() + " staat op "
                         + order.status().name().toLowerCase(java.util.Locale.ROOT).replace('_', ' ')
                         + "; alleen conceptcreditnota's kunnen gewijzigd worden");
             }
             if (order.isInvoice()) {
-                throw new BusinessRuleException("Factuur " + order.number() + " staat op "
+                throw new BusinessRuleException("Factuur " + order.numberOrConcept() + " staat op "
                         + order.status().name().toLowerCase(java.util.Locale.ROOT).replace('_', ' ')
                         + ". Alleen conceptfacturen kunnen volledig gewijzigd worden.");
             }
             throw new BusinessRuleException(
-                    "Offerte " + order.number() + " is al verstuurd en kan niet volledig gewijzigd worden. "
+                    "Offerte " + order.numberOrConcept() + " is al verstuurd en kan niet volledig gewijzigd worden. "
                             + "Heropen ze eerst via de daarvoor bedoelde flow.");
         }
     }
@@ -53,7 +53,7 @@ final class SalesLifecycle {
                 && status != QuoteStatus.VERZONDEN
                 && status != QuoteStatus.BEKEKEN) {
             throw new BusinessRuleException(
-                    "Offerte " + order.number() + " staat op "
+                    "Offerte " + order.numberOrConcept() + " staat op "
                             + status.name().toLowerCase()
                             + " en kan vanuit die status niet verstuurd worden");
         }
@@ -70,7 +70,7 @@ final class SalesLifecycle {
                 && status != QuoteStatus.BEKEKEN) {
             throw new BusinessRuleException(
                     "Levertermijn of vracht kan niet gewijzigd worden terwijl offerte "
-                            + order.number() + " op " + status.name().toLowerCase() + " staat");
+                            + order.numberOrConcept() + " op " + status.name().toLowerCase() + " staat");
         }
     }
 

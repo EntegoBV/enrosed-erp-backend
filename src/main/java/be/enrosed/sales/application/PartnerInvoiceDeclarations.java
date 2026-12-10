@@ -73,7 +73,7 @@ public class PartnerInvoiceDeclarations {
             if (fresh) entities.persist(stored);
         }
         entities.flush();
-        activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", Long.toString(id), order.number(),
+        activity.record(ActivityLogService.ACTION_UPDATED, "SALES_ORDER", Long.toString(id), order.numberOrConceptLabel(),
                 "Factuurvermelding bijgewerkt", List.of(
                         new ActivityChangeDto("invoiceDeclaration.mode", "Factuurvermelding", before.mode().name(), clean.mode().name()),
                         new ActivityChangeDto("invoiceDeclaration.reference", "Dossierreferentie", before.reference(), clean.reference())));
