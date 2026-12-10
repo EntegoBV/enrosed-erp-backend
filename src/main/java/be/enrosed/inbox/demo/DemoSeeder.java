@@ -11,6 +11,7 @@ import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -22,11 +23,15 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Fills the example mailbox: about fourteen conversations over the last ten days, written as real customers,
- * suppliers and a prospect of the directory would write them, so the grouping per relation shows. Nothing is sent and
- * nothing is fetched; the rows go through the same ThreadStore as Gmail mail.
+ * Fills the example mailbox: about eighteen conversations over the last ten days, written as real customers,
+ * suppliers and a prospect of the directory would write them, so the grouping per relation shows, and four in the
+ * shapes of the mail programs (an Outlook answer in a conversation where a third person writes, an iPhone answer, a
+ * forward that carries two mails, answers between quoted lines). Nothing is sent and nothing is fetched; the rows go
+ * through the same ThreadStore as Gmail mail.
  */
 @ApplicationScoped
 public class DemoSeeder {
@@ -119,29 +124,43 @@ public class DemoSeeder {
 
     private RemoteMail.Thread thread(DemoContent.Conversation conversation, Person person, Instant now, int index) {
         List<RemoteMail.Message> messages = new ArrayList<>();
-        String previousId = null;
-        StringBuilder references = new StringBuilder();
-        Instant previousAt = null;
+        /* Per mail made so far: its Message-ID, its References and its moment, for the mails that answer it. */
+        List<String> ids = new ArrayList<>();
+        List<String> referenceLists = new ArrayList<>();
+        List<Instant> moments = new ArrayList<>();
         int mailIndex = 0;
         for (DemoContent.Mail mail : conversation.mails()) {
             mailIndex++;
             Instant at = now.minusSeconds(mail.minutesAgo() * 60L);
+            Instant previousAt = moments.isEmpty() ? null : moments.get(moments.size() - 1);
+            /* The mail this one answers: the one before it, or the one it names (a colleague may answer an older mail). */
+            int answered = mail.answers() > 0 && mail.answers() < mailIndex ? mail.answers() - 1 : ids.size() - 1;
+            Instant answeredAt = answered < 0 ? null : moments.get(answered);
             String date = previousAt == null ? "" : DateTimeFormatter.ofPattern("EEE, d MMM yyyy 'at' HH:mm", Locale.ENGLISH)
                     .format(previousAt.atZone(ZONE));
-            String text = mail.text().replace("{name}", person.name()).replace("{date}", date);
+            String text = moments(mail.text().replace("{name}", person.name()).replace("{date}", date), answeredAt, at);
             String html = mail.html() == null ? null
-                    : mail.html().replace("{name}", escape(person.name())).replace("{date}", escape(date));
+                    : moments(mail.html().replace("{name}", escape(person.name())).replace("{date}", escape(date)), answeredAt, at);
             String messageId = "<demo-" + index + "-" + mailIndex + "-" + UUID.randomUUID() + "@demo.enrosed.test>";
             Map<String, String> headers = new LinkedHashMap<>();
             String them = "\"" + person.name().replace("\"", "") + "\" <" + person.email() + ">";
             String us = "\"Enrosed\" <" + ADDRESS + ">";
-            headers.put("from", mail.out() ? us : them);
-            headers.put("to", mail.out() ? them : us);
+            if (!mail.out() && mail.otherEmail() != null) {
+                /* Someone else of their side answers all: from that person, to us, the correspondent in copy. */
+                headers.put("from", "\"" + mail.otherName().replace("\"", "") + "\" <" + mail.otherEmail() + ">");
+                headers.put("to", us);
+                headers.put("cc", them);
+            } else {
+                headers.put("from", mail.out() ? us : them);
+                headers.put("to", mail.out() ? them : us);
+            }
             headers.put("subject", mailIndex == 1 ? conversation.subject() : ThreadStore.replySubject(conversation.subject()));
             headers.put("message-id", messageId);
-            if (previousId != null) {
-                headers.put("in-reply-to", previousId);
-                headers.put("references", references.toString().strip());
+            String references = "";
+            if (answered >= 0) {
+                references = (referenceLists.get(answered) + " " + ids.get(answered)).strip();
+                headers.put("in-reply-to", ids.get(answered));
+                headers.put("references", references);
             }
             if ("NOTIFICATION".equals(conversation.role())) {
                 headers.put("list-unsubscribe", "<https://track.pakketdienst.example/afmelden>");
@@ -163,11 +182,35 @@ public class DemoSeeder {
             }
             messages.add(new RemoteMail.Message("demo-" + UUID.randomUUID(), labels, firstLine(text), at, headers,
                     new RemoteMail.Body(text, html, parts), !parts.isEmpty()));
-            previousId = messageId;
-            references.append(' ').append(messageId);
-            previousAt = at;
+            ids.add(messageId);
+            referenceLists.add(references);
+            moments.add(at);
         }
         return new RemoteMail.Thread("demo-" + UUID.randomUUID(), messages, true);
+    }
+
+    /** {re:FORMAT} and {ago:Nh:FORMAT} (DemoContent): a quoted header's date as the mail program writes it. */
+    private static final Pattern MOMENT = Pattern.compile("\\{(re|ago:(\\d{1,4})h):(outlook-nl|gmail-nl|iphone-nl|gmail-en)}");
+    private static final Locale DUTCH = Locale.forLanguageTag("nl-BE");
+
+    private static String moments(String value, Instant answered, Instant self) {
+        if (value.indexOf('{') < 0) return value;
+        Matcher matcher = MOMENT.matcher(value);
+        StringBuilder out = new StringBuilder();
+        while (matcher.find()) {
+            Instant moment = matcher.group(2) != null ? self.minusSeconds(Long.parseLong(matcher.group(2)) * 3600L)
+                    : answered == null ? self : answered;
+            ZonedDateTime local = moment.atZone(ZONE);
+            String formatted = switch (matcher.group(3)) {
+                case "outlook-nl" -> DateTimeFormatter.ofPattern("EEEE d MMMM yyyy HH:mm", DUTCH).format(local);
+                case "gmail-nl" -> DateTimeFormatter.ofPattern("EEE d MMM yyyy 'om' HH:mm", DUTCH).format(local).replace(".", "");
+                case "iphone-nl" -> DateTimeFormatter.ofPattern("d MMM yyyy 'om' HH:mm", DUTCH).format(local).replace(".", "");
+                default -> DateTimeFormatter.ofPattern("EEE, MMM d, yyyy 'at' h:mm a", Locale.ENGLISH).format(local);
+            };
+            matcher.appendReplacement(out, Matcher.quoteReplacement(formatted));
+        }
+        matcher.appendTail(out);
+        return out.toString();
     }
 
     private Person customer(List<InboxDirectory.Party> customers, Map<Long, String> languages, Set<Long> used,

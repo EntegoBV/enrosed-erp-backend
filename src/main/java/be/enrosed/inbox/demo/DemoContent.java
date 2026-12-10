@@ -8,6 +8,10 @@ import java.util.Locale;
 /**
  * The mail of the example mailbox: conversations as a preserved-roses wholesaler gets them, in the language the
  * correspondent would write. {name} is the correspondent's name, {date} the attribution date of a quoted mail.
+ * A date as a mail program writes it in a quoted header: {re:FORMAT} is the moment of the mail this one answers,
+ * {ago:Nh:FORMAT} the moment N hours before this mail (for a mail that is in no mailbox); FORMAT is outlook-nl
+ * ("vrijdag 5 december 2026 14:32"), gmail-nl ("vr 5 dec 2026 om 14:32"), iphone-nl ("5 dec 2026 om 14:32") or
+ * gmail-en ("Fri, Dec 5, 2026 at 2:32 PM").
  */
 final class DemoContent {
     private DemoContent() {}
@@ -16,8 +20,18 @@ final class DemoContent {
     static final int HOUR = 60;
     static final int DAY = 24 * 60;
 
-    /** out = we wrote it. minutesAgo counts back from the moment the mailbox is made. */
-    record Mail(boolean out, int minutesAgo, String text, String html, String fileName, String fileType, boolean unread) {
+    /**
+     * out = we wrote it. minutesAgo counts back from the moment the mailbox is made. otherName and otherEmail: someone
+     * else of the correspondent's side wrote this one (a colleague who answers all), so one conversation can hold a
+     * third person; null for the correspondent. answers: the number of the mail of the conversation this one answers
+     * (1 = the first); 0 = the one right before it. It gives In-Reply-To, References and {re:…}.
+     */
+    record Mail(boolean out, int minutesAgo, String text, String html, String fileName, String fileType, boolean unread,
+                String otherName, String otherEmail, int answers) {
+        Mail(boolean out, int minutesAgo, String text, String html, String fileName, String fileType, boolean unread) {
+            this(out, minutesAgo, text, html, fileName, fileType, unread, null, null, 0);
+        }
+
         static Mail in(int minutesAgo, boolean unread, String text) {
             return new Mail(false, minutesAgo, text, null, null, null, unread);
         }
@@ -25,9 +39,23 @@ final class DemoContent {
         static Mail ours(int minutesAgo, String text) {
             return new Mail(true, minutesAgo, text, null, null, null, false);
         }
+
+        /** The same mail, written by another person of the correspondent's side. */
+        Mail writtenBy(String name, String email) {
+            return new Mail(out, minutesAgo, text, html, fileName, fileType, unread, name, email, answers);
+        }
+
+        /** The same mail, as the answer to mail number `number` of its conversation (1 = the first). */
+        Mail answering(int number) {
+            return new Mail(out, minutesAgo, text, html, fileName, fileType, unread, otherName, otherEmail, number);
+        }
     }
 
-    /** role: CUSTOMER, SUPPLIER, PROSPECT, STRANGER_1, STRANGER_2 or NOTIFICATION. */
+    /**
+     * role: CUSTOMER, SUPPLIER, PROSPECT, STRANGER_1, STRANGER_2, NOTIFICATION, or one of the four made-up people of
+     * the mail-program shapes (R9_OUTLOOK, R9_IPHONE, R9_FORWARD, R9_PLAIN: their texts name them, so they are never
+     * swapped for a relation of the directory).
+     */
     record Conversation(String role, String language, String subject, List<Mail> mails, String state,
                         Integer followUpDays, boolean starred) {}
 
@@ -255,8 +283,273 @@ final class DemoContent {
                                 geleverd.
 
                                 Volg uw zending via de link in deze mail. Dit bericht is automatisch verstuurd; antwoorden \
-                                op deze mail worden niet gelezen.""")), "DONE", null, false));
+                                op deze mail worden niet gelezen.""")), "DONE", null, false),
+                outlookAnswer(), iphoneAnswer(), forwardOfAForward(), answersBetweenTheLines());
     }
+
+    /* The four shapes of the round 9 fixtures (work/mail-r9/fixtures: O01, A03, G16, X02), so a place without Google
+       shows how earlier mails inside a mail come apart. Text and HTML as the mail program writes them. */
+
+    /** O01: Outlook answers with its header block nested in a plain div; Anna's colleague Jan writes in between. */
+    private static Conversation outlookAnswer() {
+        String jan = "Jan Janssens";
+        String janEmail = "jan.janssens@bloemenhuis-peeters.example";
+        return new Conversation("R9_OUTLOOK", "NL", "Offerte Crystal Dome", List.of(
+                Mail.in(2 * DAY + 3 * HOUR, false, """
+                        Dag Emre,
+
+                        Wat is jullie prijs voor 8 dozen Crystal Dome roze? Mijn collega Jan wil ze in de winkel zetten.
+
+                        Groeten,
+                        Anna"""),
+                Mail.ours(2 * DAY, """
+                        Beste Anna,
+
+                        Voor 8 dozen kunnen we 2,80 per stuk doen, transport inbegrepen.
+
+                        Met vriendelijke groet,
+                        Enrosed"""),
+                new Mail(false, DAY + 2 * HOUR, """
+                        Dag Emre,
+
+                        Anna is vandaag niet op kantoor. Kunnen jullie de 8 dozen ook in week 51 leveren?
+
+                        Groeten,
+                        Jan
+
+                        Van: Enrosed <voorbeeld@enrosed.test>
+                        Verzonden: {re:outlook-nl}
+                        Aan: Anna Peeters <anna.peeters@bloemenhuis-peeters.example>
+                        Onderwerp: Re: Offerte Crystal Dome
+
+                        Beste Anna,
+
+                        Voor 8 dozen kunnen we 2,80 per stuk doen, transport inbegrepen.
+
+                        Met vriendelijke groet,
+                        Enrosed""", OUTLOOK_HEAD + """
+                        <div class="WordSection1">
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Dag Emre,<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt"><o:p>&nbsp;</o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Anna is vandaag niet op kantoor. Kunnen \
+                        jullie de 8 dozen ook in week 51 leveren?<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt"><o:p>&nbsp;</o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Groeten,<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Jan<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt"><o:p>&nbsp;</o:p></span></p>
+                        <div>
+                        <div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0cm 0cm 0cm">
+                        <p class="MsoNormal"><span lang="NL" style="font-size:11.0pt;font-family:&quot;Calibri&quot;,sans-serif">\
+                        <b>Van:</b> Enrosed &lt;voorbeeld@enrosed.test&gt; <br>
+                        <b>Verzonden:</b> {re:outlook-nl}<br>
+                        <b>Aan:</b> Anna Peeters &lt;anna.peeters@bloemenhuis-peeters.example&gt;<br>
+                        <b>Onderwerp:</b> Re: Offerte Crystal Dome<o:p></o:p></span></p>
+                        </div>
+                        </div>
+                        <p class="MsoNormal"><o:p>&nbsp;</o:p></p>
+                        <p class="MsoNormal">Beste Anna,</p><p class="MsoNormal">&nbsp;</p>
+                        <p class="MsoNormal">Voor 8 dozen kunnen we 2,80 per stuk doen, transport inbegrepen.</p>
+                        <p class="MsoNormal">&nbsp;</p><p class="MsoNormal">Met vriendelijke groet,<br>Enrosed</p>
+                        </div>
+                        </body>
+                        </html>""", null, null, false).writtenBy(jan, janEmail).answering(2),
+                new Mail(false, 3 * HOUR, """
+                        Dag Emre,
+
+                        Akkoord met 2,80.
+
+                        Groeten,
+                        Anna
+
+                        Anna Peeters
+                        Bloemenhuis Peeters
+                        T +32 3 555 01 23
+                        www.bloemenhuis-peeters.example<http://www.bloemenhuis-peeters.example/>
+
+                        Van: Enrosed <voorbeeld@enrosed.test>
+                        Verzonden: {re:outlook-nl}
+                        Aan: Anna Peeters <anna.peeters@bloemenhuis-peeters.example>
+                        Onderwerp: Re: Offerte Crystal Dome
+
+                        Beste Anna,
+
+                        Voor 8 dozen kunnen we 2,80 per stuk doen, transport inbegrepen.
+
+                        Met vriendelijke groet,
+                        Enrosed""", OUTLOOK_HEAD + """
+                        <div class="WordSection1">
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Dag Emre,<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt"><o:p>&nbsp;</o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Akkoord met 2,80.<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt"><o:p>&nbsp;</o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Groeten,<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt">Anna<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt"><o:p>&nbsp;</o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:10.0pt;color:#1F4E79"><b>Anna Peeters</b><o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:9.0pt;color:#595959">Bloemenhuis Peeters<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:9.0pt;color:#595959">T +32 3 555 01 23<o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:9.0pt;color:#595959"><a href="http://www.bloemenhuis-peeters.example/">\
+                        www.bloemenhuis-peeters.example</a><o:p></o:p></span></p>
+                        <p class="MsoNormal"><span style="font-size:11.0pt"><o:p>&nbsp;</o:p></span></p>
+                        <div>
+                        <div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0cm 0cm 0cm">
+                        <p class="MsoNormal"><span lang="NL" style="font-size:11.0pt;font-family:&quot;Calibri&quot;,sans-serif">\
+                        <b>Van:</b> Enrosed &lt;voorbeeld@enrosed.test&gt; <br>
+                        <b>Verzonden:</b> {re:outlook-nl}<br>
+                        <b>Aan:</b> Anna Peeters &lt;anna.peeters@bloemenhuis-peeters.example&gt;<br>
+                        <b>Onderwerp:</b> Re: Offerte Crystal Dome<o:p></o:p></span></p>
+                        </div>
+                        </div>
+                        <p class="MsoNormal"><o:p>&nbsp;</o:p></p>
+                        <p class="MsoNormal">Beste Anna,</p><p class="MsoNormal">&nbsp;</p>
+                        <p class="MsoNormal">Voor 8 dozen kunnen we 2,80 per stuk doen, transport inbegrepen.</p>
+                        <p class="MsoNormal">&nbsp;</p><p class="MsoNormal">Met vriendelijke groet,<br>Enrosed</p>
+                        </div>
+                        </body>
+                        </html>""", null, null, true).answering(2)), "OPEN", null, false);
+    }
+
+    /** A03: iPhone Mail puts the attribution in a blockquote of its own and the earlier mail in a second one. */
+    private static Conversation iphoneAnswer() {
+        return new Conversation("R9_IPHONE", "NL", "Kerstpakket rozen", List.of(
+                Mail.ours(5 * HOUR, """
+                        Beste Sanne,
+
+                        Voor je kerstpakketten kunnen we 12 dozen gemengde rozen leveren in week 51.
+
+                        Met vriendelijke groet,
+                        Enrosed"""),
+                new Mail(false, 4 * HOUR, """
+                        Top, dan nemen we er 12.
+
+                        Groetjes,
+                        Sanne
+
+                        Verstuurd vanaf mijn iPhone
+
+                        > Op {re:iphone-nl} heeft Enrosed <voorbeeld@enrosed.test> het volgende geschreven:
+                        >\s
+                        > ﻿Beste Sanne,
+                        >\s
+                        > Voor je kerstpakketten kunnen we 12 dozen gemengde rozen leveren in week 51.
+                        >\s
+                        > Met vriendelijke groet,
+                        > Enrosed""", """
+                        <html><head><meta http-equiv="content-type" content="text/html; charset=utf-8"></head><body dir="auto">\
+                        <div dir="ltr"></div><div dir="ltr">Top, dan nemen we er 12.</div><div dir="ltr"><br></div>\
+                        <div dir="ltr">Groetjes,</div><div dir="ltr">Sanne</div><div dir="ltr">\
+                        <br id="lineBreakAtBeginningOfSignature"><div dir="ltr">Verstuurd vanaf mijn iPhone</div>\
+                        <div dir="ltr"><br><blockquote type="cite">Op {re:iphone-nl} heeft Enrosed \
+                        &lt;voorbeeld@enrosed.test&gt; het volgende geschreven:<br><br></blockquote></div>\
+                        <blockquote type="cite"><div dir="ltr">﻿<p>Beste Sanne,</p><p>Voor je kerstpakketten kunnen \
+                        we 12 dozen gemengde rozen leveren in week 51.</p><p>Met vriendelijke groet,<br>Enrosed</p></div>\
+                        </blockquote></div></body></html>""", null, null, true)), "OPEN", null, false);
+    }
+
+    /** G16: Gmail forwards, without a note, a mail that itself quotes an earlier one; the forwarded file goes along. */
+    private static Conversation forwardOfAForward() {
+        return new Conversation("R9_FORWARD", "EN", "Fwd: Re: Production schedule batch 49", List.of(
+                new Mail(false, 90 * MINUTE, """
+                        ---------- Forwarded message ---------
+                        From: Lily Chen <lily.chen@xiamen-flowers.example>
+                        Date: {ago:30h:gmail-en}
+                        Subject: Re: Production schedule batch 49
+                        To: Ruben Maes <ruben@maes-logistics.example>
+
+
+                        Dear Ruben,
+
+                        Please see the schedule from our production below. The packing list is attached; loading is \
+                        planned for 14 December.
+
+                        Best regards,
+                        Lily Chen
+
+                        On {ago:54h:gmail-en} Wang Fang <
+                        wang.fang@xiamen-flowers.example> wrote:
+
+                        > Dear Lily,
+                        >
+                        > The red and pink roses for batch 49 are finished. The domes will be ready on 10 December.
+                        >
+                        > Wang Fang
+                        > Production""", """
+                        <div dir="ltr"><br><br><div class="gmail_quote gmail_quote_container"><div dir="ltr" \
+                        class="gmail_attr">---------- Forwarded message ---------<br>From: <strong class="gmail_sendername" \
+                        dir="auto">Lily Chen</strong> <span dir="auto">&lt;<a href="mailto:lily.chen@xiamen-flowers.example">\
+                        lily.chen@xiamen-flowers.example</a>&gt;</span><br>Date: {ago:30h:gmail-en}<br>Subject: Re: Production \
+                        schedule batch 49<br>To: Ruben Maes &lt;<a href="mailto:ruben@maes-logistics.example">\
+                        ruben@maes-logistics.example</a>&gt;<br></div><br><br><div dir="ltr">Dear Ruben,<div><br></div>\
+                        <div>Please see the schedule from our production below. The packing list is attached; loading is \
+                        planned for 14 December.</div><div><br></div><div>Best regards,</div><div>Lily Chen</div></div><br>\
+                        <div class="gmail_quote gmail_quote_container"><div dir="ltr" class="gmail_attr">On \
+                        {ago:54h:gmail-en} Wang Fang &lt;<a href="mailto:wang.fang@xiamen-flowers.example">\
+                        wang.fang@xiamen-flowers.example</a>&gt; wrote:<br></div><blockquote class="gmail_quote" \
+                        style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex">\
+                        <div dir="ltr">Dear Lily,<div><br></div><div>The red and pink roses for batch 49 are finished. The \
+                        domes will be ready on 10 December.</div><div><br></div><div>Wang Fang</div><div>Production</div>\
+                        </div></blockquote></div></div></div>""", "Packing list batch 49.pdf", "application/pdf", true)),
+                "OPEN", null, false);
+    }
+
+    /** X02: a plain-text answer typed between the quoted lines of our questions (nothing may be folded). */
+    private static Conversation answersBetweenTheLines() {
+        return new Conversation("R9_PLAIN", "NL", "Je bestelling", List.of(
+                Mail.ours(26 * HOUR, """
+                        Beste Wim,
+
+                        Nog drie vragen voor je bestelling:
+
+                        1. Welke kleur?
+                        2. Hoeveel dozen?
+                        3. Week 51 of 52?
+
+                        Met vriendelijke groet,
+                        Enrosed"""),
+                Mail.in(20 * HOUR, true, """
+                        Op {re:gmail-nl} schreef Enrosed <voorbeeld@enrosed.test>:
+                        > Beste Wim,
+                        >
+                        > Nog drie vragen voor je bestelling:
+                        >
+                        > 1. Welke kleur?
+
+                        Rood.
+
+                        > 2. Hoeveel dozen?
+
+                        Vier.
+
+                        > 3. Week 51 of 52?
+
+                        Week 51 graag.
+
+                        Groeten,
+                        Wim""")), "OPEN", null, false);
+    }
+
+    /** The head Outlook (Word) writes in front of every HTML mail, trimmed to the styles that matter. */
+    private static final String OUTLOOK_HEAD = """
+            <html xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" \
+            xmlns:w="urn:schemas-microsoft-com:office:word" xmlns:m="http://schemas.microsoft.com/office/2004/12/omml" \
+            xmlns="http://www.w3.org/TR/REC-html40">
+            <head>
+            <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+            <meta name="Generator" content="Microsoft Word 15 (filtered medium)">
+            <style><!--
+            p.MsoNormal, li.MsoNormal, div.MsoNormal
+            	{margin:0cm;
+            	font-size:12.0pt;
+            	font-family:"Aptos",sans-serif;}
+            a:link, span.MsoHyperlink
+            	{color:#467886;
+            	text-decoration:underline;}
+            div.WordSection1
+            	{page:WordSection1;}
+            --></style>
+            </head>
+            <body lang="NL-BE" link="#467886" vlink="#96607D" style="word-wrap:break-word">
+            """;
 
     /** The strangers and the notification sender: invented, at .example domains that can never receive mail. */
     static String[] stranger(String role) {
@@ -266,6 +559,10 @@ final class DemoContent {
             case "NOTIFICATION" -> new String[] {"Pakketdienst", "no-reply@track.pakketdienst.example"};
             case "SUPPLIER" -> new String[] {"Lily Chen", "lily.chen@xiamen-flowers.example"};
             case "PROSPECT" -> new String[] {"Bloemenhuis Vandamme", "info@bloemenhuis-vandamme.example"};
+            case "R9_OUTLOOK" -> new String[] {"Anna Peeters", "anna.peeters@bloemenhuis-peeters.example"};
+            case "R9_IPHONE" -> new String[] {"Sanne Wuyts", "sanne@bloemenatelier-sanne.example"};
+            case "R9_FORWARD" -> new String[] {"Ruben Maes", "ruben@maes-logistics.example"};
+            case "R9_PLAIN" -> new String[] {"Wim Kerckhove", "wim@kwekerij-kerckhove.example"};
             default -> new String[] {"Anna Peeters", "anna@bloemenpeeters.example"};
         };
     }
