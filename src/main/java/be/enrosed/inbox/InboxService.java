@@ -1014,9 +1014,9 @@ public class InboxService {
 
     /**
      * Every conversation not linked by hand that involves the remembered address or domain gets looked up again.
-     * Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent (and every one, with the switch on) is
-     * filed again as a whole instead (ThreadStore.refile): the address may move mail between its parts. With the switch
-     * on that also holds for the parts someone linked by hand: two of them that now stand in one chat become one.
+     * Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent is filed again as a whole instead
+     * (ThreadStore.refile): the address may move mail between its parts. With the switch on that also holds for the
+     * parts someone linked by hand: two of them that now stand in one chat become one.
      */
     private void relink(String key) {
         String escaped = key.startsWith("@") ? "%" + likeEscape(key) + " %" : "% " + likeEscape(key) + " %";

@@ -54,8 +54,8 @@ public class InboxPartyChanges {
         }
         Set<Long> looked = new HashSet<>();
         int moved = 0;
-        /* Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent (every one, with the switch on) is
-           filed again as a whole: the address may move mail between its parts. */
+        /* Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent is filed again as a whole: the
+           address may move mail between its parts (ThreadStore.refiles says which). */
         java.util.List<InboxThreadEntity> refile = new java.util.ArrayList<>();
         for (String key : keys) {
             String pattern = key.startsWith("@") ? "%" + likeEscape(key) + " %" : "% " + likeEscape(key) + " %";
