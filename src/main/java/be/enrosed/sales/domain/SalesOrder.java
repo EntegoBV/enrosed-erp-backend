@@ -490,6 +490,23 @@ public record SalesOrder(
                 creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm);
     }
 
+    /** The same document dated {@code date}, its due date moved by as many days, so the payment term stays the same. */
+    public SalesOrder withLeaveDate(LocalDate date) {
+        if (date == null || date.equals(orderDate)) return this;
+        LocalDate due = invoiceDueDate == null || orderDate == null ? invoiceDueDate
+                : invoiceDueDate.plusDays(java.time.temporal.ChronoUnit.DAYS.between(orderDate, date));
+        return new SalesOrder(id, number, customerId, countryCode, date, validUntil, status, incoterm,
+                paymentTerms, notes, markupMode, orderMarkupPct, extraDiscountPct,
+                extraDiscountLabel, portalToken, sentAt, viewedAt, viewCount, decidedAt,
+                signedByName, customerMessage, internalNotes, deliveryTerms, freight,
+                manualFreightEur, loadMode, palletProfile, maxPalletHeightCm,
+                freightPricingStrategy, freightRatePerCbmEur, freightCarrierId,
+                freightCarrierExtraEur, docType, due, paidAt, sourceQuoteId,
+                goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
+                partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm);
+    }
+
     /** True for an invoice or credit note that has not left yet and so carries no number. */
     public boolean awaitsNumber() {
         return isClaimDocument() && (number == null || number.isBlank());

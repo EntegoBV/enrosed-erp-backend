@@ -4323,7 +4323,19 @@ public class SalesOrderService {
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public SalesOrder numberOnLeave(SalesOrder document) {
-        if (document == null || !document.awaitsNumber()) return document;
+        if (document == null) return document;
+        /* Emre, 2026-12-10: the invoice date is the day it leaves, so number and date run in the same order.
+           The due date moves along by as many days: the payment term stays what it was. */
+        if (document.isClaimDocument() && document.status() == QuoteStatus.CONCEPT) {
+            LocalDate today = LocalDate.now();
+            if (!today.equals(document.orderDate())) {
+                LocalDate before = document.orderDate();
+                document = orders.save(document.withLeaveDate(today));
+                recordActivity(ActivityLogService.ACTION_UPDATED, document, (document.isCreditNote() ? "Creditnota" : "Factuur")
+                        + " gedateerd op de dag van vertrek (was " + before + ")");
+            }
+        }
+        if (!document.awaitsNumber()) return document;
         String number = document.isCreditNote() ? nextCreditNoteNumber()
                 : document.isPartnerDeal() ? nextPartnerInvoiceNumber() : nextInvoiceNumber();
         SalesOrder numbered = orders.save(document.withNumber(number));
