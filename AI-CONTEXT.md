@@ -5097,14 +5097,19 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   yahoo_quoted, protonmail_quote, the Outlook mobile containers, also with OWA's `x_` prefix), a header block
   (`MailWords.LABELS`, three labels, From among the first three, a Sent line with a clock time or a Subject with an
   address), a separator with "Original Message" or forward words (a bare line of dashes only when a header or an
-  attribution follows), an attribution line (a known verb with an address or a date, or an address right above a
-  quote; wrapped over up to three lines only when its first line holds a date or an address), a `>` block (one that
-  nothing names, with only a sign-off under it, is INTERLEAVED). Automatic mail: containers only. The first
-  boundary cuts; every further one starts the next part (at most 12, 8,000 characters each, 60,000 together).
+  attribution follows), an attribution line (a known verb with an address or a date; right above a quote also an
+  address alone, or a name and the verb with nothing after it, "Enrosed Verkoop schreef:"; the text of Gmail's
+  `gmail_attr` or Thunderbird's `moz-cite-prefix` box when it ends in a colon; wrapped over up to three lines only when
+  its first line holds a date or an address; "Op 12 december schreef ik je over de prijs:" stays the writer's), a `>`
+  block (one that nothing names, with only a sign-off under it, is INTERLEAVED). Automatic mail: containers only. The
+  first boundary cuts; every further one starts the next part (at most 12, 8,000 characters each, 60,000 together).
 - **States.** `SPLIT`; `NONE` (no earlier mail); `INTERLEAVED` (own text under a deeper quote at the writer's level, or
   own words pointing down, "zie hieronder", in a reply; a sign-off or signature alone under the quote is not an
-  answer); `WHOLE` (automatic mail without a container; nothing left of a reply without files; the "nothing lost"
-  check failed; any exception). INTERLEAVED and WHOLE take nothing off and leave the HTML as it came.
+  answer, but contact lines right under a quoted question are, and automatic mail never has a signature there);
+  `WHOLE` (automatic mail without a container; nothing left of a reply without files; the "nothing lost" check failed;
+  any exception). INTERLEAVED and WHOLE take nothing off and leave the HTML as it came. "Nothing lost" is checked twice:
+  every input line stands in one of the texts, and every own line in ownText/signatureText/footerText and every
+  earlier-mail line in its part (what the clients draw).
 - **Old fields keep their meaning.** A reply: `bodyText`/`quotedText` from the plain part cut where the HTML's boundary
   line stands in it (the underscore line above it included), else from the HTML's text; `hasQuote` exactly when
   something folds. A forward is content: whole `bodyText`, `quotedText` null, no `data-inbox-quote`.
@@ -5113,21 +5118,31 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   browser never moves a wrapper); `data-inbox-quote` on them only for a reply (the live web hides exactly that); an `<hr>`
   right before the boundary goes with it; `data-inbox-part`, `-signature`, `-footer` mark the rest. `MailChain.unmarked`
   undoes our marks (the clean pass splits from it).
-- **`MailSignature`**: a program's signature block; a `-- ` line; a device line in the last six lines; contact lines
-  under the closing (`MailWords.CLOSINGS`, the closing and up to two name lines right under it stay). Legal footer:
-  trailing paragraphs, the first of 120+ characters with two marker phrases of one language, after a closing or a
-  contact line. Never when no own words would remain.
+- **`MailSignature`**: a program's signature block; a `-- ` line; device lines as the very last lines ("Sent from my
+  iPhone", "Get Outlook for iOS": the program's verb first with only "from my" and kin before the product, or the verb
+  last in German and Turkish; never a question); contact lines under the closing (`MailWords.CLOSINGS`, the closing
+  and up to two name lines right under it stay; the block starts with a name or a contact line and holds no sentence:
+  no "PS", no line of three lower-case words with an end mark, so an order typed under "Bedankt!" stays). Legal
+  footer: trailing paragraphs, the first of 120+ characters with two marker phrases of one language (overlapping
+  phrases count once) after a signature or a contact line, three after only a closing. Never when no own words would
+  remain.
 - **`CleanStore`** (a `StoreListener`): keeps `in_reply_to`; on a store with new mail or a new body it matches the parts
-  (`chain_json`: `mid`, `lm` local mail, `fc` oldest carrier of the same unmatched part = `repeat` for later ones) by
-  Message-ID (In-Reply-To, then References from the newest back; the native look-up repeats `length(...) <= 400`) when
-  the sender or the first words fit, else within the conversation when both fit. A matched part that holds clearly more
-  words than its mail turns the carrier INTERLEAVED (an answer typed inside an Outlook quote cannot hide).
+  (`chain_json`: `mid`, `lm` local mail, `fc` oldest carrier of the same unmatched part = `repeat` for later ones; two
+  parts are the same mail only when sender, date as written, subject and every word agree) by Message-ID (In-Reply-To,
+  then References from the newest back; the native look-up repeats `length(...) <= 400`) when the sender or the first
+  words fit, else within the conversation when both fit. The writer answered inside a matched part (a line with a word
+  the stored mail never has, between two of its lines or right under its question; a banner above it or a footer under
+  it does not count): the carrier turns INTERLEAVED, so an answer typed inside an Outlook quote cannot hide. The test
+  waits for the stored mail's body (`lb` false) and runs when a store brings it.
 - **`ChatClean`**: `MessageClean` for every mail of a page (shell: texts null, chain [], rich false; a body stored before
   round 9: own text = body text, state null), `ChainPart` with `messageId`/`chatKey` only for visible mailboxes (a
   loose part's Message-ID is looked up again, sender test included), `startsThread`, `subjectLine`, `inReplyToId`.
   The row: `thread.preview`/`preview_kind` written in `ThreadStore.aggregate` (TEXT, FILES "name +2", SUBJECT, EMPTY;
   LONG = TEXT over 400 characters, which may show Claude's line as SUMMARY), cut to 240 bytes (`MailChain.fit`: the local
-  databases are SQL_ASCII and count bytes; a preview that did not fit stopped a store once). `hasHtml` is be-fast's.
+  databases are SQL_ASCII and count bytes; a preview that did not fit stopped a store once). A greeting alone on the
+  first line goes ("Dag Emre,"), a greeting in front of the message only itself ("Hi Emre, we nemen 8 dozen." shows
+  "we nemen 8 dozen."); the cut where an earlier mail starts applies to Gmail's first words and to mails kept whole,
+  not to the own words of a split mail. `hasHtml` is be-fast's.
 - **Readers**: Claude reads and translates `ChatClean.readable` (own text; a short note with the forwarded mail);
   signature finds read `withSignature`; the push banner says the row's words; search looks in `quoted_text` only for
   mail with an unmatched part (`chain_loose`), the excerpt coming from there when it holds more of the words.
@@ -5135,6 +5150,8 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   20 MB of HTML a minute, from the stored columns only; `POST /api/inbox/maintenance/clean {limit}` by hand;
   `GET /api/inbox/maintenance/clean?dry=n` numbers only; at every start while the pass is off one log line with the
   dry run of the newest 50. A refused row keeps its columns and becomes WHOLE; a kept translation goes only when the
-  own words differ from the old body text. `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
+  own words differ from the old body text. A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
+  as the plain part when that holds the start of what the old HTML folded (the whole plain part), else none (an
+  HTML-only mail). `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
 - Checks live outside the repository (the round-9 work folder): the driver over the fixture mails, the walk section
   `clean`, an HTML check of the marks.
