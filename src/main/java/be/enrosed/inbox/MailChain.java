@@ -860,6 +860,8 @@ public final class MailChain {
                     nameStart = verbAt;
                 } else {
                     String before = line.substring(0, verbAt).strip();
+                    /* Apple Mail's Dutch "Enrosed Verkoop heeft het volgende geschreven:": the name stands before "heeft". */
+                    if (before.toLowerCase(Locale.ROOT).endsWith(" heeft")) before = before.substring(0, before.length() - 6).strip();
                     String[] tokens = before.isEmpty() ? new String[0] : before.split("\\s+");
                     int take = 0;
                     for (int at = tokens.length - 1; at >= 0 && take < 5; at--) {
