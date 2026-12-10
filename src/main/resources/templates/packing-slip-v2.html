@@ -131,6 +131,30 @@
     .sig-line { height: 15mm; border-bottom: .25mm solid #806c70; }
     .sig-label { margin-top: 1.4mm; color: #725e64; font-size: 7.5pt; line-height: 1.3; }
 
+    /* "Per pallet een blad" (2026-12-10): the overview on the first page (one card, a row per pallet, then the
+       totals and the signatures), then every pallet on a page of its own, stuck on the pallet: its head reads from a
+       few metres away, the order number and the customer under it; the loose rest on its own last page. */
+    .ov-title { margin-top: 3mm; padding: 0 1.8mm 1.1mm; color: #4b1024; font-size: 15.5pt; font-weight: 600; line-height: 1.1; }
+    .ov { padding: 2mm 3.2mm 2mm 2.6mm; }
+    .ov table { table-layout: auto; }
+    .ov th { padding: 0 3mm 1.4mm 0; color: #725e64; font-size: 6.6pt; font-weight: 500; letter-spacing: .6px; text-transform: uppercase; line-height: 1.25; white-space: nowrap; }
+    .ov td { padding: 1.4mm 3mm 1.4mm 0; border-top: .2mm solid #eadcc2; color: #30242a; font-size: 9.5pt; line-height: 1.3; }
+    .ov th.r, .ov td.r { text-align: right; padding-right: 0; padding-left: 3mm; }
+    .ov td.ov-name { color: #4b1024; font-size: 10.5pt; font-weight: 600; }
+    .ov tr { page-break-inside: avoid; }
+    .unit-page { page-break-before: always; }
+    .unit-head { padding: 4mm 5mm 4.4mm; page-break-inside: avoid; border: .6mm solid #4b1024; }
+    .unit-big { color: #4b1024; font-size: 40pt; font-weight: 600; line-height: 1.1; }
+    .unit-pos { margin-top: 1.2mm; color: #85683a; font-size: 26pt; font-weight: 600; line-height: 1.1; }
+    .unit-facts { margin-top: 2.4mm; padding: 3mm 4.6mm; page-break-inside: avoid; }
+    .unit-facts table { table-layout: fixed; }
+    .unit-facts td.uf-right { text-align: right; }
+    .unit-order { margin-top: .6mm; color: #4b1024; font-size: 22pt; font-weight: 500; line-height: 1.1; white-space: nowrap; }
+    .unit-customer { margin-top: 1mm; color: #30242a; font-size: 14pt; font-weight: 500; line-height: 1.25; }
+    .unit-load { margin-top: .6mm; color: #30242a; font-size: 15pt; font-weight: 600; line-height: 1.25; }
+    .unit-meta { margin-top: .8mm; color: #30242a; font-size: 10.5pt; line-height: 1.3; }
+    .unit-foot { margin-top: 3mm; padding: 2.4mm 4mm; border: .4mm solid #85683a; border-radius: 2mm; color: #4b1024; font-size: 12pt; font-weight: 600; text-align: center; page-break-inside: avoid; }
+
     /* Turkish and Greek: no CSS capitals (the engine uppercases without the language rules: Turkish i becomes I,
        Greek keeps its accents); the labels keep their own case, a little larger. */
     .lang-tr .lab, .lang-el .lab, .lang-tr .eyebrow, .lang-el .eyebrow, .lang-tr .cols td, .lang-el .cols td { text-transform: none; letter-spacing: .2px; font-size: 7pt; }
@@ -156,6 +180,11 @@
        stays regular through .colour:after). */
     .lang-el .pname, .lang-el .sec-name, .lang-el .fig, .lang-el .fact-value, .lang-el .party-name, .lang-el .tot-fig, .lang-el .pos, .lang-el .lab, .lang-el .eyebrow, .lang-el .cols td, .lang-el .slip-footer .f-right { font-weight: 400; }
     .lang-el .fig--main, .lang-el .tot-fig--main, .lang-el .colour { font-weight: 700; }
+    .lang-tr .ov th, .lang-el .ov th { text-transform: none; letter-spacing: .2px; font-size: 7pt; }
+    .lang-el .ov-title, .lang-el .unit-big, .lang-el .unit-pos, .lang-el .unit-load, .lang-el .unit-foot, .lang-el .ov td.ov-name { font-weight: 700; }
+    .lang-el .unit-order { font-family: "Jost", "DejaVu Sans", sans-serif; }
+    .lang-el .unit-big { font-size: 34pt; }
+    .lang-el .unit-customer { font-weight: 400; }
   </style>
 </head>
 <body class="lang-{lang}">
@@ -238,10 +267,96 @@
   </tr></table>
 </div>
 
+{#if perPallet}
+<div class="ov-title">{t.overview}</div>
+<div class="card ov"><table>
+  <tr><th>{loadUnits}</th><th>{t.loadType}</th><th class="r">{t.loadHeight}</th><th class="r">{t.cartons}</th><th class="r">{t.productCount}</th></tr>
+  {#for pallet in slip.pallets}
+  <tr>
+    <td class="ov-name">{pallet.heading}</td>
+    <td>{#if pallet.type}{pallet.type}{#else}-{/if}</td>
+    <td class="r nowrap">{#if pallet.heightCm}{pallet.heightCm} cm{#else}-{/if}</td>
+    <td class="r"><span class="fig fig--main">{pallet.cartons}</span></td>
+    <td class="r">{pallet.items.size}</td>
+  </tr>
+  {/for}
+  {#if slip.loose}
+  <tr>
+    <td class="ov-name">{notOnLoad}</td>
+    <td>-</td>
+    <td class="r">-</td>
+    <td class="r"><span class="fig fig--main">{slip.looseCartonCount}</span></td>
+    <td class="r">{slip.loose.size}</td>
+  </tr>
+  {/if}
+</table></div>
+<div class="lone-end">{#include $closing /}</div>
+
+{#for pallet in slip.pallets}
+<div class="unit-page">
+  <div class="card unit-head">
+    {#if pallet.ownName}<div class="unit-big">{pallet.ownName}</div><div class="unit-pos">{pallet.position}</div>
+    {#else}<div class="unit-big">{pallet.heading}</div>{/if}
+  </div>
+  <div class="card unit-facts"><table><tr>
+    <td>
+      <div class="lab">{t.packingSlip}</div>
+      <div class="unit-order">{slip.order.number}</div>
+      {#if slip.customer}<div class="unit-customer">{slip.customer.company}</div>
+      <div class="unit-meta">{#if slip.customer.contact}{slip.customer.contact}<br/>{/if}{#if slip.customer.city}{slip.customer.postalCode} {slip.customer.city}{/if}{#if slip.customer.countryCode} ({slip.customer.countryCode}){/if}</div>{/if}
+    </td>
+    <td class="uf-right">
+      <div class="lab">{t.contents}</div>
+      <div class="unit-load">{pallet.cartons} {t.cartons}{#if pallet.quantityText}<br/>{pallet.quantityText}{/if}</div>
+      <div class="unit-meta">{#if pallet.type}{pallet.type}{/if}{#if pallet.type && pallet.heightCm} · {/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</div>
+    </td>
+  </tr></table></div>
+  <table class="sec">
+    <thead><tr><th>
+      <div class="sec-head"><span class="sec-name">{pallet.heading}</span>&#160;&#160;<span class="sec-meta">{slip.order.number}</span></div>
+      {#include $columns /}
+    </th></tr></thead>
+    <tbody>
+    {#for item in pallet.items}<tr><td class="slot">
+      {#include $line it=item no=item_count /}
+    </td></tr>{/for}
+    </tbody>
+  </table>
+  <div class="unit-foot">{onlyThisUnit}</div>
+</div>
+{/for}
+
+{#if slip.loose}
+<div class="unit-page">
+  <div class="card unit-head"><div class="unit-big">{notOnLoad}</div></div>
+  <div class="card unit-facts"><table><tr>
+    <td>
+      <div class="lab">{t.packingSlip}</div>
+      <div class="unit-order">{slip.order.number}</div>
+      {#if slip.customer}<div class="unit-customer">{slip.customer.company}</div>{/if}
+    </td>
+    <td class="uf-right">
+      <div class="lab">{t.contents}</div>
+      <div class="unit-load">{slip.looseCartonCount} {t.cartons}</div>
+    </td>
+  </tr></table></div>
+  <table class="sec">
+    <thead><tr><th>
+      {#include $columns /}
+    </th></tr></thead>
+    <tbody>
+    {#for item in slip.loose}<tr><td class="slot">
+      {#include $line it=item no=item_count /}
+    </td></tr>{/for}
+    </tbody>
+  </table>
+</div>
+{/if}
+{#else}
 {#for pallet in slip.pallets}
 <table class="sec{#if !pallet_hasNext && !slip.loose && pallet.items.size <= 2} sec--end-first{/if}">
   <thead><tr><th>
-    <div class="sec-head"><span class="sec-name">{pallet.label}</span>&#160;&#160;<span class="sec-meta">{#if pallet.type}{pallet.type}{#if pallet.heightCm} · {/if}{/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</span></div>
+    <div class="sec-head"><span class="sec-name">{pallet.heading}</span>&#160;&#160;<span class="sec-meta">{#if pallet.type}{pallet.type}{#if pallet.heightCm} · {/if}{/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</span></div>
     {#include $columns /}
   </th></tr></thead>
   <tbody>
@@ -287,6 +402,8 @@
 {/if}
 
 {#if !slip.pallets && !slip.loose}<div class="lone-end">{#include $closing /}</div>{/if}
+
+{/if}
 
 </body>
 </html>

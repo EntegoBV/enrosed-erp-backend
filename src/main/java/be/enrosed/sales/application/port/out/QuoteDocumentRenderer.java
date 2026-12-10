@@ -77,8 +77,28 @@ public interface QuoteDocumentRenderer {
         }
     }
 
-    /** One pallet as it will stand on the truck. */
-    record PackingPallet(String label, String type, Integer heightCm, List<PackingItem> items) {}
+    /**
+     * One pallet (or kar) as it will stand on the truck. {@code heading} is what its head prints, in the slip's
+     * language: "Pallet 2 van 4" / "Kar 2 van 4" for an automatic name, the own name plus " · 2 van 4" otherwise;
+     * {@code ownName} that own name (null for "Pallet n" / "Kar n") and {@code position} the "2 van 4" alone, for
+     * the big head of the per-pallet page. {@code quantityText} sums the pieces when all its products count the
+     * same unit, else null.
+     */
+    record PackingPallet(String label, String type, Integer heightCm, List<PackingItem> items,
+                         String heading, String ownName, String position,
+                         int cartons, int pieces, String quantityText) {
+        public PackingPallet {
+            items = items == null ? List.of() : List.copyOf(items);
+            if (heading == null || heading.isBlank()) heading = label;
+        }
+
+        /** Compatibility for callers written before the "n van N" heads: the label is the head. */
+        public PackingPallet(String label, String type, Integer heightCm, List<PackingItem> items) {
+            this(label, type, heightCm, items, label, null, null,
+                    items == null ? 0 : items.stream().mapToInt(PackingItem::cartons).sum(),
+                    items == null ? 0 : items.stream().mapToInt(PackingItem::pieces).sum(), null);
+        }
+    }
 
     /**
      * Everything the warehouse needs to pick and the transporter to load.
@@ -90,6 +110,11 @@ public interface QuoteDocumentRenderer {
                        boolean looseCartons,
                        /* "48 bowls"; null when the lines count different units and a sum would lie. */
                        String totalQuantityText) {
+        /** The omdozen of the loose rest, for the overview of the per-pallet pakbon. */
+        public int looseCartonCount() {
+            return loose == null ? 0 : loose.stream().mapToInt(PackingItem::cartons).sum();
+        }
+
         /** Compatibility for callers written before the quantities carried their unit. */
         public PackingSlip(SalesOrder order, Customer customer,
                            List<PackingPallet> pallets, List<PackingItem> loose,
