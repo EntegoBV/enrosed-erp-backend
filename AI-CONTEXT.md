@@ -5619,3 +5619,11 @@ lines were not recognised (the earlier mail's part said "onbekend").
   new mail kept whole stays INFO.
 - `MailChain.Result` has a twelfth component `missed` (null except for a "lost" problem); the old eleven-argument
   constructor stays.
+
+## Laadindeling die niet meer past (2026-12-10)
+
+ENR-2026-0043: a laadindeling saved on 5 pallets, the order then grew to 6; the pakbon printed the 5 and left 22 omdozen
+out. `QuoteService.slipUnits` now prints a laadindeling only while `recordFits`: its omdozen per product equal those
+of the order's own pallets (`plannedUnits`: hand pallets, else the automatic ones; when there are none to compare with,
+e.g. pricing throws, the record stands as before). A record that no longer fits stays stored (the ERP says so and
+offers to keep a new one); the pakbon prints the order's pallets. Save rules unchanged (the ERP refuses incomplete lists).
