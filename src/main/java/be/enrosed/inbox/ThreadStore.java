@@ -98,27 +98,30 @@ public class ThreadStore {
             return QuarkusTransaction.requiringNew().call(() -> store(mailbox, remote, origin));
         } catch (RuntimeException first) {
             RuntimeException failure = first;
-            if (uniqueViolation(first)) {
+            boolean legs = config.legsEnabled();
+            /* Round 9 (be-legs, review F2): with filing per correspondent on, every failure gets the second try with
+               filing (a click or another store may have changed a part of this conversation in the same moment); with it
+               off only the unique-key race does, as before round 9. */
+            if (legs || uniqueViolation(first)) {
                 try {
                     return QuarkusTransaction.requiringNew().call(() -> store(mailbox, remote, origin));
                 } catch (RuntimeException second) {
                     failure = second;
                 }
             }
-            /* Round 9 (be-legs, be-build.md 9.3): filing per correspondent never keeps a conversation out. When a store
-               with it failed, the conversation is stored as one row, as before round 9; its next store files it again. */
-            if (!config.legsEnabled()) throw failure;
-            LOG.warnf("Inbox: conversation %s of mailbox %d was not filed per correspondent (%s); stored as one row",
+            /* Round 9 (be-legs, be-build.md 9.3): filing per correspondent never keeps a conversation out. The last try
+               stores the mails without filing them: a conversation of one row as before round 9; one that has parts keeps
+               them, never merged because something failed (review F2). The conversation's next store files it again. */
+            if (!legs) throw failure;
+            LOG.warnf("Inbox: conversation %s of mailbox %d was not filed per correspondent (%s); stored without filing",
                     remote.remoteId(), mailbox.id, failure.getClass().getSimpleName());
-            Stored stored = QuarkusTransaction.requiringNew().call(() -> store(mailbox, remote, origin, true));
-            markUnfiled(mailbox.id, remote.remoteId());
-            return stored;
+            return QuarkusTransaction.requiringNew().call(() -> store(mailbox, remote, origin, true));
         }
     }
 
     /**
-     * Round 9 (be-legs): a conversation that could not be filed per correspondent stays one row: its mails get the peer
-     * "" (none known) where they have none, so the refile pass does not take it up again and again (its next store
+     * Round 9 (be-legs): a conversation the refile pass could not file per correspondent stays as it is: its mails get
+     * the peer "" (none known) where they have none, so the pass does not take it up again and again (its next store
      * tries again). Best effort, in a transaction of its own.
      */
     public void markUnfiled(long mailboxId, String remoteId) {
@@ -143,12 +146,13 @@ public class ThreadStore {
     }
 
     /**
-     * oneRow: the conversation is stored as one row whatever INBOX_LEGS_ENABLED says (storeInNewTransaction's last try).
+     * unfiled: the mails are stored without filing them (storeInNewTransaction's last try): a conversation of one row as
+     * before round 9, one that has parts in its parts (storeParts), whatever INBOX_LEGS_ENABLED says.
      * Round 9 (be-legs): a Gmail conversation can have several rows, one per correspondent (be-build.md 9). With the
      * switch off, or when its mails have one correspondent, it is one row and everything below runs as before round 9
      * (several rows are first merged into the oldest one). Else file() stores it per correspondent.
      */
-    Stored store(InboxMailboxEntity mailbox, RemoteMail.Thread remote, Origin origin, boolean oneRow) {
+    Stored store(InboxMailboxEntity mailbox, RemoteMail.Thread remote, Origin origin, boolean unfiled) {
         /* The mailbox may have been removed while this tick read Gmail: then the work is dropped. The shared lock
            makes a removal wait for this store (and a store wait for a running removal), so no rows are orphaned. */
         if (InboxMailboxEntity.findById(mailbox.id, jakarta.persistence.LockModeType.PESSIMISTIC_READ) == null) {
@@ -231,12 +235,17 @@ public class ThreadStore {
         }
         InboxMessageEntity.flush();
 
+        /* Round 9 (be-legs, review F2): the last try never merges the parts of a conversation: they stay, and its new
+           mails go into them without filing. */
+        if (unfiled && rows.size() > 1) return storeParts(mailbox, rows, added, befores, origin, own, now, bodiesChanged);
         /* Round 9 (be-legs): filed per correspondent with the switch on; a conversation of several rows is filed too
            (with the switch off that merges them into the oldest row, which the code below then stores as always). */
-        if ((!oneRow && config.legsEnabled()) || rows.size() > 1) {
+        boolean merged = false;
+        if ((!unfiled && config.legsEnabled()) || rows.size() > 1) {
             Stored filed = file(mailbox, remote.remoteId(), rows, added, isNew, befores, origin, own, now, bodiesChanged,
-                    !oneRow && config.legsEnabled());
+                    !unfiled && config.legsEnabled());
             if (filed != null) return filed;
+            merged = rows.size() > 1;
         }
 
         List<InboxMessageEntity> all = InboxMessageEntity.list("threadId = ?1 order by sentAt, id", thread.id);
@@ -249,6 +258,9 @@ public class ThreadStore {
         thread.kind = kind(thread, all);
         applyState(thread, all, added, isNew, origin, now);
         applyInsights(thread, all, now);
+        /* Round 9 (be-legs, review F4): the mails of other parts came into this row: its chat is no longer Afgehandeld
+           when they are still to do or unread. */
+        if (merged) bringBack(thread, now);
         InboxThreadEntity storedThread = thread;
         List<InboxMessageEntity> allRows = java.util.Collections.unmodifiableList(all);
         List<InboxMessageEntity> addedRows = java.util.Collections.unmodifiableList(added);
@@ -280,16 +292,19 @@ public class ThreadStore {
     /**
      * Whether a party change of this row must file its whole Gmail conversation again (refile) instead of looking its
      * party up on its own (applyParty). With the switch on: when the conversation has legs, or was filed per
-     * correspondent before and is one row (its mails have their peers): a new party may part it, or join two parts.
-     * Never otherwise, so a switch moves no stored mail by itself (be-build.md 11, 12.2): a conversation never filed
-     * keeps today's look-up with the switch on, and with the switch off the legs a party change meets look up their own
-     * party each (as a leg does) and merge at their conversation's next store or in the refile pass, the step someone
-     * takes after its dry run. One marked as not fileable (every peer "", markUnfiled) is left to its next store too.
+     * correspondent before as one row of two or more people (its mails have two or more distinct peers): a new party
+     * may part it, or join two parts. A conversation of one person can never be parted, so it is looked up as always
+     * (review F1). Never otherwise, so a switch moves no stored mail by itself (be-build.md 11, 12.2): a conversation
+     * never filed keeps today's look-up with the switch on, and with the switch off the legs a party change meets look
+     * up their own party each (as a leg does) and merge at their conversation's next store or in the refile pass, the
+     * step someone takes after its dry run. One marked as not fileable (every peer "", markUnfiled) is looked up as
+     * always too, and filed at its next store.
      */
     public boolean refiles(InboxThreadEntity row) {
         if (!config.legsEnabled()) return false;
         if (row.leg != null) return true;
-        return InboxMessageEntity.count("threadId = ?1 and peerEmail is not null and peerEmail <> ''", row.id) > 0;
+        return em.createQuery("select count(distinct m.peerEmail) from InboxMessageEntity m where m.threadId = :id"
+                + " and m.peerEmail is not null and m.peerEmail <> ''", Long.class).setParameter("id", row.id).getSingleResult() >= 2;
     }
 
     /**
@@ -307,13 +322,90 @@ public class ThreadStore {
             return new Stored(rows.get(0).id, List.of(), true);
         }
         LegFiling.Plan plan = legs ? planSafely(rows, all, own) : null;
+        if (legs && plan == null && rows.size() > 1) {
+            /* Review F2: a filing that could not be made never merges the parts made before: they stay, and the new
+               mails go into them without filing (the next store tries again). */
+            return storeParts(mailbox, rows, added, befores, origin, own, now, bodiesChanged);
+        }
         if (plan == null || plan.oneGroup()) {
-            /* Switch off: the peers go (switching on again files the conversation anew); a plan that failed: "" (filed
-               as one row, so the refile pass does not take it up again and again; its next store tries again). */
+            /* Switch off: the peers go (switching on again files the conversation anew); a plan that failed for a
+               conversation of one row: "" (filed as one row, so the refile pass does not take it up again and again; its
+               next store tries again). */
             merge(rows, all, legs ? (plan == null ? Map.of() : plan.peers()) : null, now);
             return null;
         }
         return settle(mailbox, remoteId, rows, plan, added, isNew, befores, origin, own, now, bodiesChanged);
+    }
+
+    /**
+     * Review F2: stores a conversation that has parts without filing it (storeInNewTransaction's last try, or a filing
+     * that could not be made). Nothing is merged and no stored mail changes part. A mail this store added goes to the
+     * part that already holds mail with its writer (incoming), else to the part of the mail it answers, else to the
+     * oldest part; its peer stays null, so the conversation's next store (or the refile pass) files it. A part left
+     * without mails (Gmail deleted them) hands its notes, tasks and outbox items to the oldest part that has mails and
+     * goes. Then every part is stored as store() stores its one row.
+     */
+    private Stored storeParts(InboxMailboxEntity mailbox, List<InboxThreadEntity> rows, List<InboxMessageEntity> added,
+                              Map<Long, String> befores, Origin origin, Own own, Instant now, boolean bodiesChanged) {
+        List<Long> rowIds = rows.stream().map(row -> row.id).toList();
+        List<InboxMessageEntity> all = InboxMessageEntity.list("threadId in ?1 order by sentAt, id", rowIds);
+        Set<Long> addedIds = new HashSet<>();
+        for (InboxMessageEntity mail : added) addedIds.add(mail.id);
+        Map<String, Long> partOfPeer = new HashMap<>();
+        Map<String, InboxMessageEntity> byMessageId = new HashMap<>();
+        for (InboxMessageEntity mail : all) {
+            String id = LegFiling.messageId(mail.rfcMessageId);
+            if (id != null) byMessageId.putIfAbsent(id, mail);
+            if (!addedIds.contains(mail.id) && mail.peerEmail != null && !mail.peerEmail.isEmpty()) {
+                partOfPeer.putIfAbsent(mail.peerEmail, mail.threadId);
+            }
+        }
+        /* Oldest first, so an answer follows the mail it answers when both are new. */
+        for (InboxMessageEntity mail : all) {
+            if (!addedIds.contains(mail.id)) continue;
+            Long part = null;
+            if (InboxMessageEntity.IN.equals(mail.direction) && mail.fromEmail != null) {
+                part = partOfPeer.get(mail.fromEmail.strip().toLowerCase(Locale.ROOT));
+            }
+            if (part == null) {
+                InboxMessageEntity answered = byMessageId.get(LegFiling.answeredId(mail));
+                if (answered != null && answered != mail) part = answered.threadId;
+            }
+            if (part == null || !rowIds.contains(part)) part = rows.get(0).id;
+            if (!part.equals(mail.threadId)) mail.threadId = part;
+        }
+        InboxMessageEntity.flush();
+        Map<Long, List<InboxMessageEntity>> mailsOf = new LinkedHashMap<>();
+        for (InboxMessageEntity mail : all) mailsOf.computeIfAbsent(mail.threadId, ignored -> new ArrayList<>()).add(mail);
+        InboxThreadEntity heir = rows.stream().filter(row -> mailsOf.containsKey(row.id)).findFirst().orElseThrow();
+        Long answer = null;
+        Instant answerAt = null;
+        for (InboxThreadEntity row : rows) {
+            List<InboxMessageEntity> mails = mailsOf.get(row.id);
+            if (mails == null) {
+                moveAway(row, heir, now);
+                continue;
+            }
+            List<InboxMessageEntity> here = mails.stream().filter(mail -> addedIds.contains(mail.id)).toList();
+            aggregate(row, mails, own);
+            applyParty(row);
+            row.kind = kind(row, mails);
+            applyState(row, mails, here, false, origin, now);
+            applyInsights(row, mails, now);
+            List<InboxMessageEntity> rowAll = java.util.Collections.unmodifiableList(mails);
+            tell("stored", row.id, listener -> listener.stored(mailbox, row, rowAll, here, origin));
+            pushNew(row, here, origin, now);
+            if (bodiesChanged || !here.isEmpty() || !Objects.equals(befores.get(row.id), fingerprint(row))) row.updatedAt = now;
+            if (!here.isEmpty()) {
+                InboxMessageEntity newest = here.get(here.size() - 1);
+                if (answerAt == null || newest.sentAt.isAfter(answerAt)) {
+                    answer = row.id;
+                    answerAt = newest.sentAt;
+                }
+            }
+        }
+        InboxMessageEntity.flush();
+        return new Stored(answer != null ? answer : heir.id, added, false);
     }
 
     /** The filing of one conversation; null (logged by id) when it cannot be made: the conversation is then one row. */
@@ -332,6 +424,48 @@ public class ThreadStore {
         if (InboxThreadEntity.OPEN.equals(state)) return 0;
         if (InboxThreadEntity.WAITING.equals(state)) return 1;
         return 2;
+    }
+
+    /**
+     * A part whose mails changed in a filing (settle): the most open work state of the rows its mails stood in before
+     * (of two that wait, the earlier reminder), as merge keeps it; an assignee when it has none. from: those rows' ids
+     * (the part's own row among them when it keeps mails of its own); nothing when they are none (only new mails).
+     */
+    private static void inherit(InboxThreadEntity row, Set<Long> from, Map<Long, Was> was) {
+        Was best = null;
+        for (Long id : from) {
+            Was source = was.get(id);
+            if (source == null) continue;
+            if (best == null || openness(source.state()) < openness(best.state())
+                    || (InboxThreadEntity.WAITING.equals(source.state()) && InboxThreadEntity.WAITING.equals(best.state())
+                        && source.followUpOn() != null && (best.followUpOn() == null || source.followUpOn().isBefore(best.followUpOn())))) {
+                best = source;
+            }
+            if (row.assignee == null && source.assignee() != null) row.assignee = source.assignee();
+        }
+        if (best == null) return;
+        if (!Objects.equals(best.state(), row.state) || !Objects.equals(best.followUpOn(), row.followUpOn)) {
+            row.state = best.state();
+            row.followUpOn = best.followUpOn();
+            row.stateChangedAt = best.changedAt();
+            row.stateChangedBy = best.changedBy();
+        }
+    }
+
+    /**
+     * Round 9 (be-legs, review F4): a row that received mails of another part of its conversation (a split, a join, a
+     * merge) stands in a chat someone may have marked Afgehandeld before those mails came there; the mark compares only
+     * the times of incoming mail, so older mail would hide under Afgehandeld. When the row is still to do (not DONE) or
+     * holds unread mail, the mark goes (as InboxChats.back takes it off).
+     */
+    private static void bringBack(InboxThreadEntity row, Instant now) {
+        if (InboxThreadEntity.DONE.equals(row.state) && !row.unread) return;
+        InboxChatEntity chat = InboxChatEntity.findById(InboxChats.Key.of(row).text());
+        if (chat == null || chat.archivedAt == null) return;
+        chat.archivedAt = null;
+        chat.archivedBy = null;
+        chat.updatedAt = now;
+        LOG.infof("Inbox: conversation %d received mail of another part; its chat is no longer Afgehandeld", row.id);
     }
 
     /**
@@ -382,16 +516,45 @@ public class ThreadStore {
         row.delete();
     }
 
+    /** What a row's work state was before a filing changed anything (settle reads the rows' states from it). */
+    private record Was(String state, java.time.LocalDate followUpOn, Instant changedAt, String changedBy, String assignee) {
+        static Was of(InboxThreadEntity row) {
+            return new Was(row.state, row.followUpOn, row.stateChangedAt, row.stateChangedBy, row.assignee);
+        }
+    }
+
     /**
      * Stores a conversation filed in several parts: rows for the parts, legs, mails to their rows, peers; then per row
      * what store() does for its one row (aggregate, party, kind, state, insights), then the listeners per row, then the
      * push and updated_at per row. A new row of an existing conversation starts with the state, reminder and assignee
      * of the row most of its mails come from; one of a new conversation starts as store() starts one.
+     * Round 9 (be-legs, review F4 and F5): a part whose mails changed in this filing (a new part, or one that gained or
+     * lost mails) takes the most open state of the rows its mails stood in (as merge does: of two that wait the earlier
+     * reminder; an assignee when it has none), so a "Te beantwoorden" that moves along never closes; but it is OPEN only
+     * when its newest mail is not ours (a part that holds our answer last waits), unless no part would stay open. A part
+     * that received mails of another part brings its chat back from Afgehandeld when it is still to do or unread.
      */
     private Stored settle(InboxMailboxEntity mailbox, String remoteId, List<InboxThreadEntity> rows, LegFiling.Plan plan,
                           List<InboxMessageEntity> added, boolean isNew, Map<Long, String> befores, Origin origin, Own own,
                           Instant now, boolean bodiesChanged) {
         List<LegFiling.Group> groups = plan.groups();
+        Set<Long> addedIds = new HashSet<>();
+        for (InboxMessageEntity mail : added) addedIds.add(mail.id);
+        /* Before anything moves: the mails each row held (not the ones this store added: they stood nowhere yet), the
+           rows each part's mails come from, and each row's work state. */
+        Map<Long, Set<Long>> heldBefore = new HashMap<>();
+        Map<LegFiling.Group, Set<Long>> cameFrom = new java.util.IdentityHashMap<>();
+        for (LegFiling.Group group : groups) {
+            Set<Long> from = new LinkedHashSet<>();
+            for (InboxMessageEntity mail : group.mails) {
+                if (addedIds.contains(mail.id)) continue;
+                heldBefore.computeIfAbsent(mail.threadId, ignored -> new HashSet<>()).add(mail.id);
+                from.add(mail.threadId);
+            }
+            cameFrom.put(group, from);
+        }
+        Map<Long, Was> was = new HashMap<>();
+        for (InboxThreadEntity row : rows) was.put(row.id, Was.of(row));
         /* Rows whose leg changes, and rows that go, first take a value no chat key has: the unique index (mailbox, Gmail
            conversation, leg) never sees two rows on one key, whatever order the statements come in. */
         Map<Long, String> legOf = new HashMap<>();
@@ -428,8 +591,13 @@ public class ThreadStore {
         for (InboxThreadEntity row : plan.removed()) moveAway(row, first, now);
         InboxMessageEntity.flush();
 
-        Set<Long> addedIds = new HashSet<>();
-        for (InboxMessageEntity mail : added) addedIds.add(mail.id);
+        /* The parts whose mails changed in this filing: a new row, or a row that now holds other mails than before. */
+        Set<LegFiling.Group> changed = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for (LegFiling.Group group : groups) {
+            Set<Long> holds = new HashSet<>();
+            for (InboxMessageEntity mail : group.mails) if (!addedIds.contains(mail.id)) holds.add(mail.id);
+            if (fresh.contains(group.row.id) || !holds.equals(heldBefore.getOrDefault(group.row.id, Set.of()))) changed.add(group);
+        }
         Map<LegFiling.Group, List<InboxMessageEntity>> addedOf = new LinkedHashMap<>();
         for (LegFiling.Group group : groups) {
             List<InboxMessageEntity> here = new ArrayList<>();
@@ -439,6 +607,7 @@ public class ThreadStore {
             aggregate(row, group.mails, own);
             applyParty(row, LegFiling.peersOf(group.mails, plan.peers()));
             row.kind = kind(row, group.mails);
+            if (changed.contains(group)) inherit(row, cameFrom.get(group), was);
             applyState(row, group.mails, here, isNew, origin, now);
             applyInsights(row, group.mails, now);
             String landed = InboxChats.Key.of(row).text();
@@ -446,6 +615,27 @@ public class ThreadStore {
                 LOG.infof("Inbox: part %d of conversation %d landed in another chat than planned; filed again at its next store",
                         row.id, first.id);
             }
+        }
+        /* Review F5: a part whose mails changed and whose newest mail is ours waits instead of being "Te beantwoorden",
+           as long as another part of the conversation stays open (a conversation someone set open by hand stays open). */
+        List<InboxThreadEntity> ours = new ArrayList<>();
+        boolean stillOpen = false;
+        for (LegFiling.Group group : groups) {
+            InboxThreadEntity row = group.row;
+            if (!InboxThreadEntity.OPEN.equals(row.state)) continue;
+            if (changed.contains(group) && InboxMessageEntity.OUT.equals(row.lastDirection)) ours.add(row);
+            else stillOpen = true;
+        }
+        if (stillOpen) {
+            for (InboxThreadEntity row : ours) {
+                row.state = InboxThreadEntity.WAITING;
+                row.followUpOn = null;
+            }
+        }
+        /* Review F4: mail that came here from another part never hides under Afgehandeld. */
+        for (LegFiling.Group group : groups) {
+            InboxThreadEntity row = group.row;
+            if (cameFrom.get(group).stream().anyMatch(id -> !id.equals(row.id))) bringBack(row, now);
         }
         for (LegFiling.Group group : groups) {
             InboxThreadEntity row = group.row;
@@ -548,17 +738,31 @@ public class ThreadStore {
         Instant now = Instant.now();
         boolean legs = config.legsEnabled();
         LegFiling.Plan plan = legs ? planSafely(rows, all, own) : null;
+        if (legs && plan == null && rows.size() > 1) {
+            /* Review F2: a filing that could not be made never merges the parts: they stay as they are. Mails not filed
+               yet get "" so the pass does not take the conversation up every minute (its next store tries again). */
+            for (InboxMessageEntity mail : all) if (mail.peerEmail == null) mail.peerEmail = "";
+            return new Refiled(false, rows.size(), rows.size(), 0);
+        }
         if (plan == null || plan.oneGroup()) {
             InboxThreadEntity keep = rows.get(0);
             List<InboxMessageEntity> moved = all.stream().filter(mail -> !keep.id.equals(mail.threadId)).toList();
             if (rows.size() == 1 && keep.leg == null) {
-                /* Nothing moves: only the peers are written (with the switch on, so the pass knows it was here). */
+                /* Nothing moves: the peers are written (with the switch on, so the pass knows it was here). */
                 Map<Long, String> peers = legs ? (plan == null ? Map.of() : plan.peers()) : null;
                 for (InboxMessageEntity mail : all) {
                     String peer = peers == null ? null : peers.getOrDefault(mail.id, "");
                     if (!Objects.equals(peer, mail.peerEmail)) mail.peerEmail = peer;
                 }
-                return new Refiled(false, 1, 1, 0);
+                /* Review F1: and the party is looked up again, as the callers of a party change look up a conversation
+                   they do not refile (applyParty; linked, a notification becomes a conversation), or the change would
+                   never reach a conversation filed as one row. */
+                String party = keep.partyType + ":" + keep.partyId + ":" + keep.linkSource;
+                applyParty(keep);
+                if (keep.partyId != null && InboxThreadEntity.NOTIFICATION.equals(keep.kind)) keep.kind = InboxThreadEntity.CONVERSATION;
+                boolean relinked = !party.equals(keep.partyType + ":" + keep.partyId + ":" + keep.linkSource);
+                if (relinked) keep.updatedAt = now;
+                return new Refiled(relinked, 1, 1, 0);
             }
             String before = fingerprint(keep);
             merge(rows, all, legs ? (plan == null ? Map.of() : plan.peers()) : null, now);
@@ -567,6 +771,8 @@ public class ThreadStore {
             applyParty(keep);
             keep.kind = kind(keep, mails);
             applyInsights(keep, mails, now);
+            /* Review F4: the other parts' mails came here; its chat is no longer Afgehandeld when they are to do. */
+            if (!moved.isEmpty()) bringBack(keep, now);
             List<InboxMessageEntity> mailRows = java.util.Collections.unmodifiableList(mails);
             List<InboxMessageEntity> movedRows = java.util.Collections.unmodifiableList(moved);
             tell("stored", keep.id, listener -> listener.stored(mailbox, keep, mailRows, movedRows, null));
@@ -604,6 +810,10 @@ public class ThreadStore {
                 rows.stream().map(row -> row.id).toList());
         if (all.isEmpty()) return new RefilePlan(rows.get(0).id, 0, rows.size(), rows.size(), 0);
         LegFiling.Plan plan = config.legsEnabled() ? planSafely(rows, all, own()) : null;
+        /* Review F2: refile leaves the parts of a conversation it cannot file as they are. */
+        if (config.legsEnabled() && plan == null && rows.size() > 1) {
+            return new RefilePlan(rows.get(0).id, all.size(), rows.size(), rows.size(), 0);
+        }
         if (plan == null || plan.oneGroup()) {
             long moving = all.stream().filter(mail -> !rows.get(0).id.equals(mail.threadId)).count();
             return new RefilePlan(rows.get(0).id, all.size(), rows.size(), 1, (int) moving);
