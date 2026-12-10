@@ -162,10 +162,39 @@ public final class MailChain {
     }
 
     /**
+     * Whether text holds the start of what a stored round-7 body_html folds (its data-inbox-quote wrapper): then text
+     * is a whole plain part, quote included (the clean pass, be-build.md 12.1).
+     */
+    static boolean holdsFolded(String html, String text) {
+        if (html == null || text == null || text.isBlank() || !html.contains(MailHtml.QUOTE_ATTRIBUTE)) return false;
+        try {
+            Document document = Jsoup.parseBodyFragment(html);
+            Element fold = document.selectFirst("[" + MailHtml.QUOTE_ATTRIBUTE + "]");
+            if (fold == null) return false;
+            String start = compact(fold.text());
+            if (start.length() < 6) return false;
+            if (start.length() > 60) start = start.substring(0, 60);
+            return compact(text).contains(start);
+        } catch (RuntimeException | StackOverflowError unreadable) {
+            return false;
+        }
+    }
+
+    /**
      * The row's words (be-contract.md 3.7): own text (or Gmail's first words) on one line, a lone greeting skipped
      * ("Dag Emre," is not a preview), cut where an earlier mail starts, at most 200 characters.
      */
     public static String preview(String text) {
+        return preview(text, true);
+    }
+
+    /**
+     * The row's words. cutEarlier: the text may still hold an earlier mail (Gmail's first words, a mail kept whole or
+     * INTERLEAVED, a body stored before round 9), so it is cut where one starts; false for the own words of a mail the
+     * cleaner split (SPLIT or NONE), where "Zoals ik op 12 december schreef, nemen we 8 dozen." or a line of dashes is
+     * the writer's own.
+     */
+    public static String preview(String text, boolean cutEarlier) {
         if (text == null || text.isBlank()) return "";
         String value = ZERO_WIDTH.matcher(text.length() > 4_000 ? text.substring(0, 4_000) : text).replaceAll("")
                 .replace('\u00a0', ' ').replace("\r\n", "\n").replace('\r', '\n');
@@ -176,6 +205,10 @@ public final class MailChain {
             int next = first + 1;
             while (next < lines.length && lines[next].isBlank()) next++;
             if (next < lines.length) first = next;
+        } else if (first < lines.length) {
+            /* "Hi Emre, we nemen 8 dozen.": the greeting goes, the message stays. */
+            String greeting = MailWords.leadingGreeting(lines[first]);
+            if (greeting != null) lines[first] = lines[first].strip().substring(greeting.length()).strip();
         }
         /* Lines quoted with ">" (the writer answered between them: INTERLEAVED) and the attribution right above them are
            not the writer's words; the row shows the answers. When nothing else is left, everything is shown. */
@@ -195,9 +228,11 @@ public final class MailChain {
         }
         String one = (joined.isEmpty() ? all : joined).toString().replaceAll("\\s+", " ").strip();
         /* Gmail's first words run on into the earlier mail: cut where it starts, unless nothing would be left. */
-        String head = one.length() > MailWords.MAX_LINE ? one.substring(0, MailWords.MAX_LINE) : one;
-        Matcher earlier = EARLIER_IN_LINE.matcher(head);
-        if (earlier.find() && earlier.start() > 0) one = one.substring(0, earlier.start()).strip();
+        if (cutEarlier) {
+            String head = one.length() > MailWords.MAX_LINE ? one.substring(0, MailWords.MAX_LINE) : one;
+            Matcher earlier = EARLIER_IN_LINE.matcher(head);
+            if (earlier.find() && earlier.start() > 0) one = one.substring(0, earlier.start()).strip();
+        }
         /* A one-line text that starts with a greeting ("Dag Emre, Akkoord met 2,80."): the greeting goes too. */
         int comma = one.indexOf(',');
         if (lines.length - first <= 1 && comma > 0 && comma < 40 && comma + 1 < one.length()
@@ -534,6 +569,7 @@ public final class MailChain {
     static List<Mark> marks(List<Line> lines, List<Box> boxes, boolean automated) {
         List<Mark> marks = new ArrayList<>();
         boolean[] inBox = new boolean[lines.size() + 1];
+        boolean[] attributed = new boolean[lines.size() + 1];
         if (boxes != null) {
             for (Box box : boxes) {
                 Mark mark = new Mark(Signal.BOX, box.start(), box.start() - 1);
@@ -542,6 +578,11 @@ public final class MailChain {
                 mark.forward = type.contains("moz-forward-container");
                 marks.add(mark);
                 for (int index = Math.max(0, box.start()); index < Math.min(box.end(), lines.size()); index++) inBox[index] = true;
+                Mark said = boxAttribution(lines, box, type);
+                if (said != null) {
+                    marks.add(said);
+                    for (int index = said.start; index <= said.end; index++) attributed[index] = true;
+                }
             }
         }
         if (automated) {
@@ -561,7 +602,7 @@ public final class MailChain {
                 marks.add(new Mark(Signal.QUOTE, index, index - 1));
             }
             deepest = Math.max(deepest, line.depth);
-            if (index <= skipUntil || line.text.length() > MailWords.MAX_LINE) continue;
+            if (index <= skipUntil || attributed[index] || line.text.length() > MailWords.MAX_LINE) continue;
             MailWords.Separator separator = MailWords.separator(line.text);
             boolean forwardLine = separator == null && MailWords.forwardLine(line.text);
             if (separator == MailWords.Separator.ORIGINAL || separator == MailWords.Separator.FORWARD || forwardLine) {
@@ -594,6 +635,33 @@ public final class MailChain {
         }
         marks.sort((a, b) -> a.start != b.start ? Integer.compare(a.start, b.start) : Integer.compare(a.signal.ordinal(), b.signal.ordinal()));
         return marks;
+    }
+
+    /**
+     * The attribution a mail program puts in a box of its own above the quote (Gmail's gmail_attr, Thunderbird's
+     * moz-cite-prefix): one to three lines that end in a colon, whatever words they use ("Enrosed wrote:"). Null when
+     * the box is another kind or says something else (a Gmail forward's box holds a separator and a header block).
+     */
+    private static Mark boxAttribution(List<Line> lines, Box box, String type) {
+        if (!type.contains("gmail_attr") && !type.contains("moz-cite-prefix")) return null;
+        int first = -1;
+        int last = -1;
+        int count = 0;
+        StringBuilder joined = new StringBuilder();
+        for (int index = Math.max(0, box.start()); index < Math.min(box.end(), lines.size()); index++) {
+            Line line = lines.get(index);
+            if (line.blank()) continue;
+            if (++count > 3 || line.text.length() > ATTRIBUTION_CHARS) return null;
+            if (first < 0) first = index;
+            last = index;
+            if (!joined.isEmpty()) joined.append(' ');
+            joined.append(line.text.strip());
+        }
+        String text = joined.toString();
+        if (first < 0 || text.length() > ATTRIBUTION_CHARS || !(text.endsWith(":") || text.endsWith("："))) return null;
+        Mark mark = new Mark(Signal.ATTRIBUTION, first, last);
+        attributionParts(mark, text);
+        return mark;
     }
 
     /** The first line with text from index on, looking at most max lines with text ahead; -1 when none. */
@@ -700,11 +768,51 @@ public final class MailChain {
                 || MailWords.NUMERIC_DATE.matcher(text).find();
         int below = nextText(lines, end + 1, 1);
         boolean quoteBelow = below >= 0 && lines.get(below).depth > first.depth;
-        /* A verb alone is not enough: "Op 12 december schreef ik je over de prijs:" is the writer's own sentence. */
-        if (!((verb && (address || dated)) || (quoteBelow && address && end - index <= 1))) return null;
+        /* A verb alone is not enough: "Op 12 december schreef ik je over de prijs:" is the writer's own sentence. Right
+           above a quote, a name and the verb with nothing after it is ("Enrosed Verkoop schreef:", "Jan wrote:"). */
+        boolean named = quoteBelow && end == index && nameThenVerb(text);
+        if (!((verb && (address || dated)) || (quoteBelow && address && end - index <= 1) || named)) return null;
         Mark mark = new Mark(Signal.ATTRIBUTION, index, end);
         attributionParts(mark, text);
         return mark;
+    }
+
+    /**
+     * "Enrosed Verkoop schreef:", "Jan wrote:", "Anna a écrit :", "Enrosed 写道：": one to five name words and then a verb
+     * of the table at the very end (Thunderbird's and some web mails' attribution without date or address).
+     */
+    static boolean nameThenVerb(String text) {
+        String line = text.replaceAll("[\\s:：]+$", "").strip();
+        if (line.isEmpty() || line.length() > 120) return false;
+        String lower = line.toLowerCase(Locale.ROOT);
+        for (String verb : MailWords.WROTE) {
+            if (!lower.endsWith(verb)) continue;
+            String before = line.substring(0, line.length() - verb.length());
+            if (!before.isEmpty() && Character.isLetterOrDigit(before.charAt(before.length() - 1))
+                    && Character.UnicodeScript.of(verb.codePointAt(0)) != Character.UnicodeScript.HAN) continue;
+            before = before.strip();
+            if ("het volgende geschreven".equals(verb) && before.toLowerCase(Locale.ROOT).endsWith(" heeft")) {
+                before = before.substring(0, before.length() - " heeft".length()).strip();
+            }
+            if (before.isEmpty()) continue;
+            String[] tokens = before.split("\\s+");
+            if (tokens.length <= 5 && allName(tokens) && capitalised(tokens)) return true;
+        }
+        return false;
+    }
+
+    /** Name particles that are written in lower case inside a name ("Jan van den Berg", "Hélène de la Tour"). */
+    private static final Set<String> PARTICLES = Set.copyOf(List.of("van", "de", "der", "den", "het", "ter", "ten", "te", "la",
+            "le", "du", "des", "da", "di", "dos", "das", "del", "von", "zu", "y", "e", "bin", "al", "el"));
+
+    /** Every word starts with a capital (or a letter without case, as in Chinese), apart from name particles. */
+    private static boolean capitalised(String[] tokens) {
+        for (String token : tokens) {
+            String bare = token.replaceAll("^[\"'(<\\[]+", "");
+            if (bare.isEmpty()) return false;
+            if (Character.isLowerCase(bare.codePointAt(0)) && !PARTICLES.contains(bare.toLowerCase(Locale.ROOT))) return false;
+        }
+        return true;
     }
 
     /** Who wrote it and when, as an attribution line says it. Display only: the name may stay empty. */
@@ -998,6 +1106,7 @@ public final class MailChain {
             }
             Result result = new Result(State.SPLIT, markedHtml, bodyText, quotedText, hasQuote, ownText,
                     blankToNull(signature), blankToNull(footer), rich, parts, null);
+            if (!placed(result, own, under, drafts)) return whole(html, plain, State.WHOLE, "lost");
             return checked(result);
         }
 
@@ -1021,6 +1130,7 @@ public final class MailChain {
             String bodyText = plainLines != null ? MailHtml.trimBlank(plain) : render(lines, MailSignature.Found.NONE, false);
             Result result = new Result(State.NONE, markedHtml, bodyText, null, false, ownText,
                     blankToNull(found.signature(own)), blankToNull(found.footer(own)), rich, List.of(), null);
+            if (!placed(result, own, List.of(), List.of())) return whole(html, plain, State.WHOLE, "lost");
             return checked(result);
         }
 
@@ -1098,8 +1208,18 @@ public final class MailChain {
                 if (line.depth > base) return -2;
                 rest.add(line);
             }
-            MailSignature.Under kind = MailSignature.under(rest);
+            /* The quoted line right above asks something: what stands under it answers it. */
+            boolean underQuestion = false;
+            for (int at = from - 1; at >= cut; at--) {
+                if (lines.get(at).blank()) continue;
+                String above = lines.get(at).text.strip();
+                underQuestion = above.endsWith("?") || above.endsWith("？");
+                break;
+            }
+            MailSignature.Under kind = MailSignature.under(rest, underQuestion);
             if (kind == MailSignature.Under.NEITHER) return -2;
+            /* Automatic mail never has a signature taken off (be-contract.md 3.3): what stands under its quote shows. */
+            if (automated && kind == MailSignature.Under.SIGNATURE) return -2;
             underKind = kind;
             return from;
         }
@@ -1373,6 +1493,45 @@ public final class MailChain {
         }
 
         /* ---------------------------------------------------------- the check */
+
+        /**
+         * D10 per place, what the round-9 clients draw (be-contract.md 3.3): every line of the own part, and the writer's
+         * lines under the quote, stands in ownText, signatureText or footerText; every line of an earlier mail stands in
+         * its part's text, up to the first part cut at the cap. False: the mail is answered WHOLE.
+         */
+        private boolean placed(Result result, List<Line> own, List<Line> under, List<Draft> drafts) {
+            if (!within(own, result.ownText(), result.signatureText(), result.footerText())) return false;
+            if (!within(under, result.ownText(), result.signatureText(), result.footerText())) return false;
+            List<Part> parts = result.parts();
+            for (int index = 0; index < drafts.size() && index < parts.size(); index++) {
+                if (parts.get(index).truncated()) break;
+                if (!within(drafts.get(index).lines, parts.get(index).text())) return false;
+            }
+            return true;
+        }
+
+        /** Every line with words of lines stands in one of texts (as the D10 check compares them). */
+        private static boolean within(List<Line> lines, String... texts) {
+            if (lines.isEmpty()) return true;
+            Set<String> have = new HashSet<>();
+            StringBuilder corpus = new StringBuilder();
+            for (String text : texts) {
+                if (text == null) continue;
+                for (Line line : plainLines(text)) {
+                    String flat = checkFlat(line.text);
+                    if (!flat.isEmpty()) have.add(flat);
+                }
+                corpus.append(checkFlat(text)).append(' ');
+            }
+            String all = corpus.toString();
+            for (Line line : lines) {
+                if (line.blank()) continue;
+                String flat = checkFlat(line.text);
+                if (flat.isEmpty() || flat.matches("[-_=*~.·•]+") || have.contains(flat) || all.contains(flat)) continue;
+                return false;
+            }
+            return true;
+        }
 
         /**
          * D10: every non-blank line of the input (spaces collapsed, ">" marks off) stands in ownText, signatureText,

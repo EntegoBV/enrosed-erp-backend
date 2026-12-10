@@ -229,21 +229,54 @@ public final class MailWords {
             "(?<![\\p{L}])(iphone|ipad|android|samsung|galaxy|blackberry|huawei|xiaomi|pixel|outlook|proton\\s?mail|yahoo\\s?mail"
                     + "|mail (?:for|voor|pour|für) windows|gmail|mobiel|mobile|smartphone|tablet)(?![\\p{L}])",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
-    /** The verbs of a device line. */
-    private static final Pattern DEVICE_VERB = Pattern.compile(
-            "(?<![\\p{L}])(sent|get|download|downloaden|verstuurd|verzonden|envoy[ée]|obtenir|t[ée]l[ée]charger|gesendet|beziehen"
-                    + "|herunterladen|gönderildi|g[öo]nderildi|edinin|indirin|enviado|obtener|descargar|inviato|scarica|wysłane"
-                    + "|wysłano|στάλθηκε|發自|发自|von meinem|vanaf mijn|vanuit|depuis mon|de mon|desde mi|do meu|da iphone"
-                    + "|from my)(?![\\p{L}])",
+    /**
+     * The verb a device line starts with ("Sent from my iPhone", "Verstuurd vanaf mijn iPhone", "Get Outlook for iOS",
+     * "Von meinem iPhone gesendet", "Skickat från min iPhone"): a mail program writes it first, a person's sentence does not.
+     */
+    private static final Pattern DEVICE_LEAD = Pattern.compile(
+            "^(?:sent|get|download|verstuurd|verzonden|envoy[ée]|obtenir|t[ée]l[ée]charger|gesendet|von meinem|von meiner"
+                    + "|enviado|obtener|descargar|baixe|inviato|scarica|wysłane|wysłano|στάλθηκε|отправлено|skickat|sendt)(?![\\p{L}])",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    /** The verb a device line ends with in the languages that put it last ("Outlook für iOS beziehen", "iPhone'umdan gönderildi"). */
+    private static final Pattern DEVICE_TRAIL = Pattern.compile(
+            "(?<![\\p{L}])(?:gesendet|beziehen|herunterladen|downloaden|g[öo]nderildi|edinin|indirin)[.!]?$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+    /** A link target a plain part writes after a link's text ("Outlook for iOS<https://aka.ms/o0ukef>"). */
+    private static final Pattern LINK_TARGET = Pattern.compile("<(?:https?://|mailto:)[^>\\s]{0,300}>");
+    /**
+     * The only words that stand between a device line's verb and its product ("Sent from my iPhone", "Envoyé à partir de
+     * Outlook", "Στάλθηκε από το iPhone"), lower case: "Sent the invoice from Gmail." is a sentence.
+     */
+    private static final Set<String> DEVICE_GLUE = Set.copyOf(List.of("from", "my", "with", "via", "the", "on", "for", "using",
+            "a", "an", "vanaf", "vanuit", "mijn", "met", "de", "mon", "ma", "depuis", "à", "partir", "d'", "von", "meinem",
+            "meiner", "mit", "der", "desde", "mi", "do", "meu", "minha", "da", "dal", "mio", "mia", "z", "mojego", "mojej",
+            "από", "το", "с", "från", "min", "mitt", "fra", "mine"));
 
-    /** A short line a mail program or phone writes under the text ("Sent from my iPhone", "Sent with Proton Mail …"). */
+    /**
+     * A short line a mail program or phone writes under the text ("Sent from my iPhone", "Get Outlook for iOS", "Sent with
+     * Proton Mail secure email."): it starts with the program's verb and names the product right after it (only "from
+     * my" and its kin between them), or ends with the verb in the languages that put it last; never a question. "De
+     * factuur heb ik verzonden via Gmail." and "Can I get your mobile number?" are the writer's sentences.
+     */
     static boolean deviceLine(String line) {
         if (line == null) return false;
-        String text = line.strip();
-        if (text.isEmpty() || text.length() > 90 || text.split("\\s+").length > 10) return false;
+        String text = LINK_TARGET.matcher(line.length() > 400 ? "" : line).replaceAll("").replace(' ', ' ').strip();
+        if (text.isEmpty() || text.length() > 90 || text.contains("?") || text.contains("？")) return false;
+        String[] words = text.split("\\s+");
+        if (words.length > 10) return false;
         if (text.startsWith("发自") || text.startsWith("發自")) return true;
-        return DEVICE_THING.matcher(text).find() && DEVICE_VERB.matcher(text).find();
+        Matcher thing = DEVICE_THING.matcher(text);
+        if (!thing.find()) return false;
+        Matcher lead = DEVICE_LEAD.matcher(text);
+        if (lead.find()) {
+            String between = text.substring(lead.end(), Math.max(lead.end(), thing.start())).strip();
+            if (between.isEmpty()) return true;
+            for (String word : between.toLowerCase(Locale.ROOT).replace('’', '\'').split("\\s+")) {
+                if (!DEVICE_GLUE.contains(word)) return false;
+            }
+            return true;
+        }
+        return words.length <= 6 && DEVICE_TRAIL.matcher(text).find();
     }
 
     /* Contact lines (InboxInsights.java's telephone, website and VAT patterns, which are private there). */
@@ -296,14 +329,32 @@ public final class MailWords {
             "it", List.of("riservat", "destinatario", "esclusivamente", "se non siete", "se ha ricevuto", "vietat",
                     "ambiente", "virus"));
 
-    /** The most marker phrases of one language that a text holds. */
+    /**
+     * The most marker phrases of one language that a text holds, each place counted once: phrases that overlap
+     * ("uitsluitend bestemd" and "bestemd voor" in "uitsluitend bestemd voor", "geadresseerde" inside "niet de
+     * geadresseerde") are one mark.
+     */
     static int footerMarks(String text) {
         if (text == null || text.isEmpty()) return 0;
         String lower = text.toLowerCase(Locale.ROOT);
         int best = 0;
         for (List<String> phrases : FOOTER.values()) {
+            List<int[]> found = new java.util.ArrayList<>();
+            for (String phrase : phrases) {
+                int at = lower.indexOf(phrase);
+                if (at >= 0) found.add(new int[] {at, at + phrase.length()});
+            }
+            found.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]));
             int count = 0;
-            for (String phrase : phrases) if (lower.contains(phrase)) count++;
+            int end = -1;
+            for (int[] place : found) {
+                if (place[0] < end) {
+                    end = Math.max(end, place[1]);
+                    continue;
+                }
+                count++;
+                end = place[1];
+            }
             best = Math.max(best, count);
         }
         return best;
@@ -337,23 +388,67 @@ public final class MailWords {
             "γεια", "αγαπητέ", "αγαπητή", "您好", "你好", "good morning", "good afternoon", "good evening", "greetings", "hej",
             "hei", "здравствуйте", "добрый день");
 
-    /** A first line that is only a greeting: a greeting word and at most five words, or one name and a comma. */
+    /** Chinese greetings that stand after the name ("Emre，您好！"). */
+    private static final Pattern HAN_GREETING_END = Pattern.compile("(?:您好|你好|大家好)[\\s,，!！]*$");
+
+    /**
+     * A first line that is only a greeting (be-contract.md 3.7: "Dag Emre," is not a preview): a greeting word with at most
+     * five more words, or one name and a comma, or a name and a Chinese greeting ("Emre，您好！"). Nothing may follow its
+     * comma and it holds no sentence mark: "Hi Emre, we nemen 8 dozen." and "Hallo, kan je me bellen?" carry the message.
+     */
     static boolean greetingLine(String line) {
         if (line == null) return false;
         String text = line.strip();
         if (text.isEmpty() || text.length() > 60) return false;
+        if (text.matches(".*[.?？。:：;].*")) return false;
         String lower = text.toLowerCase(Locale.ROOT);
         String[] words = lower.split("\\s+");
         if (words.length > 6) return false;
+        /* "Emre，您好！": a Chinese greeting stands after the name, at the end. */
+        if (lower.length() <= 20 && HAN_GREETING_END.matcher(lower).find()) return true;
+        int comma = firstComma(text);
+        if (comma >= 0 && !text.substring(comma + 1).replaceAll("[\\s!！]", "").isEmpty()) return false;
         for (String greeting : GREETINGS) {
             if (lower.startsWith(greeting) && (lower.length() == greeting.length()
                     || !Character.isLetterOrDigit(lower.charAt(greeting.length())))) return true;
-            /* "Emre，您好！": a Chinese greeting stands after the name. */
-            if (Character.UnicodeScript.of(greeting.codePointAt(0)) == Character.UnicodeScript.HAN
-                    && lower.contains(greeting) && lower.length() <= 20) return true;
         }
-        /* "Emre," or "Anna Peeters,": a name and a comma, nothing else. */
-        return words.length <= 2 && text.endsWith(",") && Character.isUpperCase(text.codePointAt(0));
+        /* "Emre," or "Anna Peeters,": a name and a comma, nothing else; "Prima," "Ja," "Bedankt," are answers. */
+        return words.length <= 2 && text.endsWith(",") && Character.isUpperCase(text.codePointAt(0))
+                && !ANSWER_WORDS.contains(words[0].replaceAll("[,!！]+$", "")) && !closing(text);
+    }
+
+    /** Words an answer starts with, never a name ("Prima, dan nemen we er 12."), lower case. */
+    private static final Set<String> ANSWER_WORDS = Set.copyOf(List.of("ja", "nee", "neen", "ok", "oké", "oke", "okay",
+            "prima", "top", "super", "perfect", "goed", "bedankt", "dank", "merci", "thanks", "thank", "yes", "no", "sure",
+            "great", "fine", "oui", "non", "parfait", "evet", "hayır", "tamam", "danke", "gut", "genau", "klar", "nein", "sí",
+            "si", "vale", "perfetto", "grazie", "akkoord", "zeker", "inderdaad", "correct", "juist", "helaas", "sorry",
+            "excuses", "graag", "natuurlijk", "uiteraard", "jawel", "allright", "alright", "noted"));
+
+    /**
+     * The greeting in front of a first line that goes on after it ("Hi Emre, we nemen 8 dozen." gives "Hi Emre,"): the
+     * text up to and with its first comma when that part alone is a greeting line that starts with a greeting word;
+     * null otherwise.
+     */
+    static String leadingGreeting(String line) {
+        if (line == null) return null;
+        String text = line.strip();
+        int comma = firstComma(text);
+        if (comma <= 0 || comma >= 40 || text.substring(comma + 1).isBlank()) return null;
+        String head = text.substring(0, comma + 1);
+        String lower = head.toLowerCase(Locale.ROOT);
+        boolean word = false;
+        for (String greeting : GREETINGS) {
+            if (lower.startsWith(greeting) && (lower.length() == greeting.length()
+                    || !Character.isLetterOrDigit(lower.charAt(greeting.length())))) word = true;
+        }
+        return word && greetingLine(head) ? head : null;
+    }
+
+    private static int firstComma(String text) {
+        int ascii = text.indexOf(',');
+        int wide = text.indexOf('，');
+        if (ascii < 0) return wide;
+        return wide < 0 ? ascii : Math.min(ascii, wide);
     }
 
     /* ------------------------------------------------------------------ helpers */

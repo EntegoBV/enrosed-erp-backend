@@ -50,19 +50,26 @@ final class MailSignature {
     /** The signature and footer of the own part (lines of the own part, the program's signature blocks of the whole HTML). */
     static Found find(List<MailChain.Line> own, List<MailChain.Box> boxes) {
         int end = own.size();
-        int footer = footer(own);
+        int footer = footer(own, 2);
         int limit = footer >= 0 ? footer : end;
         Found signature = signature(own, boxes, limit);
         if (footer >= 0) {
-            /* A footer needs a closing or a signature before it: a last paragraph of the writer's own that happens to
-               say "vertrouwelijk" is not a disclaimer. */
-            boolean closed = signature.signatureStart >= 0;
-            for (int index = 0; index < footer && !closed; index++) closed = MailWords.closing(own.get(index).text)
-                    || MailWords.contactLine(own.get(index).text);
-            if (!closed) {
-                footer = -1;
-                signature = signature(own, boxes, end);
+            /* A footer needs a signature or a contact line before it, or a closing and three marks: a last paragraph of
+               the writer's own that says "vertrouwelijk en uitsluitend bestemd voor ons team" is not a disclaimer. */
+            boolean signed = signature.signatureStart >= 0;
+            boolean closed = false;
+            for (int index = 0; index < footer && !signed; index++) {
+                signed = MailWords.contactLine(own.get(index).text);
+                closed |= MailWords.closing(own.get(index).text);
             }
+            if (!signed && closed) {
+                footer = footer(own, 3);
+                limit = footer >= 0 ? footer : end;
+                signature = signature(own, boxes, limit);
+            } else if (!signed) {
+                footer = -1;
+            }
+            if (footer < 0) signature = signature(own, boxes, end);
         }
         if (signature.signatureStart < 0 && footer < 0) return Found.NONE;
         return new Found(signature.box, signature.signatureStart, signature.signatureEnd, footer, signature.delimiter);
@@ -120,24 +127,38 @@ final class MailSignature {
         return null;
     }
 
-    /** Rule 3: a device line ("Verstuurd vanaf mijn iPhone") in the last six lines, with at most two lines after it. */
+    /**
+     * Rule 3: device lines ("Verstuurd vanaf mijn iPhone", "Get Outlook for iOS") at the very end of the own part: the
+     * last lines with text, nothing after them but another device line or a bare link (at most three lines together).
+     */
     private static Found device(List<MailChain.Line> own, int limit) {
-        int seen = 0;
         int found = -1;
-        for (int index = limit - 1; index >= 0 && seen < 6; index--) {
+        int seen = 0;
+        for (int index = Math.min(limit, own.size()) - 1; index >= 0 && seen < 3; index--) {
             MailChain.Line line = own.get(index);
             if (line.blank()) continue;
             seen++;
-            if (MailWords.deviceLine(line.text)) found = index;
+            if (MailWords.deviceLine(line.text)) {
+                found = index;
+                continue;
+            }
+            if (!linkOnly(line.text)) break;
         }
-        if (found < 0 || count(own, found + 1, limit) > 2 || !words(own, 0, found)) return null;
+        if (found < 0 || !words(own, 0, found)) return null;
         return new Found(null, found, limit, -1, -1);
     }
 
+    /** A line that is only a link ("<https://aka.ms/o0ukef>", "https://…"): what a plain part writes under a device line. */
+    private static boolean linkOnly(String line) {
+        String text = line.strip();
+        return text.length() <= 300 && text.matches("<?(?:https?://|www\\.)\\S+>?");
+    }
+
     /**
-     * Rule 4: contact lines under the closing. The last closing in the last 60 % of the lines; the closing and up to two
-     * short name lines right under it stay; what follows (after a blank line or not) is the signature when it is 2 to
-     * 15 lines, none longer than 120 characters, and at least one says how to reach someone.
+     * Rule 4: contact lines under the closing. The last closing with a line before it; the closing and up to two short
+     * name lines right under it stay; what follows (after a blank line or not) is the signature when it is 2 to 15
+     * lines, none longer than 120 characters, at least one says how to reach someone, its first line is a name or a
+     * contact line, and none is a sentence (an order, a delivery address typed under "Bedankt!", a P.S.).
      */
     private static Found contact(List<MailChain.Line> own, int limit) {
         List<Integer> filled = new ArrayList<>();
@@ -164,24 +185,50 @@ final class MailSignature {
         if (at >= filled.size()) return null;
         int lines = filled.size() - at;
         if (lines < 2 || lines > 15) return null;
+        if (!signatureShape(own.get(filled.get(at)).text)) return null;
         boolean reach = false;
         for (int index = at; index < filled.size(); index++) {
             String text = own.get(filled.get(index)).text;
-            if (text.length() > 120) return null;
+            if (text.length() > 120 || sentence(text)) return null;
             reach |= MailWords.contactLine(text);
         }
         if (!reach) return null;
         return new Found(null, filled.get(at), limit, -1, -1);
     }
 
+    /** The first line of a signature block: a name ("Anna Peeters", "Bloemenhuis Peeters") or a contact line. */
+    private static boolean signatureShape(String first) {
+        return MailWords.nameLine(first) || MailWords.contactLine(first);
+    }
+
+    private static final java.util.regex.Pattern POSTSCRIPT = java.util.regex.Pattern.compile("(?i)^p\\.?\\s?s\\b.*");
+
+    /**
+     * A line that is the writer's sentence, never a signature's: a "PS" or "P.S.", or three or more lower-case words
+     * with an end mark ("Graag 5 dozen wit leveren op:", "Bel me op 0475 12 34 56 als het niet lukt.").
+     */
+    static boolean sentence(String line) {
+        String text = line.strip();
+        if (POSTSCRIPT.matcher(text).matches()) return true;
+        if (!(text.endsWith(".") || text.endsWith("!") || text.endsWith("?") || text.endsWith(":") || text.endsWith("。")
+                || text.endsWith("？") || text.endsWith("！") || text.endsWith("："))) return false;
+        int words = 0;
+        for (String token : text.split("\\s+")) {
+            String bare = token.replaceAll("^[\\p{Punct}\\p{IsPunctuation}]+|[\\p{Punct}\\p{IsPunctuation}]+$", "");
+            if (bare.length() >= 2 && bare.codePoints().allMatch(Character::isLetter)
+                    && bare.equals(bare.toLowerCase(java.util.Locale.ROOT))) words++;
+        }
+        return words >= 3;
+    }
+
     /* ------------------------------------------------------------------ the footer (D7) */
 
     /**
-     * Whole paragraphs at the very end of the own part: the first of 120 characters or more that holds two marker
-     * phrases of one language, and the paragraphs after it when each holds at least one. Never when no own words would
-     * remain before it. The line where it starts, or -1.
+     * Whole paragraphs at the very end of the own part: the first of 120 characters or more that holds marksNeeded
+     * marker phrases of one language (two; three where only a closing stands before it), and the paragraphs after it
+     * when each holds at least one. Never when no own words would remain before it. The line where it starts, or -1.
      */
-    static int footer(List<MailChain.Line> own) {
+    static int footer(List<MailChain.Line> own, int marksNeeded) {
         List<int[]> paragraphs = new ArrayList<>();
         int start = -1;
         for (int index = 0; index < own.size(); index++) {
@@ -199,7 +246,7 @@ final class MailSignature {
             String text = MailChain.render(own.subList(paragraph[0], paragraph[1]), Found.NONE, false);
             int marks = MailWords.footerMarks(text);
             if (marks < 1) break;
-            if (marks >= 2 && text.length() >= FOOTER_CHARS) found = paragraph[0];
+            if (marks >= marksNeeded && text.length() >= FOOTER_CHARS) found = paragraph[0];
         }
         if (found < 0 || !words(own, 0, found)) return -1;
         return found;
@@ -210,8 +257,12 @@ final class MailSignature {
     /** What the writer's lines under a quote are when they are not answers: a signature, a sign-off, or neither. */
     enum Under { SIGNATURE, SIGNOFF, NEITHER }
 
-    /** The lines with text that stand under a quote at the writer's own level. */
-    static Under under(List<MailChain.Line> lines) {
+    /**
+     * The lines with text that stand under a quote at the writer's own level. underQuestion: the quoted line right
+     * above them asks something ("> Wat is het leveradres?"): then a block of contact lines is the answer, not a
+     * signature. In doubt NEITHER (the caller shows the mail whole, INTERLEAVED).
+     */
+    static Under under(List<MailChain.Line> lines, boolean underQuestion) {
         if (lines.isEmpty()) return Under.SIGNATURE;
         String first = lines.get(0).text.strip();
         if ("--".equals(first) && lines.size() <= MAX_SIGNATURE_LINES) return Under.SIGNATURE;
@@ -221,11 +272,11 @@ final class MailSignature {
             for (int index = 1; index < lines.size(); index++) names &= MailWords.nameLine(lines.get(index).text);
             if (names) return Under.SIGNOFF;
         }
-        if (lines.size() <= 8) {
+        if (lines.size() <= 8 && !underQuestion && signatureShape(first)) {
             boolean reach = false;
             for (MailChain.Line line : lines) {
                 String text = line.text.strip();
-                if (text.length() > 80 || text.endsWith("?")) return Under.NEITHER;
+                if (text.length() > 80 || text.endsWith("?") || sentence(text)) return Under.NEITHER;
                 reach |= MailWords.contactLine(text) || MailWords.deviceLine(text);
             }
             if (reach) return Under.SIGNATURE;

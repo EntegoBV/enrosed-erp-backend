@@ -276,7 +276,7 @@ public class ChatClean {
         String text = newest.preview;
         String kind = newest.previewKind;
         if (text == null || kind == null) {
-            Words words = words(null, newest.snippet, newest.subject, List::of);
+            Words words = words(null, newest.snippet, newest.subject, List::of, true);
             text = words.text();
             kind = words.kind();
         }
@@ -304,11 +304,23 @@ public class ChatClean {
                 : newest.bodyFetchedAt != null && newest.bodyText != null && !newest.bodyText.isBlank() ? newest.bodyText
                 : MailHtml.unescape(newest.snippet);
         String own = newest.subject == null || newest.subject.isBlank() ? subject : newest.subject;
-        return words(newest.ownText != null ? newest.ownText : null, source, own, newest.id == null ? List::of : files);
+        return words(newest.ownText != null ? newest.ownText : null, source, own, newest.id == null ? List::of : files,
+                mayHoldEarlier(newest));
     }
 
-    private static Words words(String ownText, String source, String subject, Supplier<List<String>> files) {
-        String text = MailChain.preview(source);
+    /**
+     * Whether a mail's row words may still hold an earlier mail (MailChain.preview cuts where one starts): yes for
+     * Gmail's first words, a body stored before round 9, a mail kept whole or INTERLEAVED; no for the own words of a
+     * mail the cleaner split (SPLIT, NONE), where "Zoals ik op 12 december schreef, …" is the writer's own sentence.
+     */
+    static boolean mayHoldEarlier(InboxMessageEntity mail) {
+        return mail.ownText == null || !(MailChain.State.SPLIT.name().equals(mail.chainState)
+                || MailChain.State.NONE.name().equals(mail.chainState));
+    }
+
+    private static Words words(String ownText, String source, String subject, Supplier<List<String>> files,
+                               boolean cutEarlier) {
+        String text = MailChain.preview(source, cutEarlier);
         if (!text.isEmpty()) {
             boolean longText = (ownText != null ? ownText : source == null ? "" : source).length() > LONG_TEXT;
             return new Words(text, longText ? KIND_LONG : "TEXT");
