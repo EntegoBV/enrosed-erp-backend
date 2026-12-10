@@ -45,6 +45,7 @@ public class SalesOrderResource {
     @jakarta.inject.Inject be.enrosed.sales.application.WebOrderMails webOrderMails;
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerService customers;
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerAddressTakeover addressTakeover;
+    @jakarta.inject.Inject be.enrosed.sales.application.SalesLoadRecords loadRecords;
 
     public SalesOrderResource(SalesOrderService salesOrders, QuoteService quotes) {
         this.salesOrders = salesOrders;
@@ -862,7 +863,11 @@ public class SalesOrderResource {
         return view(reopened);
     }
 
-    /** The packing slip: pallets when laid out, plain lines otherwise; {@code design=v2} prints its second design. */
+    /**
+     * The packing slip: the laadindeling, else the hand pallets, else the automatic pallets, plain lines when
+     * nothing goes on pallets; {@code design=v2} prints its second design, {@code layout=per-pallet} an overview
+     * and then a page per pallet (any other value: one grouped pakbon).
+     */
     @GET
     @Path("/{id}/packing-slip")
     @Produces("application/pdf")
@@ -871,17 +876,47 @@ public class SalesOrderResource {
                                 boolean showOuterCarton,
                                 @QueryParam("showBarcode") @DefaultValue("false")
                                 boolean showBarcode,
-                                @QueryParam("design") String design) {
+                                @QueryParam("design") String design,
+                                @QueryParam("layout") String layout) {
         QuoteDocumentRenderer.Document document = quotes.packingSlip(id,
-                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design)));
+                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design),
+                        "per-pallet".equalsIgnoreCase(layout == null ? null : layout.strip())));
         return Response.ok(document.content())
                 .header("Content-Disposition", "inline; filename=" + document.filename())
                 .build();
     }
 
+    /** Java-call compatibility for callers predating the per-pallet layout. */
+    public Response packingSlip(long id, boolean showOuterCarton, boolean showBarcode, String design) {
+        return packingSlip(id, showOuterCarton, showBarcode, design, null);
+    }
+
     /** Java-call compatibility for callers predating packing-slip options. */
     public Response packingSlip(long id) {
-        return packingSlip(id, false, false, null);
+        return packingSlip(id, false, false, null, null);
+    }
+
+    /* ---- laadindeling (load record): what was really loaded; never changes the order ---------------- */
+
+    /** 200 with the laadindeling, 204 when none. */
+    @GET @Path("/{id}/load-record")
+    public Response loadRecord(@PathParam("id") long id) {
+        return loadRecords.get(id).map(view -> Response.ok(view).build())
+                .orElseGet(() -> Response.noContent().build());
+    }
+
+    /** 200 with what was stored; 204 when no pallet with contents was left (the record is wiped then). */
+    @PUT @Path("/{id}/load-record")
+    public Response saveLoadRecord(@PathParam("id") long id,
+                                   be.enrosed.sales.application.SalesLoadRecords.SaveRequest request) {
+        return loadRecords.save(id, request).map(view -> Response.ok(view).build())
+                .orElseGet(() -> Response.noContent().build());
+    }
+
+    @DELETE @Path("/{id}/load-record")
+    public Response clearLoadRecord(@PathParam("id") long id) {
+        loadRecords.delete(id);
+        return Response.noContent().build();
     }
 
     @GET
