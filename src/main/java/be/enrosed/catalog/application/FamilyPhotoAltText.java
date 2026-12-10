@@ -19,7 +19,7 @@ import java.util.List;
  * generated alt keeps strict website builds exact without nine hand-written alts per photo.
  */
 public final class FamilyPhotoAltText {
-    static final String COLOUR_SEPARATOR = " — ";
+    static final String COLOUR_SEPARATOR = " - ";
 
     private FamilyPhotoAltText() {}
 
