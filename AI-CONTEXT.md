@@ -5402,7 +5402,8 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   has no words for the row; `ChatClean.preview` reads stored words that open so again (from Gmail's first words).
 - **One kind per chat (EE-14)**: a chat with a conversation with people (kind CONVERSATION) is a chat with people in
   every list: its Meldingen row says kind CONVERSATION and scope people, as its detail (`row(Key)`) and `canSend` do,
-  and a search hit in one of its automatic mails names the people (`InboxChats.withPeople`, one statement per page).
+  and a search hit in one of its automatic mails names the people. The lists learn it in `changedAcross` (the statement
+  that reads the page's conversations anyway); the search hits through `InboxChats.withPeople`.
   It still stands in Meldingen while it holds automatic mail (the counts are unchanged).
 - **The outbox follows a link (contract 4.2)**: `OutboxView.newChat`: an item without a conversation (a first mail to an
   address, held, failed or maybe sent) written in an address chat names the relation that address (else its company

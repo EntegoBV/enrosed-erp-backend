@@ -303,7 +303,7 @@ public class InboxChats {
      */
     private record Agg(String key, Instant lastAt, Long newestId, int threads, long unread, boolean starred,
                        LocalDate reminderOn, boolean open, Instant lastInboundAt, Instant archivedAt, Instant changedAt,
-                       Instant pinnedAt) {
+                       Instant pinnedAt, boolean withPeople) {
         boolean archived() {
             return archivedAt != null && (lastInboundAt == null || !lastInboundAt.isAfter(archivedAt));
         }
@@ -317,14 +317,18 @@ public class InboxChats {
             LocalDate reminder = reminderOn == null ? others.reminderOn
                     : others.reminderOn == null || reminderOn.isBefore(others.reminderOn) ? reminderOn : others.reminderOn;
             return new Agg(key, lastAt, newestId, threads + others.threads, unread + others.unread, starred || others.starred,
-                    reminder, open, lastInboundAt, archivedAt, later(changedAt, others.changedAt), pinnedAt);
+                    reminder, open, lastInboundAt, archivedAt, later(changedAt, others.changedAt), pinnedAt,
+                    withPeople || others.withPeople);
         }
 
-        /** This chat with a newer change (changedAcross()). */
-        Agg changedBy(Instant moment) {
+        /**
+         * This chat with a newer change (changedAcross()), and whether it has a conversation with people in the
+         * mailboxes asked (round 9 fix, EE-14: such a chat is a chat with people in every list).
+         */
+        Agg changedBy(Instant moment, boolean people) {
             Instant newer = later(changedAt, moment);
-            return Objects.equals(newer, changedAt) ? this : new Agg(key, lastAt, newestId, threads, unread, starred,
-                    reminderOn, open, lastInboundAt, archivedAt, newer, pinnedAt);
+            return Objects.equals(newer, changedAt) && people == withPeople ? this : new Agg(key, lastAt, newestId, threads,
+                    unread, starred, reminderOn, open, lastInboundAt, archivedAt, newer, pinnedAt, people);
         }
     }
 
@@ -340,12 +344,18 @@ public class InboxChats {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("boxes", boxes);
         params.put("keys", aggs.stream().map(Agg::key).distinct().toList());
-        String sql = "select x.chat_k, max(x.updated_at) from (select " + KEY_SQL + " as chat_k, t.updated_at as updated_at"
+        /* Round 9 fix (EE-14): the same pass says which of them have a conversation with people (people_n). */
+        String sql = "select x.chat_k, max(x.updated_at), max(x.people_n) from (select " + KEY_SQL + " as chat_k,"
+                + " t.updated_at as updated_at, case when t.kind = 'CONVERSATION' then 1 else 0 end as people_n"
                 + " from inbox_thread t where t.mailbox_id in (:boxes)) x where x.chat_k in (:keys) group by x.chat_k";
         Map<String, Instant> newest = new HashMap<>();
-        for (Object[] row : (List<Object[]>) query(sql, params).getResultList()) newest.put((String) row[0], instant(row[1]));
+        Set<String> people = new HashSet<>();
+        for (Object[] row : (List<Object[]>) query(sql, params).getResultList()) {
+            newest.put((String) row[0], instant(row[1]));
+            if (row[2] != null && number(row[2]) == 1) people.add((String) row[0]);
+        }
         List<Agg> moved = new ArrayList<>(aggs.size());
-        for (Agg agg : aggs) moved.add(agg.changedBy(newest.get(agg.key())));
+        for (Agg agg : aggs) moved.add(agg.changedBy(newest.get(agg.key()), people.contains(agg.key())));
         return moved;
     }
 
@@ -425,7 +435,7 @@ public class InboxChats {
         for (Object[] row : rows) {
             found.add(new Agg((String) row[0], instant(row[1]), row[2] == null ? null : number(row[2]), (int) number(row[3]),
                     number(row[4]), number(row[5]) == 1, date(row[6]), number(row[7]) == 1, instant(row[8]), instant(row[9]),
-                    later(instant(row[10]), instant(row[11])), instant(row[12])));
+                    later(instant(row[10]), instant(row[11])), instant(row[12]), false));
         }
         return found;
     }
@@ -482,9 +492,10 @@ public class InboxChats {
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return List.of();
         /* Round 9 fix (EE-14): a Meldingen row of a chat that also has a conversation with people reads as the chat
-           does when it is opened (row(Key), canSend): a chat with people. */
-        Set<String> people = SCOPE_NOTIFICATIONS.equals(scope)
-                ? withPeople(aggs.stream().map(Agg::key).toList(), boxes) : Set.of();
+           does when it is opened (row(Key), canSend): a chat with people. The lists' aggregates know it from
+           changedAcross (no statement of their own). */
+        Set<String> people = new HashSet<>();
+        if (SCOPE_NOTIFICATIONS.equals(scope)) for (Agg agg : aggs) if (agg.withPeople()) people.add(agg.key());
         Map<Long, InboxThreadEntity> newest = new HashMap<>();
         for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", ids)) newest.put(thread.id, thread);
         Set<Long> summarised = summarised(newest.values());
@@ -506,8 +517,8 @@ public class InboxChats {
      * Round 9 fix (EE-14): one kind per chat, in every list and in its detail. A chat with a conversation with people
      * (kind CONVERSATION) in these mailboxes is a chat with people wherever it is listed: its detail (row(Key)) reads it
      * among the people and lets it be answered (canSend). Its Meldingen row says so too (kind CONVERSATION, scope
-     * people), and so does a search hit in one of its automatic mails. Of these keys, the ones with such a conversation;
-     * one statement.
+     * people; the lists learn it in changedAcross), and so does a search hit in one of its automatic mails. Of these
+     * keys, the ones with such a conversation; one statement (for the hits of a search).
      */
     @SuppressWarnings("unchecked")
     private Set<String> withPeople(Collection<String> keys, List<Long> boxes) {
