@@ -26,7 +26,7 @@ public class TicaProductListExport {
                       String variantSize, String description, String ean, String photoKey, BigDecimal priceExclVat,
                       String priceUnit, String priceSource, int stockUnits, int loosePieces, String salesUnit,
                       Dimensions dimensions, Packaging packaging, String cartonBarcode, Carton carton,
-                      String hsCode, String innerBarcode) {}
+                      String hsCode, String innerBarcode, String cartonStock) {}
     public record Data(String locationName, String filename, List<Row> rows, Map<String, byte[]> thumbnails) {}
     private record Labels(Long productId, String family, String category) {}
     private record ImageOption(Long productId, String small, String original, int priority) {}
@@ -109,13 +109,14 @@ public class TicaProductListExport {
             String innerBarcode = product.barcodeInner == null || product.barcodeInner.isBlank()
                     || product.barcodeInner.strip().equals(ean.strip()) ? null : product.barcodeInner;
             var nl = product.texts.stream().filter(t -> t.language == Language.NL).findFirst().orElse(null);
-            rows.add(new Row(product.sku, publicNames.name(product, Language.NL), label.family(), label.category(),
+            rows.add(new Row(product.sku, withoutColour(publicNames.name(product, Language.NL), product), label.family(), label.category(),
                     first(nl == null ? null : nl.colour, product.colour), product.variantSize,
                     first(nl == null ? null : nl.description, product.description),
                     ean, pictures.get(product.id), price.priceExclVat(), priceUnit(price, pack), source(price),
                     quantity, level == null || level.loosePieces == null ? 0 : level.loosePieces, unit,
                     new Dimensions(product.productLengthCm, product.productWidthCm, product.productHeightCm, product.productWeightKg),
-                    pack, product.barcodeOuter, product.carton(), product.hsCode, innerBarcode));
+                    pack, product.barcodeOuter, product.carton(), product.hsCode, innerBarcode,
+                    cartonStock(quantity, product.carton(), pack)));
         }
         var alphabet = Comparator.nullsLast(Collator.getInstance(Language.NL.locale()));
         rows.sort(Comparator.comparing((Row row) -> first(row.familyName(), row.productName()), alphabet)
@@ -220,6 +221,34 @@ public class TicaProductListExport {
                 });
             }
         }
+    }
+
+    private static final java.util.regex.Pattern TRAILING_BRACKET = java.util.regex.Pattern.compile("\\s*\\(([^()]*)\\)\\s*$");
+
+    /**
+     * Stock in full omdozen, the rest in the stock unit: "3" or "3 + 5 displays los".
+     * Carton content counts the same unit as the stock; no line without a real carton of 2 or more.
+     */
+    static String cartonStock(int stock, Carton carton, Packaging pack) {
+        if (carton == null || carton.piecesPerCarton() < 2 || stock <= 0) return null;
+        int full = stock / carton.piecesPerCarton();
+        int rest = stock % carton.piecesPerCarton();
+        if (rest == 0) return String.valueOf(full);
+        String unit = pack.soldAsDisplay() ? (rest == 1 ? "display" : "displays")
+                : UnitNames.noun(pack.unitKey(), rest, Language.NL);
+        return full + " + " + rest + " " + unit + " los";
+    }
+
+    /** The list shows the colour on its own "Kleur" line, so a trailing "(colour)" in the name is dropped. Other brackets stay. */
+    static String withoutColour(String name, ProductEntity product) {
+        if (name == null) return null;
+        var bracket = TRAILING_BRACKET.matcher(name);
+        if (!bracket.find()) return name;
+        String inside = bracket.group(1).strip();
+        boolean colour = inside.equalsIgnoreCase(product.colour == null ? "" : product.colour.strip())
+                || product.texts.stream().anyMatch(t -> t.colour != null && inside.equalsIgnoreCase(t.colour.strip()));
+        String shorter = name.substring(0, bracket.start()).strip();
+        return colour && !shorter.isEmpty() ? shorter : name;
     }
 
     private static String first(String value, String fallback) {

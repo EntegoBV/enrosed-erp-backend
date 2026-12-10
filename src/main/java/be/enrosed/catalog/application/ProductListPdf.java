@@ -112,6 +112,7 @@ public final class ProductListPdf {
             measurements(out, "Omdoos", carton.dimensions(), carton.weightKg());
         }
         out.append("</td><td><div>").append(p.stockUnits()).append(" ").append(escape(p.salesUnit())).append("</div>");
+        line(out, "Omdozen", p.cartonStock());
         if (p.loosePieces() != 0) line(out, "Losse stuks", String.valueOf(p.loosePieces()));
         out.append("</td><td><div class='price'>")
                 .append(p.priceExclVat() == null ? "Onbekend" : "€ " + euros.format(p.priceExclVat())).append("</div>");
