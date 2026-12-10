@@ -392,11 +392,8 @@ public class GmailProvider implements MailProvider {
             remote = fetchThread(mailbox, threadId, full, GmailClient.Caller.TICK);
         } catch (GmailException failure) {
             if (failure.code() != GmailException.Code.NOT_FOUND) throw failure;
-            QuarkusTransaction.requiringNew().run(() -> {
-                InboxThreadEntity local = InboxThreadEntity.find("mailboxId = ?1 and remoteId = ?2", mailbox.id, threadId)
-                        .firstResult();
-                if (local != null) ThreadStore.deleteThread(local.id);
-            });
+            /* Round 9 (be-legs): with every row it has here (one per correspondent when it was filed so). */
+            QuarkusTransaction.requiringNew().run(() -> ThreadStore.deleteConversation(mailbox.id, threadId));
             return;
         }
         store.storeInNewTransaction(mailbox, remote, origin);

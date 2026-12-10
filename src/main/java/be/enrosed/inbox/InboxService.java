@@ -476,7 +476,8 @@ public class InboxService {
                 }
             } catch (GmailException failure) {
                 if (failure.code() == GmailException.Code.NOT_FOUND) {
-                    QuarkusTransaction.requiringNew().run(() -> ThreadStore.deleteThread(id));
+                    /* Round 9 (be-legs): gone from Gmail with every row it has (one per correspondent when filed so). */
+                    QuarkusTransaction.requiringNew().run(() -> ThreadStore.deleteConversationOf(id));
                     throw new NotFoundException("Gesprek", id);
                 }
                 providers.failed(need.mailbox().id, failure);
@@ -624,27 +625,34 @@ public class InboxService {
     public ThreadRow setRead(long id, Boolean read) {
         if (read == null) throw new BadRequestException("Geef aan of het gesprek gelezen is.");
         String me = me();
-        record Change(InboxMailboxEntity mailbox, String remoteId, ThreadRow row) {}
+        /* mails: for a part of a Gmail conversation filed per correspondent, the mails whose mark changed here (Gmail
+           hears of those only: marking the whole conversation would mark the other parts too); null: the conversation. */
+        record Change(InboxMailboxEntity mailbox, String remoteId, ThreadRow row, List<String> mails) {}
         Change change = QuarkusTransaction.requiringNew().call(() -> {
             InboxThreadEntity thread = visibleThread(id, me);
             List<InboxMessageEntity> rows = InboxMessageEntity.list("threadId = ?1 order by sentAt, id", id);
+            List<String> changed = new ArrayList<>();
             if (read) {
                 for (InboxMessageEntity row : rows) {
                     row.unread = false;
                     row.labels = ThreadStore.withLabel(row.labels, "UNREAD", false);
+                    changed.add(row.remoteId);
                 }
             } else if (!rows.isEmpty()) {
                 InboxMessageEntity newest = rows.get(rows.size() - 1);
                 newest.unread = true;
                 newest.labels = ThreadStore.withLabel(newest.labels, "UNREAD", true);
+                changed.add(newest.remoteId);
             }
             if (thread.unread == read) {
                 thread.unread = !read;
                 thread.updatedAt = Instant.now();
             }
-            return new Change(InboxMailboxEntity.findById(thread.mailboxId), thread.remoteId, row(thread));
+            return new Change(InboxMailboxEntity.findById(thread.mailboxId), thread.remoteId, row(thread),
+                    thread.leg == null ? null : changed);
         });
-        labelsBestEffort(change.mailbox(), change.remoteId(), "UNREAD", !read);
+        if (change.mails() == null) labelsBestEffort(change.mailbox(), change.remoteId(), "UNREAD", !read);
+        else messageLabelsBestEffort(change.mailbox(), change.mails(), "UNREAD", !read);
         return change.row();
     }
 
@@ -761,27 +769,54 @@ public class InboxService {
             LOG.warnf("Inbox: gelezen mails in mailbox %d niet doorgegeven (%s)", mailbox.id, failure.getClass().getSimpleName());
         }
         for (Echo item : items) {
+            /* Round 9 (be-legs, 9.1 L4): a Gmail conversation filed per correspondent is never told as a whole (that
+               would read the other parts in Gmail, and the sync would bring it back here): its own mails, once more. */
+            if (filedApart(item)) {
+                if (!messageLabelsBestEffort(mailbox, item.messages(), "UNREAD", false)) return;
+                continue;
+            }
             if (asRead(item) && !labelsBestEffort(mailbox, item.remoteId(), "UNREAD", false)) return;
         }
     }
 
-    /** The conversation is still as it was read here: nothing unread in it, nothing come in from the other side since. */
+    /**
+     * The conversation is still as it was read here: nothing unread in it, nothing come in from the other side since.
+     * Round 9 (be-legs): every row of the Gmail conversation counts (one per correspondent when it was filed so).
+     */
     private static boolean asRead(Echo item) {
         try {
             return QuarkusTransaction.requiringNew().call(() -> {
-                InboxThreadEntity thread = InboxThreadEntity.<InboxThreadEntity>find("mailboxId = ?1 and remoteId = ?2",
-                        item.mailbox().id, item.remoteId()).firstResult();
-                return thread != null && !thread.unread && java.util.Objects.equals(thread.lastInboundAt, item.inboundAt());
+                List<InboxThreadEntity> rows = InboxThreadEntity.list("mailboxId = ?1 and remoteId = ?2",
+                        item.mailbox().id, item.remoteId());
+                if (rows.isEmpty()) return false;
+                Instant inbound = null;
+                for (InboxThreadEntity thread : rows) {
+                    if (thread.unread) return false;
+                    if (thread.lastInboundAt != null && (inbound == null || thread.lastInboundAt.isAfter(inbound))) inbound = thread.lastInboundAt;
+                }
+                return java.util.Objects.equals(inbound, item.inboundAt());
             });
         } catch (RuntimeException unreadable) {
             return false;
         }
     }
 
+    /** Round 9 (be-legs): whether the Gmail conversation of an echo has several rows (filed per correspondent). */
+    private static boolean filedApart(Echo item) {
+        try {
+            return QuarkusTransaction.requiringNew().call(() -> InboxThreadEntity.count("mailboxId = ?1 and remoteId = ?2",
+                    item.mailbox().id, item.remoteId()) > 1);
+        } catch (RuntimeException unreadable) {
+            /* Not known: never the whole conversation. */
+            return true;
+        }
+    }
+
     public ThreadRow setStarred(long id, Boolean starred) {
         if (starred == null) throw new BadRequestException("Geef aan of het gesprek een ster krijgt.");
         String me = me();
-        record Change(InboxMailboxEntity mailbox, String remoteId, ThreadRow row) {}
+        /* mails: as in setRead, for a part of a Gmail conversation filed per correspondent (its star is told per mail). */
+        record Change(InboxMailboxEntity mailbox, String remoteId, ThreadRow row, List<String> mails) {}
         Change change = QuarkusTransaction.requiringNew().call(() -> {
             InboxThreadEntity thread = visibleThread(id, me);
             List<InboxMessageEntity> rows = InboxMessageEntity.list("threadId = ?1 order by sentAt, id", id);
@@ -794,9 +829,13 @@ public class InboxService {
                 thread.starred = starred;
                 thread.updatedAt = Instant.now();
             }
-            return new Change(InboxMailboxEntity.findById(thread.mailboxId), thread.remoteId, row(thread));
+            List<String> mails = thread.leg == null ? null : starred
+                    ? (rows.isEmpty() ? List.<String>of() : List.of(rows.get(rows.size() - 1).remoteId))
+                    : rows.stream().map(row -> row.remoteId).toList();
+            return new Change(InboxMailboxEntity.findById(thread.mailboxId), thread.remoteId, row(thread), mails);
         });
-        labelsBestEffort(change.mailbox(), change.remoteId(), "STARRED", starred);
+        if (change.mails() == null) labelsBestEffort(change.mailbox(), change.remoteId(), "STARRED", starred);
+        else messageLabelsBestEffort(change.mailbox(), change.mails(), "STARRED", starred);
         return change.row();
     }
 
@@ -808,6 +847,26 @@ public class InboxService {
         if (mailbox == null || !InboxMailboxEntity.CONNECTED.equals(mailbox.status)) return false;
         try {
             providers.of(mailbox).modifyLabels(mailbox, remoteId, on ? List.of(label) : List.of(), on ? List.of() : List.of(label));
+            return true;
+        } catch (GmailException failure) {
+            if (failure.needsReconnect()) providers.failed(mailbox.id, failure);
+            LOG.warnf("Inbox: label in mailbox %d niet aangepast (%s)", mailbox.id, failure.code());
+            return !failure.stopsTick();
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: label in mailbox %d niet aangepast (%s)", mailbox.id, failure.getClass().getSimpleName());
+            return true;
+        }
+    }
+
+    /**
+     * Round 9 (be-legs, 9.1 L4): labelsBestEffort for some mails of a conversation (users.messages.batchModify), never
+     * the whole Gmail conversation: a part filed per correspondent tells Gmail about its own mails only. Same answer.
+     */
+    private boolean messageLabelsBestEffort(InboxMailboxEntity mailbox, List<String> messages, String label, boolean on) {
+        if (mailbox == null || !InboxMailboxEntity.CONNECTED.equals(mailbox.status)) return false;
+        if (messages == null || messages.isEmpty()) return true;
+        try {
+            providers.of(mailbox).modifyMessageLabels(mailbox, messages, on ? List.of(label) : List.of(), on ? List.of() : List.of(label));
             return true;
         } catch (GmailException failure) {
             if (failure.needsReconnect()) providers.failed(mailbox.id, failure);
@@ -953,14 +1012,24 @@ public class InboxService {
         directory.invalidate();
     }
 
-    /** Every conversation not linked by hand that involves the remembered address or domain gets looked up again. */
+    /**
+     * Every conversation not linked by hand that involves the remembered address or domain gets looked up again.
+     * Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent (and every one, with the switch on) is
+     * filed again as a whole instead (ThreadStore.refile): the address may move mail between its parts. With the switch
+     * on that also holds for the parts someone linked by hand: two of them that now stand in one chat become one.
+     */
     private void relink(String key) {
         String escaped = key.startsWith("@") ? "%" + likeEscape(key) + " %" : "% " + likeEscape(key) + " %";
         List<InboxThreadEntity> threads = InboxThreadEntity.list(
                 "participants like ?1 escape '!' and (linkSource is null or linkSource not in (?2, ?3))", escaped,
                 InboxThreadEntity.LINK_MANUAL, InboxThreadEntity.LINK_AI);
         Instant now = Instant.now();
+        List<InboxThreadEntity> refile = new ArrayList<>();
         for (InboxThreadEntity other : threads) {
+            if (store.refiles(other)) {
+                refile.add(other);
+                continue;
+            }
             String before = other.partyType + ":" + other.partyId + ":" + other.linkSource;
             store.applyParty(other);
             if (other.partyId != null && InboxThreadEntity.NOTIFICATION.equals(other.kind)) {
@@ -968,6 +1037,11 @@ public class InboxService {
             }
             if (!before.equals(other.partyType + ":" + other.partyId + ":" + other.linkSource)) other.updatedAt = now;
         }
+        if (store.legsOn()) {
+            refile.addAll(InboxThreadEntity.<InboxThreadEntity>list("participants like ?1 escape '!' and leg is not null"
+                    + " and linkSource in (?2, ?3)", escaped, InboxThreadEntity.LINK_MANUAL, InboxThreadEntity.LINK_AI));
+        }
+        if (!refile.isEmpty()) store.refileAll(refile);
     }
 
     @Transactional
@@ -1116,8 +1190,11 @@ public class InboxService {
             from = chosenSender(mailbox, choice.address() == null || choice.address().isBlank()
                     ? defaultSender(mailbox, wrote != null ? wrote : wroteTo(mailbox, thread.id), me) : choice.address(), who);
         }
-        String subject = ThreadStore.replySubject(replyToMessageId == null || answered.subject == null || answered.subject.isBlank()
-                ? thread.subject : answered.subject.strip());
+        /* Round 9 (be-legs, 9.1 L5): a part of a conversation filed per correspondent answers with the own subject of
+           the mail answered, its newest by default (a part can start at "Fwd:"); a whole conversation as always. */
+        boolean ownSubject = replyToMessageId != null || thread.leg != null;
+        String subject = ThreadStore.replySubject(!ownSubject || answered == null || answered.subject == null
+                || answered.subject.isBlank() ? thread.subject : answered.subject.strip());
         String kind = SendPlan.AUTO.equals(signature)
                 ? (InboxMessageEntity.count("threadId = ?1 and direction = ?2", thread.id, InboxMessageEntity.OUT) == 0
                         ? SendPlan.FULL : SendPlan.NAME)
@@ -1650,13 +1727,16 @@ public class InboxService {
                 for (InboxMessageEntity row : stored.added()) added.add(row.id);
             }
         }
+        InboxMessageEntity message = InboxMessageEntity.find("mailboxId = ?1 and remoteId = ?2", mailbox.id,
+                sent.messageRemoteId()).firstResult();
+        /* Round 9 (be-legs, 9.1 L3): the conversation is the row the sent mail stands in, which with filing per
+           correspondent is the part of the person it went to (one row per Gmail conversation otherwise: the same). */
+        if (threadId != null && message != null && message.threadId != null) threadId = message.threadId;
         if (threadId == null) {
             throw refused(InboxCodes.SENT_NOT_STORED, "De mail is verstuurd; het gesprek verschijnt bij de volgende synchronisatie.");
         }
         InboxThreadEntity thread = InboxThreadEntity.findById(threadId);
         if (thread == null) throw new NotFoundException("Gesprek", threadId);
-        InboxMessageEntity message = InboxMessageEntity.find("mailboxId = ?1 and remoteId = ?2", mailbox.id,
-                sent.messageRemoteId()).firstResult();
         if (message != null) {
             message.sentBy = me;
             /* The sync may have stored it a moment before this did: it is still the mail this send added. */

@@ -92,7 +92,14 @@ public class InboxRematcher {
             changed += QuarkusTransaction.requiringNew().call(() -> {
                 int count = 0;
                 Instant now = Instant.now();
+                /* Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent (every one, with the switch
+                   on) is filed again as a whole: a new party may move mail between its parts. */
+                List<InboxThreadEntity> refile = new ArrayList<>();
                 for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", ids)) {
+                    if (store.refiles(thread)) {
+                        refile.add(thread);
+                        continue;
+                    }
                     String before = thread.partyType + ":" + thread.partyId + ":" + thread.linkSource;
                     store.applyParty(thread);
                     if (thread.partyId != null && InboxThreadEntity.NOTIFICATION.equals(thread.kind)) {
@@ -103,6 +110,7 @@ public class InboxRematcher {
                         count++;
                     }
                 }
+                if (!refile.isEmpty()) count += store.refileAll(refile);
                 return count;
             });
         }

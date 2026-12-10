@@ -54,12 +54,19 @@ public class InboxPartyChanges {
         }
         Set<Long> looked = new HashSet<>();
         int moved = 0;
+        /* Round 9 (be-legs, 9.1 L3): a Gmail conversation filed per correspondent (every one, with the switch on) is
+           filed again as a whole: the address may move mail between its parts. */
+        java.util.List<InboxThreadEntity> refile = new java.util.ArrayList<>();
         for (String key : keys) {
             String pattern = key.startsWith("@") ? "%" + likeEscape(key) + " %" : "% " + likeEscape(key) + " %";
             for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list(
                     "participants like ?1 escape '!' and (linkSource is null or linkSource not in (?2, ?3))", pattern,
                     InboxThreadEntity.LINK_MANUAL, InboxThreadEntity.LINK_AI)) {
                 if (!looked.add(thread.id)) continue;
+                if (store.refiles(thread)) {
+                    refile.add(thread);
+                    continue;
+                }
                 String before = thread.partyType + ":" + thread.partyId + ":" + thread.linkSource;
                 store.applyParty(thread);
                 if (thread.partyId != null && InboxThreadEntity.NOTIFICATION.equals(thread.kind)) {
@@ -71,6 +78,7 @@ public class InboxPartyChanges {
                 }
             }
         }
+        if (!refile.isEmpty()) moved += store.refileAll(refile);
         if (moved > 0) LOG.infof("Inbox: %d gesprek(ken) opnieuw gekoppeld na een wijziging van %s %d", moved, type.toLowerCase(Locale.ROOT), id);
     }
 
@@ -85,13 +93,20 @@ public class InboxPartyChanges {
         directory.refresh();
         Instant now = Instant.now();
         int released = 0;
+        /* Round 9 (be-legs, 9.1 L3): as saved(): a conversation filed per correspondent is filed again as a whole. */
+        java.util.List<InboxThreadEntity> refile = new java.util.ArrayList<>();
         for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("partyType = ?1 and partyId = ?2", type, id)) {
             thread.partyType = null;
             thread.partyId = null;
             thread.linkSource = null;
-            store.applyParty(thread);
+            if (store.refiles(thread)) refile.add(thread);
+            else store.applyParty(thread);
             thread.updatedAt = now;
             released++;
+        }
+        if (!refile.isEmpty()) {
+            InboxThreadEntity.flush();
+            store.refileAll(refile);
         }
         if (released > 0) LOG.infof("Inbox: %d gesprek(ken) losgemaakt van %s %d (verwijderd)", released, type.toLowerCase(Locale.ROOT), id);
     }

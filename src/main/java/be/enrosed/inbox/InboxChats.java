@@ -1478,10 +1478,12 @@ public class InboxChats {
             }
         }
         Map<Long, String> numbers = inbox.documentNumbers(shells.stream().map(Shell::erpDocumentId).toList());
-        /* Round 9: what the cleaner and the outbox add to each mail (be-clean, be-send); fast and legs stay empty here. */
+        /* Round 9: what the cleaner and the outbox add to each mail (be-clean, be-send); fast and legs are filled below. */
         Map<Long, ChatCleanDtos.MessageClean> cleaned = cleanParts(shells, Set.copyOf(bodies.keySet()),
                 List.copyOf(boxById.keySet()));
         Map<Long, OutboxDtos.MessageSend> sent = sendParts(shells.stream().map(Shell::id).toList());
+        /* Round 9 (be-legs, 9.1 L6): spansChats, one read when a row of the page has a leg, none otherwise. */
+        Map<Long, Boolean> spans = ChatLegs.spans(em, shells.stream().map(Shell::threadId).distinct().toList());
         List<ChatMessage> messages = new ArrayList<>(shells.size());
         for (Shell shell : shells) {
             Object[] body = bodies.get(shell.id());
@@ -1503,7 +1505,8 @@ public class InboxChats {
                     shell.sentBy() == null ? null : names.displayNameFor(shell.sentBy()), shell.erpDocumentId(),
                     shell.erpDocumentId() == null ? null : numbers.get(shell.erpDocumentId()), shell.translation(), summary,
                     cleaned.get(shell.id()), sent.get(shell.id()),
-                    new ChatFastDtos.MessageFast(body != null && Boolean.TRUE.equals(hasHtml.get(shell.id()))), null));
+                    new ChatFastDtos.MessageFast(body != null && Boolean.TRUE.equals(hasHtml.get(shell.id()))),
+                    Boolean.TRUE.equals(spans.get(shell.threadId())) ? new ChatLegsDtos.MessageLegs(true) : ChatLegsDtos.MessageLegs.NONE));
         }
         return messages;
     }
@@ -1755,16 +1758,27 @@ public class InboxChats {
                 if (boxById.containsKey((Long) row[2])) threadOf.put((Long) row[0], (Long) row[1]);
             }
             Set<Long> seen = new HashSet<>();
+            /* Round 9 (be-legs): the rows of one Gmail conversation (one per correspondent when filed so) are one read;
+               a row whose conversation waits for a later call waits too. */
+            Map<String, Boolean> conversations = new HashMap<>();
             for (Long id : ids) {
                 Long threadId = threadOf.get(id);
                 if (threadId == null || !seen.add(threadId)) continue;
                 InboxThreadEntity thread = InboxThreadEntity.findById(threadId);
                 InboxMailboxEntity mailbox = thread == null ? null : boxById.get(thread.mailboxId);
                 if (mailbox == null || !InboxMailboxEntity.CONNECTED.equals(mailbox.status)) continue;
-                if (needs.size() >= REMOTE_THREADS) {
-                    later.add(threadId);
+                String conversation = thread.mailboxId + "\n" + thread.remoteId;
+                Boolean waits = conversations.get(conversation);
+                if (waits != null) {
+                    if (waits) later.add(threadId);
                     continue;
                 }
+                if (needs.size() >= REMOTE_THREADS) {
+                    later.add(threadId);
+                    conversations.put(conversation, true);
+                    continue;
+                }
+                conversations.put(conversation, false);
                 needs.add(new Need(mailbox, threadId, thread.remoteId));
             }
             return null;
@@ -1776,9 +1790,10 @@ public class InboxChats {
                 if (remote != null) txOnce(() -> store.store(need.mailbox(), keepRead(remote, readHere(need.threadId())), ThreadStore.Origin.OPEN));
             } catch (GmailException failure) {
                 if (failure.code() == GmailException.Code.NOT_FOUND) {
-                    /* The conversation is gone from the mailbox: gone here too, as when the old screen opened it. */
+                    /* The conversation is gone from the mailbox: gone here too, as when the old screen opened it, with
+                       every row it has (round 9, be-legs: one per correspondent when it was filed so). */
                     tx(() -> {
-                        ThreadStore.deleteThread(need.threadId());
+                        ThreadStore.deleteConversationOf(need.threadId());
                         return null;
                     });
                 } else {
@@ -1814,10 +1829,14 @@ public class InboxChats {
         return ordered;
     }
 
-    /** The mailbox's names of a conversation's mails that are read here. */
+    /**
+     * The mailbox's names of a conversation's mails that are read here. Round 9 (be-legs, 9.1 L3): of every row of its
+     * Gmail conversation, since the mailbox hands the conversation over whole.
+     */
     private Set<String> readHere(long threadId) {
-        return new HashSet<>(em.createQuery("select m.remoteId from InboxMessageEntity m where m.threadId = :id and m.unread = false",
-                String.class).setParameter("id", threadId).getResultList());
+        return new HashSet<>(em.createQuery("select m.remoteId from InboxMessageEntity m where m.unread = false and m.threadId in"
+                + " (select t.id from InboxThreadEntity t, InboxThreadEntity o where o.id = :id and t.mailboxId = o.mailboxId"
+                + " and t.remoteId = o.remoteId)", String.class).setParameter("id", threadId).getResultList());
     }
 
     /**
@@ -2666,6 +2685,53 @@ public class InboxChats {
         List<Long> newest = em.createQuery("select m.id from InboxMessageEntity m where m.threadId = :id order by m.sentAt desc, m.id desc",
                 Long.class).setParameter("id", threadId).setMaxResults(1).getResultList();
         return new ChatOfThread(Key.of(thread).text(), newest.isEmpty() ? null : newest.get(0));
+    }
+
+    /**
+     * Round 9, legs (be-contract.md 7, GET /threads/{id}/whole): every mail of the Gmail conversation this conversation
+     * belongs to, across its chats (one row per correspondent when it was filed so), oldest first, as shells, each with
+     * the key and the name of the chat it stands in; in the mailboxes the caller sees (all rows of one Gmail conversation
+     * are of one mailbox). 404 as ofThread. A conversation that is one row answers its own mails.
+     */
+    @Transactional
+    public ChatLegsDtos.Whole whole(long threadId) {
+        String me = inbox.me();
+        InboxThreadEntity thread = inbox.visibleThread(threadId, me);
+        Map<Long, InboxMailboxEntity> boxById = new LinkedHashMap<>();
+        for (InboxMailboxEntity box : inbox.visibleMailboxes(me)) boxById.put(box.id, box);
+        List<Long> boxes = List.copyOf(boxById.keySet());
+        Map<Long, Key> keyOf = new LinkedHashMap<>();
+        for (InboxThreadEntity row : InboxThreadEntity.<InboxThreadEntity>list("mailboxId = ?1 and remoteId = ?2 order by id",
+                thread.mailboxId, thread.remoteId)) {
+            keyOf.put(row.id, Key.of(row));
+        }
+        List<Shell> shells = em.createQuery(SHELL + "m.threadId in :ids order by m.sentAt, m.id", Object[].class)
+                .setParameter("ids", List.copyOf(keyOf.keySet())).getResultList().stream().map(Shell::of).toList();
+        List<ChatMessage> messages = messages(shells, List.of(), boxById, Set.of());
+        Map<String, String> names = new HashMap<>();
+        List<ChatLegsDtos.WholeItem> items = new ArrayList<>(messages.size());
+        for (ChatMessage message : messages) {
+            Key key = keyOf.get(message.threadId());
+            if (key == null) continue;
+            String name = names.get(key.text());
+            if (name == null) {
+                name = chatName(key, boxes);
+                names.put(key.text(), name);
+            }
+            items.add(new ChatLegsDtos.WholeItem(key.text(), name, message));
+        }
+        return new ChatLegsDtos.Whole(items);
+    }
+
+    /** The name a chat has in the list (its row's); its key when that cannot be made. */
+    private String chatName(Key key, List<Long> boxes) {
+        try {
+            ChatRow row = row(key, boxes);
+            return row.name() == null || row.name().isBlank() ? key.text() : row.name();
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the name of a chat was not made (%s)", failure.getClass().getSimpleName());
+            return key.text();
+        }
     }
 
     /* ---------------------------------------------------------------- what a row says (round 8) */
