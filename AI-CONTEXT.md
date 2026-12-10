@@ -5607,12 +5607,11 @@ uses `idx_inbox_attachment_message`).
   visible mailboxes; `kind` is one CASE expression (mime type first, the extension only for a generic mime type), so
   OTHER is exactly "none of the four". The chat name comes from `InboxChats.chatNames` (the rule of a search hit:
   relation name, else the person, an automatic sender's brand). Cursor and total as `/chat/files` (`ChatFiles.Cursor`).
-- **`/chats?after&before`** (`InboxChats.list` overload): `MailMatch` keeps every mail that holds all words with its
-  moment (`Found`), so a period picks its hits from the newest 2,000 scanned without a second query and without
-  touching the cache key; rows, notices and pinned are untouched.
+- **`/chats?after&before`** (`InboxChats.list` overload): a period limits only the hits; rows, notices and pinned are
+  untouched. (Since the fix round the hits of a period or a direction come from `hitsIn`, see below.)
 - **`POST /ai/search`** (`InboxAi.search`, `searchFilters`): fast route, schema `SearchFilters`, today's date and
-  weekday, at most 200 candidate chats (`FileSearch.candidates`: person/address/relation holds a word of 3+ letters;
-  names and addresses only, never mail). Every field is checked after the answer (unknown enum null, days parsed and
+  weekday, at most 25 candidate chats since the fix round (`FileSearch.candidates`, see below; names, and addresses only
+  when the question names one, never mail). Every field is checked after the answer (unknown enum null, days parsed and
   kept between 2000 and a year ahead, swapped when reversed, person only when the question or a candidate holds it,
   chat only on one fitting candidate, note ≤ 80).
 - **Our greeting in the row** (`MailChain.preview(text, cutEarlier, keep)`, `ChatClean.words` passes
@@ -5621,6 +5620,31 @@ uses `idx_inbox_attachment_message`).
   (default false) and only while `INBOX_CLEAN_BACKFILL` runs. **Production only on Emre's go.**
 - Checked on the ux stack (`work/mail-r9/run/ux/be/RESULT.md`) against the Anthropic stand-in: it proves the requests
   and the checks, not what a real model writes.
+
+### Fix round after the reviews (2026-12-10 night, `work/mail-r9/run/ux/RESULT.md`)
+
+- **`/ai/search` sends fewer names.** `FileSearch.candidates`: words in `NOT_A_NAME` (van, voor, offerte, maand, month
+  names, …; Dutch, English, French) are left out; a name or address must START a word with a question word (SQL
+  `like 'w%' / '% w%'`, addresses `'w%' / '%.w%'`; relations by `startsWord`), so "anna" no longer matches Johanna and
+  "van" no longer brings every "Van den …"; at most `AI_CANDIDATES` = 25 chats. `InboxAi.search` adds a relation's
+  address only when the question itself names an address or a domain (`ADDRESS_LIKE`). `MAX_CANDIDATES` (200) still
+  caps `/files?person`.
+- **`searchFilters`**: a person under 2 characters is dropped (GET /files rejects it); "said in the question" is a whole
+  word, not a substring.
+- **Language codes from the sheet**: `Ask` keeps `languageCode` for MAIL and CUSTOMER too (only a code of `LANGUAGES`;
+  anything else is ignored, no 400). `chosenLanguage` CUSTOMER: the relation's language on file, else the sheet's code;
+  `rewritePrompt` MAIL: the server's reading of the newest mail, else the sheet's code. So "Vertalen · Frans" is French
+  even when the server cannot tell the mail's language. `{hint}` alone is still today's question word for word.
+- **Rewrites read less**: a task on the writer's own text gets only the newest incoming mail as conversation (switch on),
+  not the whole conversation; the sheet now keeps the switches of an answer and of a rework apart (rework defaults: mail
+  on, ERP facts and notes off).
+- **`DRAFT_SYSTEM` guard**: a static block throws at class load when `MAIL_LANGUAGE_RULE` or `FORMAL_RULE` is no longer a
+  sentence of it (the trap above now fails loudly).
+- **`GET /files?mailboxId&chatKind`** (chatKind = `/chats`' kind: UNLINKED, CUSTOMER, …; `InboxChats.kindSql` and
+  `KINDS` are package-visible now): the files group narrows as the list does.
+- **`GET /chats?direction=IN|OUT`** (12-argument `InboxChats.list`): with a period and/or a direction the hits come from
+  `hitsIn`, one query that holds every word (`mailSql`), the period and the direction, newest 20; no longer filtered
+  out of the newest 2,000 scanned (`MailMatch.every`/`Found` are gone). Without them the hits are as before.
 
 ## Inbox round 9: broken letters, cleaner version 4 (be-v4, 2026-12-10)
 

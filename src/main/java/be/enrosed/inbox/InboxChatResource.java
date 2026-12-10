@@ -57,14 +57,16 @@ public class InboxChatResource {
      * newest first. q (2+ characters, up to five words: each in the file's name, or the mail's subject or sender),
      * kind PDF|IMAGE|DOC|SHEET|OTHER, chat (a key), person (the sender's name or address, or the chat's name), direction
      * IN|OUT, after / before (yyyy-mm-dd, both days in), cursor, limit 1..100 (40). A bad parameter: 400 with a sentence.
+     * Fix round: mailboxId and chatKind (GET /chats' kind) narrow as the list does.
      */
     @GET
     @Path("/files")
     public Response allFiles(@QueryParam("q") String q, @QueryParam("kind") String kind, @QueryParam("chat") String chat,
                              @QueryParam("person") String person, @QueryParam("direction") String direction,
                              @QueryParam("after") String after, @QueryParam("before") String before,
-                             @QueryParam("cursor") String cursor, @QueryParam("limit") Integer limit) {
-        return InboxResource.noStore(allFiles.files(q, kind, chat, person, direction, after, before, cursor, limit));
+                             @QueryParam("cursor") String cursor, @QueryParam("limit") Integer limit,
+                             @QueryParam("mailboxId") Long mailboxId, @QueryParam("chatKind") String chatKind) {
+        return InboxResource.noStore(allFiles.files(q, kind, chat, person, direction, after, before, cursor, limit, mailboxId, chatKind));
     }
 
     /**
@@ -78,9 +80,10 @@ public class InboxChatResource {
                          @QueryParam("limit") Integer limit, @QueryParam("withNotices") Boolean withNotices,
                          @QueryParam("withPinned") Boolean withPinned, @QueryParam("stamp") String stamp,
                          @QueryParam("after") String after, @QueryParam("before") String before,
-                         @Context UriInfo uri) {
+                         @QueryParam("direction") String direction, @Context UriInfo uri) {
         /* UX round (be-contract.md 13.4): after / before limit the mails found by q to that period, nothing else. */
-        ChatPage page = chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices, withPinned, after, before);
+        /* Fix round: direction (IN, OUT) limits them to what they sent us or what we sent them. */
+        ChatPage page = chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices, withPinned, after, before, direction);
         return stamped(page, asked(stamp, uri), digest -> new ChatPage(page.items(), page.nextCursor(), page.hits(), page.notices(),
                 page.pinned(), digest));
     }

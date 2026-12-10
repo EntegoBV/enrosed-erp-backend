@@ -28,7 +28,7 @@ import static be.enrosed.inbox.FileSearchDtos.invalid;
  * 500; the cursor is the last file's "sentAt|attachment id" (base64url), as GET /chat/files.
  *
  * Also the relations a question to Claude may name (POST /ai/search): candidates(), the chats the caller sees whose
- * name or address holds a word of the question, at most 200. Names only, never a mail's text.
+ * name or address starts a word with a word of the question, at most 25. Names only, never a mail's text.
  */
 @ApplicationScoped
 public class FileSearch {
@@ -37,6 +37,20 @@ public class FileSearch {
     private static final int MAX_TOTAL = 500;
     private static final int PERSON_MAX = 100;
     static final int MAX_CANDIDATES = 200;
+    /** Fix round: the most chats one search question names to Claude (the newest first). */
+    static final int AI_CANDIDATES = 25;
+    /**
+     * Fix round: words of a question that never name a relation (Dutch, English, French): left out before the names are
+     * matched, so "van" does not bring every "Van den ..." along.
+     */
+    static final Set<String> NOT_A_NAME = Set.of("van", "voor", "met", "aan", "het", "een", "der", "den", "des", "die", "dat", "wat", "wie",
+            "uit", "over", "naar", "bij", "mijn", "ons", "onze", "hun", "haar", "zijn", "deze", "dit", "vorige", "volgende", "laatste",
+            "maand", "week", "jaar", "dag", "gisteren", "vandaag", "mail", "mails", "e-mail", "bericht", "berichten", "bestand", "bestanden",
+            "bijlage", "bijlagen", "document", "documenten", "offerte", "offertes", "factuur", "facturen", "foto", "foto's", "fotos", "pdf",
+            "the", "from", "for", "with", "and", "last", "this", "month", "year", "file", "files", "invoice", "quote", "attachment",
+            "les", "pour", "avec", "une", "dernier", "mois", "facture", "devis", "fichier", "januari", "februari", "maart",
+            "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december", "jan", "feb", "mrt", "apr",
+            "jun", "jul", "aug", "sep", "okt", "nov", "dec", "gestuurd", "verstuurd", "gekregen", "ontvangen", "stuurde", "zocht", "zoek");
     static final Set<String> KINDS = Set.of("PDF", "IMAGE", "DOC", "SHEET", "OTHER");
 
     /* A file's kind by its mime type; by its name's extension when the mime type says nothing (a generic one). */
@@ -136,7 +150,21 @@ public class FileSearch {
     @SuppressWarnings("unchecked")
     public FileSearchDtos.FilePage files(String q, String kind, String chat, String person, String direction, String after,
                                          String before, String cursorText, Integer limit) {
+        return files(q, kind, chat, person, direction, after, before, cursorText, limit, null, null);
+    }
+
+    /**
+     * Fix round: mailboxId and chatKind (ALL, UNLINKED, CUSTOMER, ...: GET /chats' kind) narrow the files as the list's
+     * own filters narrow its chats, so the three groups of a search answer the same question.
+     */
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public FileSearchDtos.FilePage files(String q, String kind, String chat, String person, String direction, String after,
+                                         String before, String cursorText, Integer limit, Long mailboxId, String chatKind) {
         String me = inbox.me();
+        String partyKind = InboxService.code(chatKind, "ALL");
+        if (!InboxChats.KINDS.contains(partyKind)) throw invalid("Onbekend soort relatie.");
+        if ("ALL".equals(partyKind)) partyKind = null;
         int size = limit == null ? DEFAULT_LIMIT : limit;
         if (size < 1 || size > MAX_LIMIT) throw invalid("Het aantal per pagina moet tussen 1 en 100 liggen.");
         Filters filters = filters(q, kind, chat, person, direction, after, before);
@@ -147,10 +175,11 @@ public class FileSearch {
             throw invalid("Ongeldige cursor.");
         }
         List<Long> boxes = inbox.visibleMailboxes(me).stream().map(box -> box.id).toList();
+        if (mailboxId != null) boxes = boxes.stream().filter(mailboxId::equals).toList();
         if (boxes.isEmpty()) return new FileSearchDtos.FilePage(0, List.of(), null);
 
         Map<String, Object> params = new LinkedHashMap<>();
-        String where = where(filters, boxes, params);
+        String where = where(filters, boxes, params) + InboxChats.kindSql(partyKind, params);
         /* How many there are in all, up to 500: without the cursor, so every page says the same. */
         Query counting = em.createNativeQuery("select count(*) from (select a.id from inbox_attachment a"
                 + " join inbox_message m on m.id = a.message_id join inbox_thread t on t.id = m.thread_id where " + where
@@ -278,14 +307,25 @@ public class FileSearch {
         return value != null && value.toLowerCase(Locale.ROOT).contains(lowerWord);
     }
 
+    /** The value, or one of its words, starts with the word (lower case). */
+    static boolean startsWord(String value, String lowerWord) {
+        if (value == null) return false;
+        String text = value.toLowerCase(Locale.ROOT);
+        for (int at = text.indexOf(lowerWord); at >= 0; at = text.indexOf(lowerWord, at + 1)) {
+            if (at == 0 || !Character.isLetterOrDigit(text.charAt(at - 1))) return true;
+        }
+        return false;
+    }
+
     /* ---------------------------------------------------------------- the names a question may mean (POST /ai/search) */
 
     /** A chat the caller sees that a question may be about: its key and its name (the relation's, else the person's). */
     record Candidate(String key, String name, String email) {}
 
     /**
-     * The chats in the caller's mailboxes whose name, person or address holds a word of the question (words of three
-     * characters or more), the most recent first, at most 200. Runs in the caller's transaction; never reads a mail.
+     * The chats in the caller's mailboxes whose name, person or address has a word that starts with a word of the
+     * question (words of three characters or more that can be a name), the most recent first, at most 25 (fix round:
+     * fewer names leave for one question). Runs in the caller's transaction; never reads a mail.
      */
     @SuppressWarnings("unchecked")
     List<Candidate> candidates(String question, List<Long> boxes) {
@@ -293,24 +333,32 @@ public class FileSearch {
         List<String> words = new ArrayList<>();
         for (String piece : question.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}@._-]+")) {
             String word = piece.replaceAll("^[._-]+|[._-]+$", "");
-            if (word.length() >= 3 && words.size() < 12 && !words.contains(word)) words.add(word);
+            if (word.length() >= 3 && words.size() < 12 && !words.contains(word) && !NOT_A_NAME.contains(word)) words.add(word);
         }
         if (words.isEmpty()) return List.of();
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("boxes", boxes);
         StringBuilder any = new StringBuilder();
         for (int index = 0; index < words.size(); index++) {
-            String name = "q" + index;
-            params.put(name, "%" + InboxService.likeEscape(words.get(index)) + "%");
+            /* Fix round: a name or an address that STARTS with the word, or one of whose words or parts does ("anna" in
+               "Anna Peeters" and "anna.p@...", not in "Johanna"). */
+            String start = "q" + index;
+            String inner = "r" + index;
+            String escaped = InboxService.likeEscape(words.get(index));
+            params.put(start, escaped + "%");
+            params.put(inner, "% " + escaped + "%");
+            String part = "s" + index;
+            params.put(part, "%." + escaped + "%");
             if (index > 0) any.append(" or ");
-            any.append(like("lower(t.counterpart_name)", name)).append(" or ").append(like("lower(t.counterpart_email)", name));
+            any.append(like("lower(t.counterpart_name)", start)).append(" or ").append(like("lower(t.counterpart_name)", inner))
+                    .append(" or ").append(like("lower(t.counterpart_email)", start)).append(" or ").append(like("lower(t.counterpart_email)", part));
         }
         Map<String, List<Long>> named = new LinkedHashMap<>();
         int count = 0;
         for (InboxDirectory.Party party : directory.all()) {
             if (count >= MAX_CANDIDATES) break;
             for (String word : words) {
-                if (holds(party.name(), word) || holds(party.contact(), word)) {
+                if (startsWord(party.name(), word) || startsWord(party.contact(), word)) {
                     named.computeIfAbsent(party.type(), ignored -> new ArrayList<>()).add(party.id());
                     count++;
                     break;
@@ -339,7 +387,7 @@ public class FileSearch {
             InboxThreadEntity thread = byId.get(id);
             if (thread == null) continue;
             newestOfChat.putIfAbsent(InboxChats.Key.of(thread).text(), thread);
-            if (newestOfChat.size() >= MAX_CANDIDATES) break;
+            if (newestOfChat.size() >= AI_CANDIDATES) break;
         }
         Map<Long, String> names = chats.chatNames(newestOfChat.values(), boxes);
         List<Candidate> found = new ArrayList<>(newestOfChat.size());

@@ -329,7 +329,12 @@ public class InboxAi {
             String language = input.language() == null ? "MAIL" : input.language().strip().toUpperCase(Locale.ROOT);
             if (!LANGUAGE_MODES.contains(language)) language = "MAIL";
             String code = null;
-            if ("OTHER".equals(language)) {
+            if (!"OTHER".equals(language)) {
+                /* Fix round: MAIL and CUSTOMER may carry the code the sheet showed; it counts only where the server knows
+                   none itself (chosenLanguage, rewritePrompt). A code outside the list is left out, as before. */
+                String shown = languageCode(input.languageCode());
+                if (shown != null && LANGUAGES.stream().anyMatch(one -> one.code().equals(shown))) code = shown;
+            } else {
                 if (input.languageCode() == null || input.languageCode().isBlank()) {
                     throw FileSearchDtos.invalid("Kies bij Andere een taal.");
                 }
@@ -385,6 +390,13 @@ public class InboxAi {
     private static final String INFORMAL_RULE = "with the informal form of address (je, tu, du and so on) that people who know each"
             + " other well use";
 
+    static {
+        /* draftPrompt changes these sentences by replace(): a change of DRAFT_SYSTEM's wording must not silently drop a choice. */
+        if (!DRAFT_SYSTEM.contains(MAIL_LANGUAGE_RULE) || !DRAFT_SYSTEM.contains(FORMAL_RULE)) {
+            throw new IllegalStateException("InboxAi: DRAFT_SYSTEM no longer holds MAIL_LANGUAGE_RULE or FORMAL_RULE");
+        }
+    }
+
     private Prompt draftPrompt(long threadId, String me, String notes, Ask ask) {
         InboxThreadEntity thread = inbox.visibleThread(threadId, me);
         InboxMailboxEntity mailbox = InboxMailboxEntity.findById(thread.mailboxId);
@@ -436,7 +448,11 @@ public class InboxAi {
      */
     private String chosenLanguage(InboxThreadEntity thread, Ask ask) {
         if ("OTHER".equals(ask.language())) return ask.code();
-        if ("CUSTOMER".equals(ask.language())) return customerLanguage(thread);
+        if ("CUSTOMER".equals(ask.language())) {
+            /* Fix round: the sheet showed a language for the customer (its own guess when the relation has none on file). */
+            String known = customerLanguage(thread);
+            return known != null ? known : ask.code();
+        }
         return null;
     }
 
@@ -486,6 +502,8 @@ public class InboxAi {
         String name = companyName();
         String fixed = chosenLanguage(thread, ask);
         if (fixed == null) fixed = mailLanguage(thread, rows);
+        /* Fix round: the language the sheet showed for the mail, when the server cannot tell it (Vertalen into French). */
+        if (fixed == null && "MAIL".equals(ask.language())) fixed = ask.code();
         String language = fixed == null
                 ? "- Write it in the language the text is written in."
                 : "- Write it in " + languageWords(fixed) + (ask.task().equals("TRANSLATE") ? "." : "; when the text is in another language, translate it as you go.");
@@ -521,7 +539,9 @@ public class InboxAi {
         if (!internal.isEmpty()) user.append("<internal_notes>\n").append(internal).append("</internal_notes>\n");
         boolean truncated = false;
         if (ask.history()) {
-            Conversation conversation = conversation(thread, rows, name, tag);
+            /* Fix round (cost, privacy): a task on the writer's own text reads only the mail it answers, not the whole
+               conversation; the text itself carries what it is about. */
+            Conversation conversation = conversation(thread, newestIn(rows), name, tag);
             user.append(conversation.text());
             truncated = conversation.truncated();
         }
@@ -554,6 +574,8 @@ public class InboxAi {
     private static final long SEARCH_MAX_TOKENS = 2_000L;
     private static final int NOTE_CHARS = 80;
     private static final Pattern NOT_A_WORD = Pattern.compile("[^\\p{L}\\p{N}@._'\\- ]+");
+    /** A question that names an address or a domain ("@", or "naam.be"): only then do the relations' addresses go along. */
+    private static final Pattern ADDRESS_LIKE = Pattern.compile("@|[\\p{L}\\p{N}-]\\.[\\p{L}]{2,}");
     private static final DateTimeFormatter WEEKDAY = DateTimeFormatter.ofPattern("EEEE", Locale.ENGLISH);
 
     /** What the model hands back for a search question; every value is checked again (searchFilters). */
@@ -578,7 +600,7 @@ public class InboxAi {
     /**
      * UX round (2026-12-10, be-contract.md 13.5): a question in plain words ("de offerte van Anna vorige maand") read as
      * the filters of /chats and /files. On the fast route; the model sees the question, today's date and the names of
-     * at most 200 chats the caller sees whose name or address holds a word of it, never a mail. It searches nothing:
+     * at most 25 chats the caller sees whose name or address holds a word of it, never a mail. It searches nothing:
      * the screen runs the search with what comes back, after every field was checked here.
      */
     public CrmDtos.AiSearch search(CrmDtos.AiSearchInput input) {
@@ -609,9 +631,11 @@ public class InboxAi {
             user.append("No relations hold a word of the question.\n");
         } else {
             StringBuilder list = new StringBuilder();
+            boolean addresses = ADDRESS_LIKE.matcher(question).find();
             for (FileSearch.Candidate candidate : candidates) {
                 list.append(cut(candidate.name(), 200));
-                if (candidate.email() != null && !candidate.email().isBlank() && !candidate.email().equalsIgnoreCase(candidate.name())) {
+                /* Fix round (privacy): an address goes along only when the question itself names one or a domain. */
+                if (addresses && candidate.email() != null && !candidate.email().isBlank() && !candidate.email().equalsIgnoreCase(candidate.name())) {
                     list.append(" (").append(cut(candidate.email(), 254)).append(')');
                 }
                 list.append('\n');
@@ -656,13 +680,16 @@ public class InboxAi {
         String direction = code(asked.direction(), Set.of(InboxMessageEntity.IN, InboxMessageEntity.OUT));
         String person = asked.person() == null ? null : ThreadStore.oneLine(asked.person()).strip();
         String chat = null;
-        if (person != null && !person.isEmpty()) {
+        /* Fix round: GET /files takes a person of two characters or more; a shorter one says nothing. */
+        if (person != null && person.length() >= 2) {
             String lower = person.toLowerCase(Locale.ROOT);
             List<FileSearch.Candidate> exact = candidates.stream().filter(one -> one.name() != null && one.name().equalsIgnoreCase(lower)).toList();
             List<FileSearch.Candidate> fitting = exact.isEmpty()
                     ? candidates.stream().filter(one -> one.name() != null && one.name().toLowerCase(Locale.ROOT).contains(lower)).toList()
                     : exact;
-            boolean said = question.toLowerCase(Locale.ROOT).contains(lower);
+            /* Said in the question as a word of its own ("an" is not said by "Anna"). */
+            boolean said = Pattern.compile("(?<![\\p{L}\\p{N}])" + Pattern.quote(lower) + "(?![\\p{L}\\p{N}])")
+                    .matcher(question.toLowerCase(Locale.ROOT)).find();
             if (fitting.isEmpty() && !said) {
                 person = null;
             } else if (fitting.size() == 1) {
