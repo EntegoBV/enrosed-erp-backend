@@ -5022,3 +5022,51 @@ backend's part is one route.
   omdoos of 800 kg and a size of 8712345678901 cm (NO_FIT, no overflow); and 4,500 baskets against a full Belgian
   delivery document on the same carrier (country tariff, on a kar Vast bedrag, tiers, VAT, the document's stored
   height and spill): the same count, carriers, items, heights and floor in all, on both carriers.
+
+## Laadindeling + pakbon per pallet (2026-12-10)
+
+Emre: the pakbon must follow the automatic or the order's own pallet layout, say what is on THAT pallet, and what was
+really loaded must be markable on the pakbon screen or saved from the 3D - without ever changing price, freight or the
+pallet count. Design: work/laadindeling/DESIGN.md (EnrosedProgram).
+- **Storage**: side table `sales_load_record` (order_id PK + FK to sales_order on delete cascade, payload text JSON,
+  saved_at timestamptz, saved_by varchar(200)); `SalesLoadRecordEntity` (explicit snake_case columns, @MapsId like
+  the VAT choice row), port `SalesLoadRecordStore`, adapter `SalesLoadRecordRepository`, service `SalesLoadRecords`.
+  Migration `docs/migrations/2026-12-10/sales-load-record-postgresql.sql` (create table if not exists; Dockerfile
+  COPY and the last `--file` line of scripts/run-postgresql-schema-migrations.sh). Nothing on sales_order changes:
+  no version bump, no history entry, no document touched; allowed in every status (accepted, invoiced, paid too).
+  A save row-locks sales_order with `select ... for update` only (NOT `lockDocumentForMutation`: that one takes a
+  website order into processing).
+- **API** (class-level staff role of SalesOrderResource): `GET /api/sales-orders/{id}/load-record` 200 View / 204;
+  `PUT` body `{units:[{label,type,heightCm,items:[{productId,cartons}],boxes:[{id,key,x,y,z,up,turned}]|null}],
+  baseSavedAt?}` 200 View, or 204 when no unit with items is left (the record is wiped); `DELETE` 204. View =
+  `{units:[...], savedAt: ISO instant (milliseconds), savedBy}`. `baseSavedAt` omitted = no check; given (null =
+  "there was none") and different from the stored one = 409 `{code: LOAD_RECORD_CHANGED, message: "De laadindeling
+  is intussen gewijzigd. Open ze opnieuw."}`. 400 (JSON `{status, message}`): credit note ("Een creditnota heeft geen
+  pakbon"), > 300 units, productId not on one of the order's lines, cartons not an int 1..100000, a product twice on
+  one unit, label > 80 / type > 60 chars, height outside 1..400 (a fraction is rounded UP first: the 3D's top),
+  boxes > 3000 per unit, box id not an int 0..1e9 or twice, x/y/z missing or |v| > 1000, up not h/w/l, a box key
+  not one of the unit's products, boxes per key != that item's cartons, payload > 2,000,000 chars. Numbers arrive
+  as BigDecimal so 2.5 omdozen is refused, not cut. Units without items are dropped; a blank label becomes
+  "Pallet n" / "Kar n" (n among the kept units). 404 for a missing order.
+- **Pakbon source** (`QuoteService.slipUnits`): LOOSE_CARTONS none; the load record (items of products no longer on
+  the order are skipped); the hand pallets (unchanged); else `price(order).totals().autoPallets()` as "Pallet n" /
+  "Kar n", type = the profile's word (Europallet, Blokpallet 120×100, Halve pallet 80×60; karType on a kar), height
+  = autoPallet height rounded up. No automatic pallets for a partner advance invoice or a document without product
+  lines (regular advance), and none when pricing throws (the slip prints plain lines, as before). Products beyond
+  what the order charges are clipped by `pick`, the rest stays in the loose rest, as always.
+- **Heads**: `QuoteService.numbered` gives every printed unit `heading` "Pallet 2 van 4" (`palletOf`), "Kar 2 van 4"
+  (`karOf`) for an automatic name, else "own name · 2 van 4" (`unitPosition`); n/N = place among the PRINTED units.
+  `PackingPallet` gained heading, ownName, position, cartons, pieces, quantityText (old 4-arg constructor kept: the
+  label is the head). Both templates print `{pallet.heading}` where they printed `{pallet.label}`; with heading ==
+  label the PDF text of a grouped slip is identical to before (checked with pdftotext against the old templates).
+- **layout=per-pallet** (`SalesPdfOptions.packingSlipPerPallet`, false in every older constructor/factory;
+  `forPackingSlip(outer, barcode, v2, perPallet)`): page 1 head + overview table (unit head, type, height, omdozen,
+  products; a "Niet op een pallet" row) + totals + signatures; then per unit a page (page-break-before) with a 40 pt
+  head (own name 40 pt + "2 van 4" 26 pt), order number 22 pt, customer, contents, type/height, its lines, and the
+  footer `onlyThisPallet` / `onlyThisKar`; the loose rest on its own last page. Without any unit the normal slip.
+  Template data `perPallet`, `onlyThisUnit`; `PackingSlip.looseCartonCount()`.
+- document-text.csv rows (9 languages): `palletOf`, `karOf`, `unitPosition` (%s placeholders), `onlyThisPallet`,
+  `onlyThisKar`, `overview`, `loadType`, `loadHeight`, `productCount`.
+- Not run here: PostgreSQL (the migration's first run is production's pre-deploy), a live HTTP round trip. Checked:
+  build, both templates rendered to PDF with hand-made data (NL, FR, EL; grouped and per pallet), validation rules
+  and JSON shapes in memory.

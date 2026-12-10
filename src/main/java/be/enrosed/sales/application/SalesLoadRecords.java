@@ -220,9 +220,11 @@ public class SalesLoadRecords {
                 throw badRequest(label + ": het type mag hoogstens " + MAX_TYPE + " tekens hebben");
             Integer height = null;
             if (unit.heightCm() != null) {
-                Integer value = wholeNumber(unit.heightCm(), 1, MAX_HEIGHT_CM);
-                if (value == null) throw badRequest(label + ": de hoogte moet een heel aantal centimeter zijn, van 1 tot "
-                        + MAX_HEIGHT_CM);
+                /* The 3D's top is a measured figure (182.4): whole centimetres, rounded up, as the pallet stands. */
+                Integer value = unit.heightCm().signum() <= 0 ? null
+                        : wholeNumber(unit.heightCm().setScale(0, java.math.RoundingMode.CEILING), 1, MAX_HEIGHT_CM);
+                if (value == null) throw badRequest(label + ": de hoogte moet tussen 1 en "
+                        + MAX_HEIGHT_CM + " cm liggen");
                 height = value;
             }
 
