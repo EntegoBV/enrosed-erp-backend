@@ -9,13 +9,18 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.jboss.resteasy.reactive.RestForm;
 import org.jboss.resteasy.reactive.multipart.FileUpload;
 
 import java.io.IOException;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Function;
 
 import static be.enrosed.inbox.ChatDtos.*;
 
@@ -29,34 +34,61 @@ import static be.enrosed.inbox.ChatDtos.*;
 @Produces(MediaType.APPLICATION_JSON)
 @Consumes(MediaType.APPLICATION_JSON)
 public class InboxChatResource {
+    private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(InboxChatResource.class);
+
     private final InboxChats chats;
     private final ObjectMapper json;
+    /* Round 9 (be-fast): search in one chat, the files of one chat. */
+    private final ChatSearch search;
+    private final ChatFiles files;
 
-    public InboxChatResource(InboxChats chats, ObjectMapper json) {
+    public InboxChatResource(InboxChats chats, ObjectMapper json, ChatSearch search, ChatFiles files) {
         this.chats = chats;
         this.json = json;
+        this.search = search;
+        this.files = files;
     }
 
-    /** withNotices=true (round 8): a people search's first page also answers the Meldingen chats it finds (notices). */
+    /**
+     * withNotices=true (round 8): a people search's first page also answers the Meldingen chats it finds (notices).
+     * Round 9 (be-fast): withPinned=true fills pinned (be-contract.md 8.2); stamp (5.2): see stamped().
+     */
     @GET
     @Path("/chats")
     public Response list(@QueryParam("scope") String scope, @QueryParam("filter") String filter, @QueryParam("kind") String kind,
                          @QueryParam("mailboxId") Long mailboxId, @QueryParam("q") String q, @QueryParam("cursor") String cursor,
-                         @QueryParam("limit") Integer limit, @QueryParam("withNotices") Boolean withNotices) {
-        return InboxResource.noStore(chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices));
+                         @QueryParam("limit") Integer limit, @QueryParam("withNotices") Boolean withNotices,
+                         @QueryParam("withPinned") Boolean withPinned, @QueryParam("stamp") String stamp,
+                         @Context UriInfo uri) {
+        ChatPage page = chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices, withPinned);
+        return stamped(page, asked(stamp, uri), digest -> new ChatPage(page.items(), page.nextCursor(), page.hits(), page.notices(),
+                page.pinned(), digest));
     }
 
+    /**
+     * Round 9 (be-fast, be-contract.md 5.1): bodies (0..100, default 12, at most 12 while html=1), html=0 (no bodyHtml,
+     * hasHtml says whether there is one), files=1 (the attachments of every mail whose body is stored), thread (one
+     * conversation of the chat), stamp (5.2). Without them the answer is today's.
+     */
     @GET
     @Path("/chat")
     public Response detail(@QueryParam("key") String key, @QueryParam("before") String before,
-                           @QueryParam("through") Long through, @QueryParam("limit") Integer limit) {
-        return InboxResource.noStore(chats.detail(key, before, through, limit));
+                           @QueryParam("through") Long through, @QueryParam("limit") Integer limit,
+                           @QueryParam("bodies") Integer bodies, @QueryParam("html") String html,
+                           @QueryParam("files") String files, @QueryParam("thread") Long thread,
+                           @QueryParam("stamp") String stamp, @Context UriInfo uri) {
+        ChatDetail detail = chats.detail(key, before, through, limit, bodies, flag(html, true), flag(files, false), thread);
+        return stamped(detail, asked(stamp, uri), digest -> new ChatDetail(detail.chat(), detail.messages(), detail.olderCursor(),
+                detail.moments(), detail.notes(), detail.tasks(), detail.emails(), detail.insight(), detail.linkSource(),
+                detail.partyContact(), detail.canSend(), detail.senders(), detail.defaultFrom(), detail.subjects(),
+                detail.autoTranslate(), detail.outbox(), digest));
     }
 
+    /** Round 9 (be-fast): html=0 leaves bodyHtml out, as on GET /chat. */
     @POST
     @Path("/chat/bodies")
-    public ChatBodies bodies(ChatBodiesInput input) {
-        return chats.bodies(input);
+    public ChatBodies bodies(@QueryParam("html") String html, ChatBodiesInput input) {
+        return chats.bodies(input, flag(html, true));
     }
 
     @POST
@@ -119,5 +151,74 @@ public class InboxChatResource {
     @Path("/recipients")
     public Response recipients(@QueryParam("q") String q) {
         return InboxResource.noStore(chats.recipients(q));
+    }
+
+    /* ---------------------------------------------------------------- round 9 (be-fast) */
+
+    /** Vastmaken, for the whole team; at most three (409 PIN_LIMIT). */
+    @POST
+    @Path("/chat/pin")
+    public ChatRow pin(ChatFastDtos.ChatPinInput input) {
+        return chats.setPinned(input);
+    }
+
+    /** "Naar Meldingen" / "Dit is een persoon" / null, for the sender of an address chat (409 LINKED for a relation). */
+    @POST
+    @Path("/chat/scope")
+    public ChatRow scope(ChatFastDtos.ChatScopeInput input) {
+        return chats.setScope(input);
+    }
+
+    /** Search inside one chat (be-contract.md 8.3). */
+    @GET
+    @Path("/chat/search")
+    public Response search(@QueryParam("key") String key, @QueryParam("q") String q, @QueryParam("limit") Integer limit) {
+        return InboxResource.noStore(search.search(key, q, limit));
+    }
+
+    /** The files of one chat, newest first (be-contract.md 6.4). */
+    @GET
+    @Path("/chat/files")
+    public Response files(@QueryParam("key") String key, @QueryParam("before") String before,
+                          @QueryParam("limit") Integer limit) {
+        return InboxResource.noStore(files.files(key, before, limit));
+    }
+
+    /**
+     * be-contract.md 5.2: without the stamp flag the answer as always (stamp null). With it (an empty value is fine):
+     * the first 8 bytes of the SHA-256 of the answer as the server would send it, in hex; the same as the one sent
+     * back: 204 without a body; else the answer with its stamp. A digest of the whole answer, so a changed answer can
+     * never be a 204. When the digest cannot be made the answer goes out whole, without a stamp.
+     */
+    private Response stamped(Object answer, String stamp, Function<String, Object> withStamp) {
+        if (stamp == null) return InboxResource.noStore(answer);
+        String digest;
+        try {
+            digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(json.writeValueAsBytes(answer)), 0, 8);
+        } catch (IOException | java.security.NoSuchAlgorithmException | RuntimeException failure) {
+            LOG.warnf("Inbox: no stamp for an answer (%s); it goes out whole", failure.getClass().getSimpleName());
+            return InboxResource.noStore(answer);
+        }
+        if (digest.equals(stamp.strip())) return Response.noContent().header("Cache-Control", "no-store").build();
+        return InboxResource.noStore(withStamp.apply(digest));
+    }
+
+    /**
+     * The stamp sent: "" for the flag without a value (the first call; Quarkus REST hands an empty query value over as
+     * null), null when the call does not carry the flag at all.
+     */
+    private static String asked(String stamp, UriInfo uri) {
+        if (stamp != null) return stamp;
+        return uri != null && uri.getQueryParameters().containsKey("stamp") ? "" : null;
+    }
+
+    /** A 1/0 flag (true/false too); absent or empty: the default. Anything else is a 400. */
+    static boolean flag(String value, boolean fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        return switch (value.strip().toLowerCase(java.util.Locale.ROOT)) {
+            case "1", "true" -> true;
+            case "0", "false" -> false;
+            default -> throw new jakarta.ws.rs.BadRequestException("Onbekende waarde.");
+        };
     }
 }

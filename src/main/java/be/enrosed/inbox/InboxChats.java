@@ -180,6 +180,8 @@ public class InboxChats {
     /* Round 9 (be-build.md 4.1 B2): the seams of be-clean and be-send, asked while a page, a row or a chat is built. */
     @Inject ChatClean chatClean;
     @Inject ChatSend chatSend;
+    /* Round 9, be-fast: "Naar Meldingen" / "Dit is een persoon" (ChatRow.scopeRule, POST /chat/scope). */
+    @Inject SenderRules senderRules;
 
     /** What searches found in the mails, per mailboxes, scope and words (mails()). */
     private final Map<MailMatchKey, MailMatch> searched = new java.util.concurrent.ConcurrentHashMap<>();
@@ -294,24 +296,64 @@ public class InboxChats {
 
     /* ---------------------------------------------------------------- the grouped query */
 
-    /** One chat as the grouped query gives it. newestId: its newest conversation within the scope asked for. */
+    /**
+     * One chat as the grouped query gives it. newestId: its newest conversation within the scope asked for.
+     * Round 9 (be-fast): changedAt, the newest updated_at of its conversations and of its own row (ChatRow.changedAt);
+     * pinnedAt, when it was pinned (null: not pinned).
+     */
     private record Agg(String key, Instant lastAt, Long newestId, int threads, long unread, boolean starred,
-                       LocalDate reminderOn, boolean open, Instant lastInboundAt, Instant archivedAt) {
+                       LocalDate reminderOn, boolean open, Instant lastInboundAt, Instant archivedAt, Instant changedAt,
+                       Instant pinnedAt) {
         boolean archived() {
             return archivedAt != null && (lastInboundAt == null || !lastInboundAt.isAfter(archivedAt));
         }
 
         /**
          * This chat with what its other conversations add to what a chat counts over all of them: unread mail, the
-         * conversations, a star, the earliest reminder. The newest conversation, "te beantwoorden" and Afgehandeld
-         * stay this scope's own, as in its list.
+         * conversations, a star, the earliest reminder, the newest change. The newest conversation, "te beantwoorden"
+         * and Afgehandeld stay this scope's own, as in its list.
          */
         Agg with(Agg others) {
             LocalDate reminder = reminderOn == null ? others.reminderOn
                     : others.reminderOn == null || reminderOn.isBefore(others.reminderOn) ? reminderOn : others.reminderOn;
             return new Agg(key, lastAt, newestId, threads + others.threads, unread + others.unread, starred || others.starred,
-                    reminder, open, lastInboundAt, archivedAt);
+                    reminder, open, lastInboundAt, archivedAt, later(changedAt, others.changedAt), pinnedAt);
         }
+
+        /** This chat with a newer change (changedAcross()). */
+        Agg changedBy(Instant moment) {
+            Instant newer = later(changedAt, moment);
+            return Objects.equals(newer, changedAt) ? this : new Agg(key, lastAt, newestId, threads, unread, starred,
+                    reminderOn, open, lastInboundAt, archivedAt, newer, pinnedAt);
+        }
+    }
+
+    /**
+     * Round 9 (be-fast, be-contract.md 5.5): the chats of one page with the newest change over all their conversations
+     * in these mailboxes, people and automatic alike. A list asks one scope, but the chat a client keeps on disk holds
+     * all of its conversations, so a new automatic mail in a chat with people must move that chat's changedAt too.
+     * One statement for the page.
+     */
+    @SuppressWarnings("unchecked")
+    private List<Agg> changedAcross(List<Agg> aggs, List<Long> boxes) {
+        if (aggs.isEmpty() || boxes.isEmpty()) return aggs;
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("boxes", boxes);
+        params.put("keys", aggs.stream().map(Agg::key).distinct().toList());
+        String sql = "select x.chat_k, max(x.updated_at) from (select " + KEY_SQL + " as chat_k, t.updated_at as updated_at"
+                + " from inbox_thread t where t.mailbox_id in (:boxes)) x where x.chat_k in (:keys) group by x.chat_k";
+        Map<String, Instant> newest = new HashMap<>();
+        for (Object[] row : (List<Object[]>) query(sql, params).getResultList()) newest.put((String) row[0], instant(row[1]));
+        List<Agg> moved = new ArrayList<>(aggs.size());
+        for (Agg agg : aggs) moved.add(agg.changedBy(newest.get(agg.key())));
+        return moved;
+    }
+
+    /** The later of two moments; null when both are. */
+    private static Instant later(Instant one, Instant other) {
+        if (one == null) return other;
+        if (other == null) return one;
+        return other.isAfter(one) ? other : one;
     }
 
     /**
@@ -341,9 +383,10 @@ public class InboxChats {
                 + " max(case when x.starred = true then 1 else 0 end) as star_n,"
                 + " min(case when x.state = 'WAITING' then x.follow_up_on end) as remind_on,"
                 + " max(case when x.state = 'OPEN' or (x.state = 'WAITING' and x.follow_up_on <= :today) then 1 else 0 end) as open_n,"
-                + " max(x.last_inbound_at) as in_at, max(x.hit_n) as hit_n"
+                + " max(x.last_inbound_at) as in_at, max(x.hit_n) as hit_n, max(x.updated_at) as changed_at"
                 + " from (select t.id as id, t.last_message_at as last_message_at, t.last_inbound_at as last_inbound_at,"
-                + " t.starred as starred, t.state as state, t.follow_up_on as follow_up_on, " + KEY_SQL + " as chat_k, "
+                + " t.starred as starred, t.state as state, t.follow_up_on as follow_up_on, t.updated_at as updated_at, "
+                + KEY_SQL + " as chat_k, "
                 + (newest ? "row_number() over (partition by " + KEY_SQL + " order by t.last_message_at desc, t.id desc)" : "0")
                 + " as rank_n, case when t.unread = true then (select count(*) from inbox_message m where m.thread_id = t.id"
                 + " and m.unread = true and m.direction = 'IN') else 0 end as unread_n, "
@@ -358,10 +401,14 @@ public class InboxChats {
         return " and t.party_id is not null and t.party_type = :pkind";
     }
 
-    /** The chats of a grouped query with what each has of its own, the newest first. */
+    /**
+     * The chats of a grouped query with what each has of its own, the newest first. Round 9 (be-fast): also the
+     * newest change of its conversations, its own row's updated_at and its pin (aggs() reads them).
+     */
     private static String listSql(String grouped, String filters) {
         return "select g.chat_k, g.last_at, g.newest_id, g.thread_n, g.unread_n, g.star_n, g.remind_on, g.open_n, g.in_at,"
-                + " c.archived_at from (" + grouped + ") g left join inbox_chat c on c.chat_key = g.chat_k where 1 = 1"
+                + " c.archived_at, g.changed_at, c.updated_at, c.pinned_at from (" + grouped + ") g"
+                + " left join inbox_chat c on c.chat_key = g.chat_k where 1 = 1"
                 + filters + " order by g.last_at desc, g.chat_k desc";
     }
 
@@ -377,32 +424,52 @@ public class InboxChats {
         List<Agg> found = new ArrayList<>(rows.size());
         for (Object[] row : rows) {
             found.add(new Agg((String) row[0], instant(row[1]), row[2] == null ? null : number(row[2]), (int) number(row[3]),
-                    number(row[4]), number(row[5]) == 1, date(row[6]), number(row[7]) == 1, instant(row[8]), instant(row[9])));
+                    number(row[4]), number(row[5]) == 1, date(row[6]), number(row[7]) == 1, instant(row[8]), instant(row[9]),
+                    later(instant(row[10]), instant(row[11])), instant(row[12])));
         }
         return found;
     }
 
-    record Counts(long unread, long toAnswer, long unreadNotices) {}
+    /**
+     * The figures of the chips and the Meldingen row. unread, toAnswer, unreadNotices: since round 7/8. Round 9
+     * (be-fast, be-contract.md 5.4): all (filter ALL: not Afgehandeld), starred and archived of the people, all of the
+     * Meldingen; each equals the number of rows GET /chats answers in all for that scope and filter.
+     */
+    record Counts(long unread, long toAnswer, long unreadNotices, long all, long starred, long archived, long noticesAll) {
+        static final Counts NONE = new Counts(0, 0, 0, 0, 0, 0, 0);
+
+        ChatFastDtos.ChatCounts dto() {
+            return new ChatFastDtos.ChatCounts(new ChatFastDtos.PeopleCounts(all, unread, toAnswer, starred, archived),
+                    new ChatFastDtos.NoticeCounts(noticesAll, unreadNotices));
+        }
+    }
 
     /**
      * The figures beside the chats' chips: the chats with people that hold unread mail, and the ones that wait on us;
-     * then the Meldingen chats that hold unread mail, counted the same way (the Meldingen row, round 8).
+     * then the Meldingen chats that hold unread mail, counted the same way (the Meldingen row, round 8). Round 9: the
+     * same two statements also count every filter of the lists (Counts).
      */
     Counts counts(List<Long> boxes, LocalDate today) {
-        if (boxes.isEmpty()) return new Counts(0, 0, 0);
+        if (boxes.isEmpty()) return Counts.NONE;
         Map<String, Object> params = new LinkedHashMap<>();
         /* Each column its own name: two nameless ones would both read "coalesce" in the answer. */
         String sql = "select coalesce(sum(case when g.unread_n > 0 then 1 else 0 end), 0) as unread_chats,"
-                + " coalesce(sum(case when g.open_n = 1 and not " + ARCHIVED + " then 1 else 0 end), 0) as answer_chats from ("
+                + " coalesce(sum(case when g.open_n = 1 and not " + ARCHIVED + " then 1 else 0 end), 0) as answer_chats,"
+                + " coalesce(sum(case when not " + ARCHIVED + " then 1 else 0 end), 0) as all_chats,"
+                + " coalesce(sum(case when g.star_n = 1 then 1 else 0 end), 0) as starred_chats,"
+                + " coalesce(sum(case when " + ARCHIVED + " then 1 else 0 end), 0) as archived_chats from ("
                 + grouped(params, boxes, PEOPLE, null, null, null, today, false)
                 + ") g left join inbox_chat c on c.chat_key = g.chat_k";
         Object[] row = (Object[]) query(sql, params).getSingleResult();
-        /* A statement of its own: the grouping binds its kinds under one name. One column answers a value, no array. */
+        /* A statement of its own: the grouping binds its kinds under one name. */
         Map<String, Object> noticeParams = new LinkedHashMap<>();
-        String notices = "select coalesce(sum(case when g.unread_n > 0 then 1 else 0 end), 0) as unread_notices from ("
-                + grouped(noticeParams, boxes, NOTIFICATIONS, null, null, null, today, false) + ") g";
-        Object unreadNotices = query(notices, noticeParams).getSingleResult();
-        return new Counts(number(row[0]), number(row[1]), number(unreadNotices));
+        String notices = "select coalesce(sum(case when g.unread_n > 0 then 1 else 0 end), 0) as unread_notices,"
+                + " coalesce(sum(case when not " + ARCHIVED + " then 1 else 0 end), 0) as all_notices from ("
+                + grouped(noticeParams, boxes, NOTIFICATIONS, null, null, null, today, false)
+                + ") g left join inbox_chat c on c.chat_key = g.chat_k";
+        Object[] noticeRow = (Object[]) query(notices, noticeParams).getSingleResult();
+        return new Counts(number(row[0]), number(row[1]), number(noticeRow[0]), number(row[2]), number(row[3]),
+                number(row[4]), number(noticeRow[1]));
     }
 
     /* ---------------------------------------------------------------- rows */
@@ -564,13 +631,32 @@ public class InboxChats {
         boolean archived = agg.archived();
         String language = language(newest, found);
         ChatCleanDtos.RowPreview preview = rowPreview(newest, summary, language);
+        /* Round 9 (be-fast): a chat its sender's rule sent "Naar Meldingen" waits on nobody there, also when one of its
+           conversations was open before (be-contract.md 8.5; the state is kept, so taking the rule away brings it
+           back). Every other row says what it said in round 8 (C2), Meldingen rows included. */
+        String scopeRule = scopeRule(agg.key());
+        boolean toAnswer = agg.open() && !archived
+                && !(SCOPE_NOTIFICATIONS.equals(scope) && SenderRules.NOTIFICATIONS.equals(scopeRule));
         return new ChatRow(agg.key(), name,
                 found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()), person, email, newest.kind,
                 newest.lastMessageAt, newest.lastDirection, newest.subject, newest.snippet,
-                summary, agg.unread(), agg.threads(), agg.open() && !archived, archived,
+                summary, agg.unread(), agg.threads(), toAnswer, archived,
                 agg.starred(), newest.hasAttachments, agg.reminderOn(), newest.assignee,
                 newest.assignee == null ? null : names.displayNameFor(newest.assignee), language, newest.urgent,
-                topic(newest), scope, preview.text(), initials(name), hue(name), preview.kind(), pending, null);
+                topic(newest), scope, preview.text(), initials(name), hue(name), preview.kind(), pending,
+                new ChatFastDtos.RowFast(agg.changedAt() == null ? newest.updatedAt : agg.changedAt(), agg.pinnedAt() != null,
+                        scopeRule));
+    }
+
+    /** ChatRow.scopeRule: what someone chose for the sender of an address chat; null for a relation's chat. */
+    private String scopeRule(String key) {
+        if (key == null || !key.startsWith("e-")) return null;
+        try {
+            return senderRules.scopeRule(key.substring(2));
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the sender rule of a row was not read (%s)", failure.getClass().getSimpleName());
+            return null;
+        }
     }
 
     /**
@@ -640,13 +726,25 @@ public class InboxChats {
      * boxes: the mailboxes the caller may see (round 9: for what may wait in the outbox for this chat).
      */
     private ChatRow emptyRow(Key key, List<Long> boxes) {
+        /* Round 9 (be-fast): nothing in it has a moment of its own, so changedAt is "now", as lastMessageAt. */
+        return emptyRow(key, boxes, null);
+    }
+
+    /**
+     * Round 9 (be-fast): at, the moment the row carries as lastMessageAt and changedAt; null is "now" (as round 8).
+     * The pinned list hands the moment of the chat's own row, so the list's stamp can stay the same.
+     */
+    private ChatRow emptyRow(Key key, List<Long> boxes, Instant at) {
+        Instant now = at == null ? Instant.now() : at;
+        InboxChatEntity kept = InboxChatEntity.findById(key.text());
+        ChatFastDtos.RowFast fast = new ChatFastDtos.RowFast(now, kept != null && kept.pinnedAt != null, scopeRule(key.text()));
         if (!key.party()) {
             String name = key.email().isEmpty() ? "(onbekend)" : key.email();
             OutboxDtos.RowSend pending = pending(boxes, List.of(key.text())).get(key.text());
             ChatCleanDtos.RowPreview preview = rowPreview(null, null, null);
-            return new ChatRow(key.text(), name, null, name, key.email(), InboxThreadEntity.CONVERSATION, Instant.now(),
+            return new ChatRow(key.text(), name, null, name, key.email(), InboxThreadEntity.CONVERSATION, now,
                     InboxMessageEntity.OUT, "", "", null, 0, 0, false, false, false, false, null, null, null, null, false, null,
-                    SCOPE_PEOPLE, preview.text(), initials(name), hue(name), preview.kind(), pending, null);
+                    SCOPE_PEOPLE, preview.text(), initials(name), hue(name), preview.kind(), pending, fast);
         }
         InboxDirectory.Party found = party(key);
         if (found == null) throw new NotFoundException("Deze relatie bestaat niet (meer).");
@@ -656,10 +754,10 @@ public class InboxChats {
         OutboxDtos.RowSend pending = pending(boxes, List.of(key.text())).get(key.text());
         ChatCleanDtos.RowPreview preview = rowPreview(null, null, language);
         return new ChatRow(key.text(), found.name(), new InboxDtos.Party(found.type(), found.id(), found.name()), person,
-                found.email() == null ? "" : found.email(), InboxThreadEntity.CONVERSATION, Instant.now(), InboxMessageEntity.OUT,
+                found.email() == null ? "" : found.email(), InboxThreadEntity.CONVERSATION, now, InboxMessageEntity.OUT,
                 "", "", null, 0, 0, false, false, false, false, null, null, null,
                 language, false, null, SCOPE_PEOPLE, preview.text(), initials(found.name()),
-                hue(found.name()), preview.kind(), pending, null);
+                hue(found.name()), preview.kind(), pending, fast);
     }
 
     /* ---------------------------------------------------------------- the list */
@@ -674,6 +772,17 @@ public class InboxChats {
     @Transactional
     public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
                          Integer limit, Boolean withNotices) {
+        return list(scopeText, filterText, kindText, mailboxId, q, cursor, limit, withNotices, null);
+    }
+
+    /**
+     * Round 9 (be-fast, be-contract.md 8.2): withPinned=true fills ChatPage.pinned on the first page of the people,
+     * filter ALL, without q, kind or mailboxId: the pinned chats that are not Afgehandeld, the oldest pin first. items
+     * and its cursor stay as they are (a pinned chat also stands at its own place there).
+     */
+    @Transactional
+    public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
+                         Integer limit, Boolean withNotices, Boolean withPinned) {
         String me = inbox.me();
         int size = limit == null ? DEFAULT_LIMIT : limit;
         if (size < 1 || size > MAX_LIMIT) throw new BadRequestException("Het aantal per pagina moet tussen 1 en 100 liggen.");
@@ -723,11 +832,80 @@ public class InboxChats {
             String noticeGrouped = grouped(noticeParams, boxes, NOTIFICATIONS, partyKind, null,
                     searchSql(search, inNotices, noticeParams), LocalDate.now(InboxService.ZONE), true);
             /* As any search: every chat that holds the words, the handled ones too, whatever filter the people have. */
-            notices = rows(aggs(listSql(noticeGrouped, " and g.hit_n = 1"), noticeParams, NOTICES), boxes, SCOPE_NOTIFICATIONS);
+            notices = rows(changedAcross(aggs(listSql(noticeGrouped, " and g.hit_n = 1"), noticeParams, NOTICES), boxes), boxes,
+                    SCOPE_NOTIFICATIONS);
             hits = newestHits(hits, hits(inNotices.hits(), boxes, search));
         }
-        /* Round 9: pinned and stamp stay empty until be-fast fills them (withPinned, stamp). */
-        return new ChatPage(rows(aggs, boxes, scope), next, hits, notices, List.of(), null);
+        /* Round 9 (be-fast): the pinned chats; the stamp is the resource's (it digests the whole answer). */
+        List<ChatRow> pinned = Boolean.TRUE.equals(withPinned) && SCOPE_PEOPLE.equals(scope) && "ALL".equals(filter)
+                && search == null && partyKind == null && mailboxId == null && position == null ? pinnedRows(boxes) : List.of();
+        /* changedAt over every conversation of each chat, not only this scope's (changedAcross). */
+        return new ChatPage(rows(changedAcross(aggs, boxes), boxes, scope), next, hits, notices, pinned, null);
+    }
+
+    /**
+     * The pinned chats as rows, the oldest pin first, without the ones that are Afgehandeld. A pinned chat whose
+     * conversations stand only in mailboxes the caller does not see is left out (its address is not theirs to see); a
+     * pinned chat without any mail at all shows as its empty row, so it can be taken off again, with the moment of its
+     * own row (not "now": a list that holds it can still answer 204 to its stamp). A pin whose relation is gone and
+     * holds no mail at all is taken off here (it can never show again), so the directory is not read again for it at
+     * every list.
+     */
+    private List<ChatRow> pinnedRows(List<Long> boxes) {
+        List<ChatRow> pinned = new ArrayList<>();
+        for (InboxChatEntity chat : InboxChatEntity.<InboxChatEntity>list("pinnedAt is not null order by pinnedAt, chatKey")) {
+            Key key;
+            try {
+                key = Key.parse(chat.chatKey);
+            } catch (BadRequestException unreadable) {
+                continue;
+            }
+            ChatRow row;
+            if (shape(key, boxes).threads() > 0) {
+                try {
+                    row = row(key, boxes);
+                } catch (NotFoundException gone) {
+                    continue;
+                }
+            } else {
+                switch (withoutMail(key)) {
+                    case HIDDEN -> {
+                        continue;
+                    }
+                    case GONE -> {
+                        unpin(chat, Instant.now());
+                        LOG.infof("Inbox: the pin of a chat whose relation is gone was taken off");
+                        continue;
+                    }
+                    default -> row = emptyRow(key, boxes, chat.updatedAt);
+                }
+            }
+            if (!row.archived()) pinned.add(row);
+        }
+        return pinned;
+    }
+
+    /** A chat the caller sees no conversation of: someone else's (HIDDEN), anyone's to show empty (EMPTY), or GONE. */
+    private enum NoMail { HIDDEN, EMPTY, GONE }
+
+    /**
+     * What a chat is that the caller sees no conversation of (the rule of mine(), as a question): HIDDEN when others
+     * have mail in it (a colleague's private mailbox); else EMPTY for an address, or for a relation that exists; GONE
+     * for a relation that is gone. The directory as it is kept is asked first; only a relation it does not know is
+     * looked up again (made a moment ago?) before it counts as gone.
+     */
+    private NoMail withoutMail(Key key) {
+        long hidden = key.party() ? InboxThreadEntity.count("partyType = ?1 and partyId = ?2", key.type(), key.id())
+                : InboxThreadEntity.count("(partyId is null or partyType is null) and lower(counterpartEmail) = ?1", key.email());
+        if (hidden > 0) return NoMail.HIDDEN;
+        if (!key.party() || directory.party(key.type(), key.id()) != null) return NoMail.EMPTY;
+        return party(key) != null ? NoMail.EMPTY : NoMail.GONE;
+    }
+
+    private static void unpin(InboxChatEntity chat, Instant now) {
+        chat.pinnedAt = null;
+        chat.pinnedBy = null;
+        chat.updatedAt = now;
     }
 
     /** The mails found among the people and among the Meldingen as one list: the newest first, each once, twenty at most. */
@@ -1117,10 +1295,25 @@ public class InboxChats {
      */
     @Transactional
     public ChatDetail detail(String keyText, String before, Long through, Integer limit) {
+        return detail(keyText, before, through, limit, null, true, false, null);
+    }
+
+    /**
+     * Round 9 (be-fast, be-contract.md 5.1): bodies, how many of the page's newest mails with a stored body bring it
+     * along (0..100, default 12; never more than 12 while html is on); html false leaves bodyHtml out of every mail
+     * (hasHtml says whether there is one); files true lists the attachments of every mail whose body is stored, shells
+     * too; thread keeps the page to that one conversation of the chat (any other is a 400).
+     */
+    @Transactional
+    public ChatDetail detail(String keyText, String before, Long through, Integer limit, Integer bodiesAsked, boolean html,
+                             boolean files, Long thread) {
         String me = inbox.me();
         Key key = Key.parse(keyText);
         int size = limit == null ? DEFAULT_LIMIT : limit;
         if (size < 1 || size > MAX_LIMIT) throw new BadRequestException("Het aantal per pagina moet tussen 1 en 100 liggen.");
+        int bodyCount = bodiesAsked == null ? BODIES : bodiesAsked;
+        if (bodyCount < 0 || bodyCount > MAX_LIMIT) throw new BadRequestException("Het aantal berichten met tekst moet tussen 0 en 100 liggen.");
+        if (html) bodyCount = Math.min(bodyCount, BODIES);
         boolean first = before == null || before.isBlank();
         Position cursor = first ? null : Position.decode(before);
         List<InboxMailboxEntity> visible = inbox.visibleMailboxes(me);
@@ -1130,22 +1323,26 @@ public class InboxChats {
         InboxDirectory.Party party = key.party() ? party(key) : null;
         Shape shape = shape(key, boxes);
         if (shape.threads() == 0 && key.party() && party == null) throw new NotFoundException("Deze relatie bestaat niet (meer).");
+        if (thread != null && (boxes.isEmpty() || threads(key, boxes, "t.id = :only", Map.of("only", thread), 1).isEmpty())) {
+            throw new BadRequestException("Dit gesprek hoort niet bij deze chat.");
+        }
 
         List<Shell> page = new ArrayList<>();
         String olderCursor = null;
         if (shape.threads() > 0) {
-            int wanted = first && through != null ? reach(key, boxes, through, size) : size;
-            page.addAll(page(key, boxes, cursor, wanted + 1));
+            int wanted = first && through != null ? reach(key, boxes, through, size, thread) : size;
+            page.addAll(page(key, boxes, cursor, wanted + 1, thread));
             if (page.size() > wanted) {
                 page.subList(wanted, page.size()).clear();
                 Shell oldest = page.get(page.size() - 1);
                 olderCursor = new Position(oldest.sentAt(), String.valueOf(oldest.id())).encode();
             }
         }
-        List<Long> withBody = page.stream().filter(shell -> shell.bodyFetchedAt() != null).limit(BODIES).map(Shell::id).toList();
+        List<Long> withBody = page.stream().filter(shell -> shell.bodyFetchedAt() != null).limit(bodyCount).map(Shell::id).toList();
+        List<Long> withFiles = files ? page.stream().filter(shell -> shell.bodyFetchedAt() != null).map(Shell::id).toList() : withBody;
         List<Shell> oldestFirst = new ArrayList<>(page);
         java.util.Collections.reverse(oldestFirst);
-        List<ChatMessage> messages = messages(oldestFirst, withBody, boxById, Set.of());
+        List<ChatMessage> messages = messages(oldestFirst, withBody, boxById, Set.of(), html, withFiles);
 
         List<Moment> erp = List.of();
         if (party != null && !oldestFirst.isEmpty() && MOMENT_TYPES.contains(party.type())) {
@@ -1200,11 +1397,13 @@ public class InboxChats {
         }
     }
 
-    /** A page of a chat's mails, the newest first, from before a cursor. */
-    private List<Shell> page(Key key, List<Long> boxes, Position before, int max) {
+    /** A page of a chat's mails, the newest first, from before a cursor; thread (round 9): only that conversation. */
+    private List<Shell> page(Key key, List<Long> boxes, Position before, int max, Long thread) {
         var query = bind(em.createQuery(SHELL + "m.threadId in (select t.id from InboxThreadEntity t where " + of(key) + ")"
+                + (thread == null ? "" : " and m.threadId = :thread")
                 + (before == null ? "" : " and (m.sentAt < :at or (m.sentAt = :at and m.id < :mail))")
                 + " order by m.sentAt desc, m.id desc", Object[].class), key, boxes);
+        if (thread != null) query.setParameter("thread", thread);
         if (before != null) {
             query.setParameter("at", before.at());
             query.setParameter("mail", before.id());
@@ -1212,15 +1411,23 @@ public class InboxChats {
         return query.setMaxResults(max).getResultList().stream().map(Shell::of).toList();
     }
 
-    /** How many mails the first page holds to reach back to one mail and a few before it; the usual page when that mail is not of this chat. */
-    private int reach(Key key, List<Long> boxes, long through, int size) {
-        String ofChat = "m.threadId in (select t.id from InboxThreadEntity t where " + of(key) + ")";
-        List<Instant> sent = bind(em.createQuery("select m.sentAt from InboxMessageEntity m where m.id = :mail and " + ofChat,
-                Instant.class), key, boxes).setParameter("mail", through).getResultList();
+    /**
+     * How many mails the first page holds to reach back to one mail and a few before it; the usual page when that mail
+     * is not of this chat (or, with thread, of that conversation).
+     */
+    private int reach(Key key, List<Long> boxes, long through, int size, Long thread) {
+        String ofChat = "m.threadId in (select t.id from InboxThreadEntity t where " + of(key) + ")"
+                + (thread == null ? "" : " and m.threadId = :thread");
+        var at = bind(em.createQuery("select m.sentAt from InboxMessageEntity m where m.id = :mail and " + ofChat,
+                Instant.class), key, boxes).setParameter("mail", through);
+        if (thread != null) at.setParameter("thread", thread);
+        List<Instant> sent = at.getResultList();
         if (sent.isEmpty()) return size;
-        long newer = bind(em.createQuery("select count(m) from InboxMessageEntity m where " + ofChat
+        var count = bind(em.createQuery("select count(m) from InboxMessageEntity m where " + ofChat
                 + " and (m.sentAt > :at or (m.sentAt = :at and m.id >= :mail))", Long.class), key, boxes)
-                .setParameter("at", sent.get(0)).setParameter("mail", through).getSingleResult();
+                .setParameter("at", sent.get(0)).setParameter("mail", through);
+        if (thread != null) count.setParameter("thread", thread);
+        long newer = count.getSingleResult();
         return (int) Math.min(THROUGH_MAX, Math.max(size, newer + THROUGH_LEAD));
     }
 
@@ -1230,6 +1437,15 @@ public class InboxChats {
      */
     private List<ChatMessage> messages(List<Shell> shells, Collection<Long> withBody, Map<Long, InboxMailboxEntity> boxById,
                                        Set<Long> unreadable) {
+        return messages(shells, withBody, boxById, unreadable, true, withBody);
+    }
+
+    /**
+     * Round 9 (be-fast): html false reads no bodyHtml, only whether there is one (hasHtml); withFiles: the mails whose
+     * attachments are listed (the ones with a body, and with files=1 every mail whose body is stored).
+     */
+    private List<ChatMessage> messages(List<Shell> shells, Collection<Long> withBody, Map<Long, InboxMailboxEntity> boxById,
+                                       Set<Long> unreadable, boolean html, Collection<Long> withFiles) {
         if (shells.isEmpty()) return List.of();
         Map<Long, String> subjects = new HashMap<>();
         for (Object[] row : em.createQuery("select t.id, t.subject from InboxThreadEntity t where t.id in :ids", Object[].class)
@@ -1237,16 +1453,28 @@ public class InboxChats {
             subjects.put((Long) row[0], (String) row[1]);
         }
         Map<Long, Object[]> bodies = new HashMap<>();
-        Map<Long, List<Attachment>> files = new HashMap<>();
+        /* hasHtml of the mails whose body goes along; with html off the HTML itself is never read (40 bodies of a
+           newsletter would be megabytes). */
+        Map<Long, Boolean> hasHtml = new HashMap<>();
         if (!withBody.isEmpty()) {
             List<Long> ids = List.copyOf(withBody);
-            for (Object[] row : em.createQuery("select m.id, m.bodyHtml, m.bodyText, m.quotedText from InboxMessageEntity m"
+            String columns = html ? "m.id, m.bodyHtml, m.bodyText, m.quotedText"
+                    : "m.id, case when m.bodyHtml is null then false else true end, m.bodyText, m.quotedText";
+            for (Object[] row : em.createQuery("select " + columns + " from InboxMessageEntity m"
                     + " where m.id in :ids and m.bodyFetchedAt is not null", Object[].class).setParameter("ids", ids).getResultList()) {
-                bodies.put((Long) row[0], row);
+                Long id = (Long) row[0];
+                hasHtml.put(id, html ? row[1] != null : Boolean.TRUE.equals(row[1]));
+                if (!html) row[1] = null;
+                bodies.put(id, row);
             }
-            for (InboxAttachmentEntity attachment : InboxAttachmentEntity.<InboxAttachmentEntity>list("messageId in ?1 order by id", ids)) {
-                files.computeIfAbsent(attachment.messageId, ignored -> new ArrayList<>()).add(new Attachment(attachment.id,
-                        attachment.fileName, attachment.mimeType, attachment.sizeBytes, attachment.inlinePart));
+        }
+        Map<Long, List<Attachment>> files = new HashMap<>();
+        Set<Long> listed = new HashSet<>(withBody);
+        listed.addAll(withFiles);
+        if (!listed.isEmpty()) {
+            for (InboxAttachmentEntity attachment : InboxAttachmentEntity.<InboxAttachmentEntity>list("messageId in ?1 order by id",
+                    List.copyOf(listed))) {
+                files.computeIfAbsent(attachment.messageId, ignored -> new ArrayList<>()).add(Attachment.of(attachment));
             }
         }
         Map<Long, String> numbers = inbox.documentNumbers(shells.stream().map(Shell::erpDocumentId).toList());
@@ -1270,10 +1498,12 @@ public class InboxChats {
                     shell.unread(), body != null, body != null || !unreadable.contains(shell.id()),
                     body == null ? null : (String) body[1], body == null ? null : (String) body[2],
                     body == null ? null : (String) body[3], shell.hasQuote(), shell.hasAttachments(),
-                    body == null ? List.of() : files.getOrDefault(shell.id(), List.of()),
+                    body != null || (listed.contains(shell.id()) && shell.bodyFetchedAt() != null)
+                            ? files.getOrDefault(shell.id(), List.of()) : List.of(),
                     shell.sentBy() == null ? null : names.displayNameFor(shell.sentBy()), shell.erpDocumentId(),
                     shell.erpDocumentId() == null ? null : numbers.get(shell.erpDocumentId()), shell.translation(), summary,
-                    cleaned.get(shell.id()), sent.get(shell.id()), null, null));
+                    cleaned.get(shell.id()), sent.get(shell.id()),
+                    new ChatFastDtos.MessageFast(body != null && Boolean.TRUE.equals(hasHtml.get(shell.id()))), null));
         }
         return messages;
     }
@@ -1503,6 +1733,11 @@ public class InboxChats {
      * the shell it was, to be asked again.
      */
     public ChatBodies bodies(ChatBodiesInput input) {
+        return bodies(input, true);
+    }
+
+    /** Round 9 (be-fast): html false leaves bodyHtml out of every mail (hasHtml says whether there is one). */
+    public ChatBodies bodies(ChatBodiesInput input, boolean html) {
         String me = inbox.me();
         List<Long> ids = input == null || input.ids() == null ? List.of()
                 : input.ids().stream().filter(Objects::nonNull).distinct().toList();
@@ -1562,7 +1797,7 @@ public class InboxChats {
             for (Shell shell : shells) {
                 if (shell.bodyFetchedAt() == null && !later.contains(shell.threadId())) unreadable.add(shell.id());
             }
-            return new ChatBodies(messages(shells, ids, boxById, unreadable));
+            return new ChatBodies(messages(shells, ids, boxById, unreadable, html, ids));
         });
     }
 
@@ -1710,18 +1945,25 @@ public class InboxChats {
     /**
      * "Herinner mij": the conversation an answer goes to waits until that day, and so does every other conversation
      * of the chat that waits on us now, so the chat leaves "te beantwoorden" until then (and is no longer Afgehandeld:
-     * it has to come back). No day: the day goes from every conversation that waits.
+     * it has to come back). No day: the day goes from every conversation that waits. Round 9 (be-fast, decision 14):
+     * no day with reopen true makes those conversations open, so the chat is "Te beantwoorden" again.
      */
     public ChatRow setReminder(ChatReminderInput input) {
         if (input == null) throw new BadRequestException("Kies een dag.");
         String me = inbox.me();
         Key key = Key.parse(input.key());
+        boolean reopen = Boolean.TRUE.equals(input.reopen());
         tx(() -> {
             List<Long> boxes = boxIds(me);
             if (input.on() == null) {
+                boolean opened = false;
                 for (InboxThreadEntity thread : threads(key, boxes, "t.state = 'WAITING' and t.followUpOn is not null", Map.of(), null)) {
-                    InboxService.applyState(thread, InboxThreadEntity.WAITING, null, me);
+                    InboxService.applyState(thread, reopen ? InboxThreadEntity.OPEN : InboxThreadEntity.WAITING, null, me);
+                    opened |= reopen;
                 }
+                /* What waited is open again: the chat cannot stay Afgehandeld (in practice it is not; a reminder
+                   took it off Afgehandeld when it was set). */
+                if (opened) back(key);
                 return null;
             }
             List<InboxThreadEntity> answer = threads(key, boxes, null, Map.of(), 1);
@@ -1840,17 +2082,234 @@ public class InboxChats {
         });
     }
 
-    /** "Altijd vertalen" goes along when a chat gets another key (linked, unlinked): it is the same correspondent. */
+    /**
+     * "Altijd vertalen" goes along when a chat gets another key (linked, unlinked): it is the same correspondent.
+     * Round 9 (be-fast): so does a pin; it moves (the old key is no chat any more), keeping its moment and who set it.
+     * And the old key's own row moves (made when it had none): conversations left that chat, which the newest change
+     * of the ones that stay would not show (ChatRow.changedAt, be-contract.md 5.5).
+     */
     private void follow(Key from, Key to) {
         if (from.text().equals(to.text())) return;
-        InboxChatEntity old = InboxChatEntity.findById(from.text());
-        if (old == null || !old.autoTranslate) return;
         Instant now = Instant.now();
+        InboxChatEntity old = own(from, now);
+        old.updatedAt = now;
+        if (!old.autoTranslate && old.pinnedAt == null) return;
         InboxChatEntity chat = own(to, now);
-        if (!chat.autoTranslate) {
+        if (old.autoTranslate && !chat.autoTranslate) {
             chat.autoTranslate = true;
             chat.updatedAt = now;
         }
+        if (old.pinnedAt != null) {
+            if (chat.pinnedAt == null) {
+                chat.pinnedAt = old.pinnedAt;
+                chat.pinnedBy = old.pinnedBy;
+                chat.updatedAt = now;
+            }
+            old.pinnedAt = null;
+            old.pinnedBy = null;
+            old.updatedAt = now;
+        }
+    }
+
+    /* ---------------------------------------------------------------- round 9: pin and scope (be-fast) */
+
+    /** How many chats can be pinned at once, for the whole team (be-contract.md 8.2). */
+    private static final int MAX_PINNED = 3;
+
+    /**
+     * Vastmaken (be-contract.md 8.2): for the whole team, like Afgehandeld; at most three chats (a fourth is 409
+     * PIN_LIMIT). Taking a pin off a chat that has none answers its row as it is. When the three are taken, a pin
+     * nobody sees in the pinned list (its chat is Afgehandeld, or its relation is gone with no mail) yields to the new
+     * one. Two pins in the same moment: the pinned rows are locked first and counted after, so the second waits for
+     * the first and counts it. A pin whose relation is gone and holds no mail can be taken off (the answer is then the
+     * 404 of a gone chat); any other chat follows mine().
+     */
+    public ChatRow setPinned(ChatFastDtos.ChatPinInput input) {
+        if (input == null || input.pinned() == null) throw new BadRequestException("Geef aan of de chat vastgemaakt wordt.");
+        String me = inbox.me();
+        Key key = Key.parse(input.key());
+        txOnce(() -> {
+            List<Long> boxes = boxIds(me);
+            Instant now = Instant.now();
+            InboxChatEntity chat = InboxChatEntity.findById(key.text());
+            boolean pinnedNow = chat != null && chat.pinnedAt != null;
+            boolean goneOff = !input.pinned() && pinnedNow && shape(key, boxes).threads() == 0 && withoutMail(key) == NoMail.GONE;
+            if (!goneOff) mine(key, boxes);
+            if (input.pinned()) {
+                if (pinnedNow) return null;
+                /* Locked in one order (by key), so two pins can never hold the rows the other waits for. */
+                InboxChatEntity.find("pinnedAt is not null order by chatKey")
+                        .withLock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE).list();
+                long others = InboxChatEntity.count("pinnedAt is not null and chatKey <> ?1", key.text());
+                if (others >= MAX_PINNED) others -= releaseUnseenPins(key, now);
+                if (others >= MAX_PINNED) {
+                    throw new InboxRefusal(InboxCodes.PIN_LIMIT, "Er kunnen hoogstens drie chats vastgemaakt worden.");
+                }
+                chat = own(key, now);
+                chat.pinnedAt = now;
+                chat.pinnedBy = me;
+                chat.updatedAt = now;
+            } else if (pinnedNow) {
+                unpin(chat, now);
+            }
+            return null;
+        });
+        return tx(() -> row(key, boxIds(me)));
+    }
+
+    /**
+     * The pins nobody sees in the pinned list, taken off so a new pin fits: on a chat that is Afgehandeld (the list
+     * leaves it out; its mark against the newest mail from the other side in any mailbox, as ARCHIVED) or whose
+     * relation is gone with no mail at all. Answers how many were taken off.
+     */
+    private int releaseUnseenPins(Key except, Instant now) {
+        List<Long> everywhere = em.createQuery("select b.id from InboxMailboxEntity b", Long.class).getResultList();
+        int released = 0;
+        for (InboxChatEntity chat : InboxChatEntity.<InboxChatEntity>list("pinnedAt is not null and chatKey <> ?1", except.text())) {
+            Key key;
+            try {
+                key = Key.parse(chat.chatKey);
+            } catch (BadRequestException unreadable) {
+                continue;
+            }
+            boolean unseen;
+            if (chat.archivedAt != null) {
+                Instant newestIn = everywhere.isEmpty() ? null : bind(em.createQuery(
+                        "select max(t.lastInboundAt) from InboxThreadEntity t where " + of(key), Instant.class), key, everywhere)
+                        .getSingleResult();
+                unseen = newestIn == null || !newestIn.isAfter(chat.archivedAt);
+            } else {
+                unseen = withoutMail(key) == NoMail.GONE;
+            }
+            if (unseen) {
+                unpin(chat, now);
+                released++;
+            }
+        }
+        return released;
+    }
+
+    /**
+     * "Naar Meldingen" and "Dit is een persoon" (be-contract.md 8.5): a rule for the sender of an address chat, for the
+     * whole team. scope "notifications" (NOTICE: its mail is automatic mail from now on), "people" (PERSON) or null
+     * (no rule: the server judges by itself again). In the same transaction the sender's incoming mails get the flag
+     * the rule gives (null: judged again from their stored labels and the address), and every conversation those
+     * mails stand in is judged again (ThreadStore.kind): the chat moves to Meldingen or back, and the token moves.
+     * A relation's chat is always with people (409 LINKED); nothing is hidden, the chat is one tap from back.
+     */
+    public ChatRow setScope(ChatFastDtos.ChatScopeInput input) {
+        if (input == null) throw new BadRequestException("Onbekende chat.");
+        String me = inbox.me();
+        Key key = Key.parse(input.key());
+        if (key.party()) throw new InboxRefusal(InboxCodes.LINKED, "Deze chat hoort bij een relatie.");
+        if (key.email().isEmpty()) throw new InboxRefusal(InboxCodes.INVALID, "Deze chat heeft geen adres.");
+        String scope = input.scope() == null || input.scope().isBlank() ? null : input.scope().strip().toLowerCase(Locale.ROOT);
+        String rule;
+        if (scope == null) rule = null;
+        else if (SenderRules.NOTIFICATIONS.equals(scope)) rule = InboxSenderRuleEntity.NOTICE;
+        else if (SenderRules.PEOPLE.equals(scope)) rule = InboxSenderRuleEntity.PERSON;
+        else throw new BadRequestException("Onbekende lijst.");
+        try {
+            /* The store's judgement (ThreadStore.kind) asks SenderRules, which reads committed rows only: the rule
+               stored in this very transaction is told to it for this thread. */
+            txOnce(() -> senderRules.storing(key.email(), rule, () -> {
+                mine(key, boxIds(me));
+                applyRule(key.email(), rule, me);
+                return null;
+            }));
+        } finally {
+            /* Committed (or not): the next question reads the table again. */
+            senderRules.changed();
+        }
+        return tx(() -> row(key, boxIds(me)));
+    }
+
+    /**
+     * The mails of a conversation without a relation (HQL, alias m): the only ones a sender rule changes. A rule never
+     * touches a chat of a relation (be-build.md 8.4): there `automated` keeps what the store judged, so the sender
+     * still counts among the relation's people, as a recipient and for Claude's reading.
+     */
+    private static final String UNLINKED_MAIL = " and m.threadId in (select t.id from InboxThreadEntity t"
+            + " where t.partyId is null or t.partyType is null)";
+
+    /**
+     * The rule stored (or removed), the sender's mails flagged, their conversations judged again; the address chat's
+     * own row moves in every case (also when the sender wrote us nothing yet), so the change token and the row's
+     * changedAt tell every screen that its scopeRule changed.
+     */
+    private void applyRule(String email, String rule, String me) {
+        Instant now = Instant.now();
+        InboxSenderRuleEntity kept = InboxSenderRuleEntity.findById(email);
+        if (rule == null) {
+            if (kept != null) kept.delete();
+        } else if (kept == null) {
+            InboxSenderRuleEntity row = new InboxSenderRuleEntity();
+            row.email = email;
+            row.rule = rule;
+            row.createdBy = me;
+            row.createdAt = now;
+            row.persist();
+        } else if (!rule.equals(kept.rule)) {
+            kept.rule = rule;
+            kept.createdBy = me;
+            kept.createdAt = now;
+        }
+        own(Key.parse("e-" + email), now).updatedAt = now;
+        InboxSenderRuleEntity.flush();
+        InboxChatEntity.flush();
+        if (rule != null) {
+            em.createQuery("update InboxMessageEntity m set m.automated = :value where lower(m.fromEmail) = :email"
+                            + " and m.direction = 'IN'" + UNLINKED_MAIL)
+                    .setParameter("value", InboxSenderRuleEntity.NOTICE.equals(rule)).setParameter("email", email).executeUpdate();
+        } else {
+            /* No rule: each mail as the store would judge it, from what is kept of it (labels, the address). */
+            List<Long> automated = new ArrayList<>();
+            List<Long> person = new ArrayList<>();
+            for (Object[] row : em.createQuery("select m.id, m.labels, m.fromEmail from InboxMessageEntity m"
+                    + " where lower(m.fromEmail) = :email and m.direction = 'IN'" + UNLINKED_MAIL, Object[].class)
+                    .setParameter("email", email).getResultList()) {
+                (SenderRules.judged((String) row[1], (String) row[2]) ? automated : person).add((Long) row[0]);
+            }
+            for (List<Long> chunk : chunks(automated)) {
+                em.createQuery("update InboxMessageEntity m set m.automated = true where m.id in :ids")
+                        .setParameter("ids", chunk).executeUpdate();
+            }
+            for (List<Long> chunk : chunks(person)) {
+                em.createQuery("update InboxMessageEntity m set m.automated = false where m.id in :ids")
+                        .setParameter("ids", chunk).executeUpdate();
+            }
+        }
+        /* The bulk updates bypassed the session (everything before them is flushed): what it holds of these mails is
+           read again from here on. */
+        em.flush();
+        em.clear();
+        List<Long> threadIds = em.createQuery("select distinct m.threadId from InboxMessageEntity m"
+                + " where lower(m.fromEmail) = :email and m.direction = 'IN'" + UNLINKED_MAIL, Long.class)
+                .setParameter("email", email).getResultList();
+        for (List<Long> chunk : chunks(threadIds)) {
+            Map<Long, List<InboxMessageEntity>> byThread = new HashMap<>();
+            for (InboxMessageEntity mail : InboxMessageEntity.<InboxMessageEntity>list("threadId in ?1 order by sentAt, id", chunk)) {
+                byThread.computeIfAbsent(mail.threadId, ignored -> new ArrayList<>()).add(mail);
+            }
+            for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", chunk)) {
+                List<InboxMessageEntity> all = byThread.getOrDefault(thread.id, List.of());
+                if (all.isEmpty()) continue;
+                String kind = store.kind(thread, all);
+                if (!kind.equals(thread.kind)) {
+                    thread.kind = kind;
+                    store.applyInsights(thread, all, now);
+                }
+                /* The flags of its mails changed: open screens read the chat again. */
+                thread.updatedAt = now;
+            }
+        }
+    }
+
+    /** A list in pieces of at most 500 (one "in (...)" each). */
+    private static <T> List<List<T>> chunks(List<T> all) {
+        List<List<T>> pieces = new ArrayList<>();
+        for (int from = 0; from < all.size(); from += 500) pieces.add(all.subList(from, Math.min(all.size(), from + 500)));
+        return pieces;
     }
 
     /** Mails from the other side are shown in Dutch by themselves in this chat, or no longer. */

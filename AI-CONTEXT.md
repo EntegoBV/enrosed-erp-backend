@@ -5156,3 +5156,84 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   HTML-only mail). `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
 - Checks live outside the repository (the round-9 work folder): the driver over the fixture mails, the walk section
   `clean`, an HTML check of the marks.
+
+## Inbox round 9: instant clients (be-fast, 2026-12-10)
+
+What a round-9 client (the new web, the native Enrosed Mail app) uses to stay fast. Every flag defaults to the answer of
+before (checked: 206 answers of the round-8 build and of this one equal, apart from the new fields). Capability words
+`fast` (always) and `thumbs` (`INBOX_THUMBS_ENABLED`).
+
+- **GET /chat flags** (`InboxChats.detail`): `bodies` 0..100 (default 12; at most 12 while `html` is on), `html=0`
+  (no `bodyHtml`: the bodies read selects `case when bodyHtml is null` for `ChatMessage.hasHtml`, never the HTML
+  itself), `files=1` (attachments of every mail whose body is stored, shells too), `thread` (one conversation of the
+  chat; another is a 400). `POST /chat/bodies?html=0` the same. `hasHtml` is the `MessageFast` part.
+- **Stamps**: `stamp` on GET /chat and GET /chats (present even without a value: Quarkus REST hands an empty query
+  value over as null, so the resource asks `UriInfo` whether the flag is there). The stamp is the first 8 bytes of the
+  SHA-256 of the answer as the injected `ObjectMapper` writes it; equal to the one sent: 204. It digests the whole
+  answer, so a changed answer is never a 204 (an empty chat always answers 200: its row says "now").
+  `GET /summary?token=`: `InboxService.summary(known)` computes the change token from the cheap reads first and answers
+  null (204) before the four counts, the due tasks and the chats' figures (7 statements instead of 14). The token also
+  holds the server's offer (capabilities, Claude on or off, the staff accounts), so a 204 never hides a change of
+  configuration, and the caller's user name (a 204 keeps per-user figures: due tasks, theirs to answer, their
+  outbox); its value therefore changed once in round 9. **Trap:** a part that fell back (the chats' figures read
+  zero because their statement failed, the outbox part or the outbox's mark not read) gets the token "input|partial"
+  in its answer, which no poll can match while the answer is whole: a fallback is never kept by a 204.
+- **Counts** (`Summary.counts`, `InboxChats.Counts`): the same two grouped statements count every filter of the lists
+  (people all/unread/toAnswer/starred/archived, Meldingen all/unread); each equals the rows GET /chats pages through.
+- **ChatRow** (`RowFast`): `changedAt` (newest `updated_at` of the chat's conversations and of its `inbox_chat` row:
+  `grouped` and `listSql` read them; a list row takes the newest over ALL kinds of the chat's conversations,
+  `changedAcross`, one statement per page; `follow` moves the old key's own row on link and unlink), `pinned`,
+  `scopeRule`. A Meldingen row whose sender's rule sent it there (`scopeRule` notifications) never says `toAnswer`;
+  every other row says what it said in round 8. **Gap:** a conversation that leaves a chat through `deleteThread`,
+  `InboxService.relink`, `InboxRelations.convert`, the "Klopt niet" unlink (`onlyAi`) or a store's new relation does
+  not move the old chat's own row: its `changedAt` can stay (clients refresh an opened chat by its stamp anyway).
+- **Pin** (`POST /chat/pin`, `inbox_chat.pinned_at/pinned_by`): for the team, at most three (`PIN_LIMIT`); the pinned
+  rows are locked before they are counted; when three are taken, pins nobody sees in the list (Afgehandeld, or a gone
+  relation without mail) yield to the new one; `follow` moves a pin with its chat when the key changes.
+  `GET /chats?withPinned=true` (first page, people, ALL, no q/kind/mailboxId) answers the pinned rows, oldest pin
+  first, without the Afgehandeld ones and without chats the caller does not see; a pinned chat without mail is its
+  empty row with the moment of its own `inbox_chat` row (not "now", so the list's stamp can hold); a pin whose
+  relation is gone and holds no mail is taken off there.
+- **reopen** on `POST /chat/reminder` (`on: null`): the conversations that waited for a day become OPEN.
+- **"Naar Meldingen"** (`POST /chat/scope`, `inbox_sender_rule`, `SenderRules`): address chats only (`LINKED`
+  otherwise). The rule flags the sender's incoming mails in conversations WITHOUT a relation (`automated`; taking it
+  away judges them again from the stored labels and the address: header signals such as List-Unsubscribe are not
+  stored, so such a mail then counts as a person's) and judges those conversations again with `ThreadStore.kind`,
+  which since round 9 also makes a conversation without a relation NOTIFICATION when every incoming mail is from a
+  NOTICE sender, also when we wrote in it; the address chat's own row moves every time. A rule never touches a chat of
+  a relation: `ThreadStore.newMessage` (be-base's seam) flags a new mail by the rule before the relation is known, so
+  `SenderRules` (a `StoreListener`) keeps the store's own judgement of every new mail a rule overruled (`created`, a
+  copy of `ThreadStore.automated`: keep the two alike) and `kind` gives it back when the conversation has a relation.
+  `SenderRules` answers from memory (the table read at most every 30 s in its own transaction, never inside a store's;
+  a read that began before a change is not kept: generation counter); the rule being stored is told to it for that
+  thread (`storing`), because the store's judgement runs before the commit.
+- **Search and files of one chat**: `ChatSearch` (`GET /chat/search`: `InboxChats.mailSql` per word, newest first,
+  total up to 500, excerpts from the text, else from the earlier mails), `ChatFiles` (`GET /chat/files`: real files of
+  stored mails, newest first, cursor `sentAt|attachment id`). Their chat condition is `ChatSearch.chatSql/chatHql`, the
+  twin of `InboxChats.of`.
+- **Attachments**: `Attachment` gains `width`, `height`, `thumb` (`MailThumbs.offered`: png, jpeg, gif, webp up to
+  20 MB, pdf up to 10 MB, not `thumb_state` NONE). `GET /attachments/{id}?cache=1` (private, a year, immutable, Vary
+  Authorization) and `inline=1` (inline only for the five served types; html, svg and the rest stay attachment and
+  octet-stream). Its 409 carries code `BUSY`.
+- **Thumbnails** (`MailThumbs`, `GET /attachments/{id}/thumb?size=s|m`, `inbox_thumb`): the file is read from the
+  mailbox once, outside a transaction; one decode makes both sizes (320 and 960 px on the long edge, never larger),
+  JPEG 0.8, upright by EXIF, on white. At most two decodes at a time and one WebP or PDF (a WebP or PDF takes its own
+  permit first, before a general one and before the Gmail read: always in that order); 6 s (PDF) and 10 s (pictures)
+  limits, after which the decode is told to stop and does: **trap:** PDFBox's renderer never looks at the interrupt
+  flag, so `MailThumbs.StoppableRenderer` asks it before every content-stream operator; png/jpeg/gif stop through a
+  progress listener that calls `abort()` from the decoding thread (the jpeg decoder refuses another thread). Only the
+  magic bytes of png, jpeg, gif and webp reach a picture decoder (a TIFF named .png gets none); pictures are read
+  from memory (`MemoryCacheImageInputStream`: ImageIO's disk cache is on in this backend). Pictures with source
+  subsampling (about 4 megapixels decoded at most, refused above 40 megapixels). **Trap:**
+  the WebP decoder the backend ships (TwelveMonkeys 3.12) cannot subsample and holds the whole frame (about 30 MB of
+  heap per megapixel of a lossy WebP; 12 megapixels ran out of a 256 MB heap): a WebP above Full HD (2.1 megapixels)
+  gets no thumbnail. PDFs: page 1 with PDFBox, its pictures subsampled while drawn, a 64 MB stream cache. A failure marks
+  the attachment NONE (final: the client shows a tile); BUSY when the mailbox cannot give the file now. Orphans (gone
+  attachments) are deleted once a day; a removed mailbox deletes its thumbnails first. **Production:** the heap is
+  3 GB and the JVM runs with `-XX:+ExitOnOutOfMemoryError` (Dockerfile): an OutOfMemoryError in a decode ends the
+  process (Railway starts it again), it never becomes a NONE. The bounds keep one decode far below that (a Full HD WebP
+  about 160 MB at most, a picture about 50 MB, two at a time); native decode memory adds to the growth the Dockerfile
+  describes.
+- **CORS**: `quarkus.http.cors.access-control-max-age=2H` (a browser keeps a preflight answer two hours). Response
+  compression is not on: it is fixed at build time and waits until someone has seen whether Railway's edge compresses
+  (a page of 40 text bodies is 67 kB, about 3 kB gzipped).

@@ -110,8 +110,11 @@ public final class ChatDtos {
 
     public record ChatStarInput(String key, Boolean starred) {}
 
-    /** on: the day the chat comes back; null takes the reminder away. */
-    public record ChatReminderInput(String key, LocalDate on) {}
+    /**
+     * on: the day the chat comes back; null takes the reminder away. reopen (round 9, be-fast; be-contract.md 8.1):
+     * only with on null; true makes every conversation that waited for a day open again ("Te beantwoorden").
+     */
+    public record ChatReminderInput(String key, LocalDate on, Boolean reopen) {}
 
     public record ChatAssigneeInput(String key, String username) {}
 

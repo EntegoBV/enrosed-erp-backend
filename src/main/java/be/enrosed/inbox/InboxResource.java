@@ -42,18 +42,27 @@ public class InboxResource {
     private final InboxChats chats;
     private final InboxMoments moments;
     private final ObjectMapper json;
+    /* Round 9 (be-fast): thumbnails of attachments. */
+    private final MailThumbs thumbs;
 
-    public InboxResource(InboxService inbox, InboxChats chats, InboxMoments moments, ObjectMapper json) {
+    public InboxResource(InboxService inbox, InboxChats chats, InboxMoments moments, ObjectMapper json, MailThumbs thumbs) {
         this.inbox = inbox;
         this.chats = chats;
         this.moments = moments;
         this.json = json;
+        this.thumbs = thumbs;
     }
 
+    /**
+     * Round 9 (be-fast, be-contract.md 5.2): token = the change token the caller holds; while it is still that one the
+     * answer is 204 without a body, and the expensive counting is skipped. Without token: the summary as always.
+     */
     @GET
     @Path("/summary")
-    public Response summary() {
-        return noStore(inbox.summary());
+    public Response summary(@QueryParam("token") String token) {
+        Summary summary = inbox.summary(token == null || token.isBlank() ? null : token.strip());
+        if (summary == null) return Response.noContent().header("Cache-Control", "no-store").build();
+        return noStore(summary);
     }
 
     @GET
@@ -132,17 +141,44 @@ public class InboxResource {
         return inbox.compose(parse(json, payload, ComposeInput.class), uploads(files));
     }
 
+    /**
+     * Round 9 (be-fast, be-contract.md 6.2): cache=1 lets the client keep the bytes (an id never changes its bytes);
+     * inline=1 shows a png, jpeg, gif, webp or pdf in place. Every other type stays an attachment of type
+     * application/octet-stream whatever the flag: an HTML or SVG file must never open in the app's origin.
+     */
     @GET
     @Path("/attachments/{id}")
     @Produces(MediaType.WILDCARD)
-    public Response attachment(@PathParam("id") long id) {
+    public Response attachment(@PathParam("id") long id, @QueryParam("cache") String cache, @QueryParam("inline") String inline) {
+        boolean keep = InboxChatResource.flag(cache, false);
+        boolean inPlace = InboxChatResource.flag(inline, false);
         InboxService.Download file = inbox.attachment(id);
         String ascii = file.fileName().replaceAll("[^A-Za-z0-9._ ()-]", "_");
         String encoded = URLEncoder.encode(file.fileName(), StandardCharsets.UTF_8).replace("+", "%20");
-        return Response.ok(file.bytes(), file.mimeType())
-                .header("Content-Disposition", "attachment; filename=\"" + ascii + "\"; filename*=UTF-8''" + encoded)
+        boolean shown = inPlace && !"application/octet-stream".equals(file.mimeType());
+        Response.ResponseBuilder answer = Response.ok(file.bytes(), file.mimeType())
+                .header("Content-Disposition", (shown ? "inline" : "attachment") + "; filename=\"" + ascii
+                        + "\"; filename*=UTF-8''" + encoded)
+                .header("X-Content-Type-Options", "nosniff");
+        if (keep) answer.header("Cache-Control", "private, max-age=31536000, immutable").header("Vary", "Authorization");
+        else answer.header("Cache-Control", "no-store");
+        return answer.build();
+    }
+
+    /**
+     * Round 9 (be-fast, be-contract.md 6.3): a JPEG of an attachment, size s (the long edge at most 320 px, default)
+     * or m (960 px). 404 NO_THUMB when the file gets none (final), 409 BUSY when the mailbox cannot give the file now,
+     * 409 THUMBS_OFF when the switch is off, 404 when the attachment is gone or not visible.
+     */
+    @GET
+    @Path("/attachments/{id}/thumb")
+    @Produces(MediaType.WILDCARD)
+    public Response thumb(@PathParam("id") long id, @QueryParam("size") String size) {
+        byte[] bytes = thumbs.thumb(id, size);
+        return Response.ok(bytes, "image/jpeg")
                 .header("X-Content-Type-Options", "nosniff")
-                .header("Cache-Control", "no-store")
+                .header("Cache-Control", "private, max-age=31536000, immutable")
+                .header("Vary", "Authorization")
                 .build();
     }
 

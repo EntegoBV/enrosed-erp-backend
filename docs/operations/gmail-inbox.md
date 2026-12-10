@@ -178,6 +178,29 @@ mail the state before and after, the length of the own words before and after an
 nothing waits (`left: 0`). `POST /api/inbox/maintenance/clean` with `{"limit": 200}` does a batch by hand.
 `INBOX_CLEAN_BACKFILL=false` stops the pass where it is.
 
+## 13. Pictures and PDFs as thumbnails (round 9)
+
+The mail app shows pictures and the first page of PDFs as small previews. The first time a preview is asked, the
+backend reads the file from Gmail once and keeps two small JPEGs of it in the database (table `inbox_thumb`, about
+10 to 40 kB each); every later look costs no Gmail call. A file that cannot get a preview (another type, a picture over
+20 MB or 40 megapixels, a WebP larger than Full HD, a PDF over 10 MB or one that takes longer than 6 seconds, a damaged
+file) shows as a tile with its name; that is final for that file.
+
+- Switch: `INBOX_THUMBS_ENABLED` (default `true`). `false` stops making previews at once (the apps show tiles); the
+  ones made stay in the table. Set it as a Railway variable only when previews cause trouble, and add it to
+  `.railway/railway.ts` before the next `railway config apply`.
+- Previews of files that are gone are removed once a day; removing a mailbox removes its previews with it.
+- To empty the table by hand (it fills again when previews are asked): `delete from inbox_thumb;`.
+- Memory: at most two previews are made at a time (one of them a WebP or PDF), each with a time limit after which it
+  stops. One preview needs at most about 160 MB of the 3 GB heap. The backend runs with `-XX:+ExitOnOutOfMemoryError`
+  (Dockerfile): should a preview ever run out of memory, the process ends and Railway starts it again (a restart, not
+  a tile). If restarts show `OutOfMemoryError` in the log around preview requests, set `INBOX_THUMBS_ENABLED=false`.
+
+The same round lets a browser remember the answer to its cross-origin preflight for two hours
+(`quarkus.http.cors.access-control-max-age=2H` in `application.properties`), which saves a round trip on most calls
+of the web app. Response compression is not switched on in the backend: whether Railway's edge already compresses
+answers should be seen first (it is a build setting, not a variable).
+
 ## What breaks a connection, and how to repair it
 
 The mailbox shows "Opnieuw koppelen" with a sentence why. Causes:
