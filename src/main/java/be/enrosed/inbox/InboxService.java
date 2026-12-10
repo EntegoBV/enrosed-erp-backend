@@ -138,6 +138,11 @@ public class InboxService {
      * 204) and the four counts, the due tasks and the chats' figures are never read. What moves the summary without a
      * mail moving (this server's capabilities, whether Claude is there, the staff accounts: all set by its
      * configuration) is in the token since round 9, so a 204 never hides a change; lastSyncAt alone moves without it.
+     * The token names the caller: the figures a 204 keeps include their own (due tasks, theirs to answer, their
+     * outbox), and two colleagues who see the same mailboxes must not share one. When a part of the answer fell back
+     * (the chats' figures read zero, the outbox part left out, the outbox's mark not read), the answer carries a token
+     * no later poll can match (the same one while the part keeps failing), so every poll computes again until the
+     * part is back: a fallback is never kept by a 204.
      */
     @Transactional
     public Summary summary(String known) {
@@ -152,11 +157,15 @@ public class InboxService {
         /* Round 9: what this server offers (configuration), so a client that only asks with its token still learns it. */
         String offer = "|" + String.join(",", capabilities) + "|" + ai + "|" + staff.stream()
                 .map(person -> person.username() + "=" + person.displayName()).collect(Collectors.joining(","));
+        /* Whether a part of this answer fell back (fell[0]); its token is then one no poll can match (see above). */
+        boolean[] fell = {false};
         if (boxes.isEmpty()) {
-            String changeToken = token("none|" + today + "|" + crm + offer);
-            if (changeToken.equals(known)) return null;
-            return new Summary(0, 0, 0, 0, 0, 0, false, null, changeToken, staff, tasks.dueCount(me), 0, 0, 0, ai,
-                    capabilities, outboxSummary(me), new ChatFastDtos.SummaryFast(InboxChats.Counts.NONE.dto()));
+            String input = me + "|none|" + today + "|" + crm + offer;
+            if (token(input).equals(known)) return null;
+            OutboxDtos.SummarySend outboxPart = outboxSummary(me, fell);
+            return new Summary(0, 0, 0, 0, 0, 0, false, null, fell[0] ? token(input + PARTIAL) : token(input), staff,
+                    tasks.dueCount(me), 0, 0, 0, ai, capabilities, outboxPart,
+                    new ChatFastDtos.SummaryFast(InboxChats.Counts.NONE.dto()));
         }
         List<Long> ids = boxes.stream().map(box -> box.id).toList();
         Object[] threads = (Object[]) em.createQuery(
@@ -175,10 +184,11 @@ public class InboxService {
         /* Round 9: a mail that waits in the outbox, leaves or fails changes the screens too (only when there is a mark);
            and what the server offers (offer, above). The token's value therefore differs once from round 8's: a client
            that held the old one reads everything once. */
-        String outbox = outboxMark(ids);
-        String changeToken = token(threads[0] + "|" + threads[1] + "|" + chatRows[0] + "|" + chatRows[1] + "|" + boxesPart
-                + "|" + today + "|" + moments.changeMark() + "|" + crm + (outbox.isEmpty() ? "" : "|" + outbox) + offer);
-        if (changeToken.equals(known)) return null;
+        String outbox = outboxMark(ids, fell);
+        String input = me + "|" + threads[0] + "|" + threads[1] + "|" + chatRows[0] + "|" + chatRows[1] + "|" + boxesPart
+                + "|" + today + "|" + moments.changeMark() + "|" + crm + (outbox.isEmpty() ? "" : "|" + outbox) + offer;
+        /* Without the outbox's mark the token cannot tell whether the outbox moved: no 204 then. */
+        if (!fell[0] && token(input).equals(known)) return null;
         long tasksDue = tasks.dueCount(me);
         List<Long> mine = boxes.stream().filter(box -> box.ownerUsername.equals(me)).map(box -> box.id).toList();
         long open = count(ids, null, me, mine, openCondition(), today);
@@ -190,10 +200,23 @@ public class InboxService {
         Instant lastSync = boxes.stream().map(box -> box.lastSyncAt).filter(java.util.Objects::nonNull)
                 .max(Instant::compareTo).orElse(null);
         InboxChats.Counts figures = chatCounts(ids, today);
+        if (figures == null) {
+            fell[0] = true;
+            figures = InboxChats.Counts.NONE;
+        }
+        OutboxDtos.SummarySend outboxPart = outboxSummary(me, fell);
+        String changeToken = fell[0] ? token(input + PARTIAL) : token(input);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
                 staff, tasksDue, figures.unread(), figures.toAnswer(), figures.unreadNotices(), ai, capabilities,
-                outboxSummary(me), new ChatFastDtos.SummaryFast(figures.dto()));
+                outboxPart, new ChatFastDtos.SummaryFast(figures.dto()));
     }
+
+    /**
+     * What a change token's input gets when a part of the summary fell back: a token no poll holds while the answer is
+     * whole (so the next poll computes again), and the same one while the part keeps failing (so a client that only
+     * compares tokens, a round-7 one, does not reload its lists at every poll meanwhile).
+     */
+    private static final String PARTIAL = "|partial";
 
     /** Summary.capabilities: the sorted words of the Capability beans that are on; one that throws counts as off. */
     private List<String> capabilities() {
@@ -210,23 +233,28 @@ public class InboxService {
         return List.copyOf(words);
     }
 
-    /** The caller's own open outbox items (ChatSend.summary); null leaves the part out. */
-    private OutboxDtos.SummarySend outboxSummary(String me) {
+    /**
+     * The caller's own open outbox items (ChatSend.summary); null leaves the part out. A failure also sets fell[0]
+     * (round 9, be-fast: the summary's token must then not let a 204 keep the answer without its part).
+     */
+    private OutboxDtos.SummarySend outboxSummary(String me, boolean[] fell) {
         try {
             return chatSend.summary(me);
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox: the outbox part of the summary failed (%s); left out", failure.getClass().getSimpleName());
+            fell[0] = true;
             return null;
         }
     }
 
-    /** The outbox's part of the change token (ChatSend.mark); "" adds nothing. */
-    private String outboxMark(List<Long> mailboxIds) {
+    /** The outbox's part of the change token (ChatSend.mark); "" adds nothing. A failure also sets fell[0]. */
+    private String outboxMark(List<Long> mailboxIds, boolean[] fell) {
         try {
             String mark = chatSend.mark(mailboxIds);
             return mark == null ? "" : mark;
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox: the outbox's change mark failed (%s); left out", failure.getClass().getSimpleName());
+            fell[0] = true;
             return "";
         }
     }
@@ -234,14 +262,15 @@ public class InboxService {
     /**
      * The figures beside the chats' chips and the Meldingen row. Every open screen asks for the summary a few times a
      * minute and the ERP's home reads it too: should the chats' query ever fail, the figures read zero and the rest
-     * stands (its own transaction, so a failure there leaves this one alone).
+     * stands (its own transaction, so a failure there leaves this one alone). Round 9 (be-fast): null when it failed,
+     * so the summary knows its figures fell back (its token then lets no 204 keep them).
      */
     private InboxChats.Counts chatCounts(List<Long> mailboxIds, LocalDate today) {
         try {
             return QuarkusTransaction.requiringNew().call(() -> chats.counts(mailboxIds, today));
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox: de tellers van de chats niet gelezen (%s)", failure.getClass().getSimpleName());
-            return InboxChats.Counts.NONE;
+            return null;
         }
     }
 
