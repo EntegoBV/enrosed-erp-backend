@@ -293,7 +293,7 @@ public class InboxCleanBackfill {
                 }
                 carrier = new CleanStore.Mail(mail.id(), mail.threadId(), mail.mailboxId(), mail.rfcMessageId(), inReplyTo,
                         mail.references(), mail.fromEmail(), mail.fromName(), mail.direction(), mail.sentAt(), mail.text(),
-                        mail.full(), mail.bodied(), CleanStore.partsJson(result));
+                        mail.full(), mail.own(), mail.bodied(), CleanStore.partsJson(result));
                 mails.add(carrier);
             } else {
                 mails.add(mail);

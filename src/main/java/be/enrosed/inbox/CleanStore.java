@@ -220,13 +220,23 @@ public class CleanStore implements StoreListener {
      * it that is stored (for the test "the part holds clearly more than this mail"); bodied: its body is stored.
      */
     record Mail(long id, long threadId, long mailboxId, String rfcMessageId, String inReplyTo, String references,
-                String fromEmail, String fromName, String direction, Instant sentAt, String text, String full,
+                String fromEmail, String fromName, String direction, Instant sentAt, String text, String full, String own,
                 boolean bodied, String chainJson) {
+        /** A mail whose own part is not known apart (only its whole text): everything counts as its own. */
+        Mail(long id, long threadId, long mailboxId, String rfcMessageId, String inReplyTo, String references,
+             String fromEmail, String fromName, String direction, Instant sentAt, String text, String full,
+             boolean bodied, String chainJson) {
+            this(id, threadId, mailboxId, rfcMessageId, inReplyTo, references, fromEmail, fromName, direction, sentAt, text,
+                    full, full, bodied, chainJson);
+        }
+
         static Mail of(InboxMessageEntity row) {
             return new Mail(row.id, row.threadId, row.mailboxId, row.rfcMessageId, row.inReplyTo, row.referencesHeader,
                     row.fromEmail, row.fromName, row.direction, row.sentAt, textOf(row.ownText, row.bodyText, row.snippet),
                     String.join("\n", nz(row.bodyText), nz(row.quotedText), nz(row.ownText), nz(row.signatureText),
-                            nz(row.footerText)), row.bodyFetchedAt != null, row.chainJson);
+                            nz(row.footerText)),
+                    String.join("\n", nz(row.bodyText), nz(row.ownText), nz(row.signatureText), nz(row.footerText)),
+                    row.bodyFetchedAt != null, row.chainJson);
         }
 
         static Mail of(Object[] row) {
@@ -236,6 +246,7 @@ public class CleanStore implements StoreListener {
                     (String) row[6], (String) row[7], (String) row[8], (Instant) row[9],
                     textOf(ownText, bodyText, (String) row[15]),
                     String.join("\n", nz(bodyText), nz((String) row[12]), nz(ownText), nz((String) row[13]), nz((String) row[14])),
+                    String.join("\n", nz(bodyText), nz(ownText), nz((String) row[13]), nz((String) row[14])),
                     row[16] != null, null);
         }
 
@@ -310,7 +321,9 @@ public class CleanStore implements StoreListener {
                 if (lm != null && !Boolean.TRUE.equals(looked)) {
                     Mail quoted = local.get(lm);
                     if (quoted != null && quoted.bodied()) {
-                        if (more(part.t(), quoted)) interleaved.add(carrier.id());
+                        /* A next part follows: the carrier split off what the quoted mail carried itself, so this part
+                           can only hold that mail's own words, and an answer made of its earlier mails' words is seen. */
+                        if (more(part.t(), quoted, index + 1 < parts.size())) interleaved.add(carrier.id());
                         looked = true;
                     } else {
                         looked = false;
@@ -409,8 +422,17 @@ public class CleanStore implements StoreListener {
      * be told, and matching looks again when it comes (lb).
      */
     static boolean more(String partText, Mail matched) {
+        return more(partText, matched, false);
+    }
+
+    /**
+     * ownOnly: only the stored mail's own part counts as known (own words, signature and footer, not the mails it
+     * quoted), because the carrier split off the mails it carried itself. Otherwise everything the stored mail holds
+     * counts, its earlier mails included: an inner mail the splitter did not separate then cannot look like an answer.
+     */
+    static boolean more(String partText, Mail matched, boolean ownOnly) {
         if (matched == null || !matched.bodied() || partText == null || partText.isBlank()) return false;
-        Set<String> known = new HashSet<>(words(matched.full()));
+        Set<String> known = new HashSet<>(words(ownOnly ? matched.own() : matched.full()));
         if (known.isEmpty()) return false;
         String[] lines = partText.split("\n", -1);
         /* 0: no words; 1: every word is the mail's; 2: a word the mail never has. */
