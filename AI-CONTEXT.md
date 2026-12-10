@@ -5158,7 +5158,9 @@ come apart, the signature block and a legal footer are taken off. Capability wor
   work; `POST /api/inbox/maintenance/clean {limit}` by hand; `GET /api/inbox/maintenance/clean?dry=n` numbers only.
   At every start one line says whether the pass is on and how many bodies wait (on: the first look writes it; off: the
   dry run of the newest 50 follows). A row the check refuses keeps its columns and becomes WHOLE; a kept translation
-  goes only when the own words differ from the old own words (a row from before round 9: the old body text). A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
+  goes only when the own words differ from the words it was made from (the old own words; a row from before round 9:
+  the old body text) by more than the signature and footer the split took off, never on a mail that went out
+  (`CleanStore.translationStays`, be-final). A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
   as the plain part when that holds the start of what the old HTML folded (the whole plain part), else none (an
   HTML-only mail). `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
 - Checks live outside the repository (the round-9 work folder): the driver over the fixture mails, the walk section
@@ -5403,8 +5405,9 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   `InboxCleanBackfill.splitAgainNow` for the sender's mails when `POST /chat/scope` changes the rule.
 - **`MailChain.VERSION` is 3** (2 was the first be-fix build, 3 the same day after its reviews): the clean pass splits
   every stored body again (rows of older versions included); a kept translation stays when the own words did not change
-  (a mail sent with "Vertaal" keeps the writer's Dutch). Since be-rel the pass runs by itself after the deploy
-  (`docs/operations/gmail-inbox.md` section 12).
+  or only lost the signature and footer the split took off, and always on a mail that went out (a mail sent with
+  "Vertaal" keeps the writer's Dutch; `CleanStore.translationStays`, be-final). Since be-rel the pass runs by itself
+  after the deploy (`docs/operations/gmail-inbox.md` section 12).
 - **A row's words (EE-6)**: a mail that carries a file or passes a mail on may have no own words (contract 3.1); its
   signature comes off also when nothing stands above it: a program's block, a `-- ` block, a device line, or an
   unmarked block (two or more contact lines, nothing above it) **only when its first line names the sender** as the
@@ -5476,3 +5479,32 @@ Two findings of the release check (`work/mail-r9/run/release/VERDICT.md` M2 and 
 - Checks live outside the repository (`work/mail-r9/run/be-rel`): the pass on a copy of the stack "all" (PassProbe,
   the rows before and after), a split that throws on purpose through a Java agent that replaces `MailChain` in one
   JVM, a row lock with `lock_timeout` for the database's failure, files of 10 and 16 MB through the Google stand-in.
+
+## Inbox round 9: the final fixes (be-final, 2026-12-10)
+
+The reviews of the final head (`r9/be-final`: be-rel on be-fix, `work/mail-r9/run/be-final`) led to these changes
+(and to one sentence of `docs/operations/gmail-inbox.md` section 13: a forward still takes 25 MB of files in all).
+
+- **A kept translation and the pass** (`CleanStore.translationStays`, used by the pass's `resplit` and by
+  `splitAgainForFlag`): every production row is a round-7 row whose Dutch was made from the whole body text, signature
+  included, and version 3 takes contact blocks, Outlook's `div#Signature`, Gmail's signature and device lines off the
+  own words. The translation now stays when the new own words, alone or with the signature and footer the split took
+  off, are the words it was made from. It goes when the own words gained words or the old text held an earlier mail.
+  A mail that went out keeps it always: there `translation_nl` is the writer's own Dutch (`InboxOutbox.link`,
+  `SendStore`), and after 30 days the outbox keeps no other copy.
+- **The pass's look** (`waiting()`): the batch's 20 MB of HTML is measured with `octet_length(body_html)`, which
+  PostgreSQL reads from the stored value's header. `length()` unpacks every waiting body in a UTF8 database (production)
+  before the sort; the local databases are SQL_ASCII, where both are cheap.
+- **One conversation in memory at a time**: in the pass's own transactions (`splitAgain(ids, true)`) each conversation
+  is flushed after its matching and the persistence context cleared, so a batch never holds all mails of all its
+  conversations at once (the matching loads a conversation whole; production runs `-XX:+ExitOnOutOfMemoryError`).
+  `splitAgainNow` (inside `POST /chat/scope`'s transaction) keeps the caller's entities and does not clear.
+- **The store tries once more after a lock conflict** (`ThreadStore.storeInNewTransaction`, `lockConflict`/`lockState`):
+  with legs off only the unique-key race had a second try. A store refused for a deadlock (40P01), a serialization
+  failure (40001) or a lock not available (55P03) is now stored again in a new transaction (log line "met a lock
+  conflict (SQL state ...); a second try"); before, the sync logged "overgeslagen" and moved its history on, so that
+  change waited for the conversation's next change in Gmail.
+- Not changed, with the reasons in `work/mail-r9/run/be-final/RESULT.md`: the 30-minute pause right after a deploy
+  (Railway's health check and teardown end the old instance before the pass's second look), and the pass's write of a
+  conversation's preview racing a store (a window of one conversation's matching, now that each conversation is flushed
+  at once).

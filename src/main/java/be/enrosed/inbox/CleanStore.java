@@ -141,7 +141,7 @@ public class CleanStore implements StoreListener {
      * columns by the flag it has now: a person's mail kept WHOLE by a split made while it counted as automatic mail
      * comes apart, automatic mail split as a person's is whole again. A person's mail is written only when the new
      * split takes something apart; every split only when it passes its own checks. A kept translation goes when the
-     * own words changed. True when the row was written.
+     * own words changed (translationStays). True when the row was written.
      */
     static boolean splitAgainForFlag(InboxMessageEntity row, Instant now) {
         if (!splitMisfits(row)) return false;
@@ -150,12 +150,30 @@ public class CleanStore implements StoreListener {
         if (result.problem() != null || (!row.automated && result.state() == MailChain.State.WHOLE)) return false;
         String before = row.ownText == null ? "" : row.ownText;
         write(row, result, now);
-        String after = row.ownText == null ? "" : row.ownText;
-        if (row.translationNl != null && !MailChain.compact(after).equals(MailChain.compact(before))) {
+        if (row.translationNl != null && !translationStays(row, before)) {
             row.translationNl = null;
             row.translationAt = null;
         }
         return true;
+    }
+
+    /**
+     * be-final (review TRANSLATION-DROP): whether a kept Dutch translation still belongs to a mail split again (the
+     * clean pass, the re-split by flag), after the new columns are on the row. before: the words it was made from, the
+     * own words an earlier splitter wrote, or the body text of a mail stored before round 9 (round 7 translated the body
+     * text whole, its signature included). It stays when the new own words are those words, or are those words with the
+     * signature and the footer the split now takes off them (the Dutch then holds a sign-off more, as it always did); it
+     * goes when the own words gained words or the old text carried an earlier mail. A mail that went out keeps it
+     * always: there it is the writer's own Dutch, kept when the mail left with "Vertaal" (InboxOutbox.link, SendStore),
+     * made from no split, and after 30 days the outbox keeps no other copy of it.
+     */
+    static boolean translationStays(InboxMessageEntity row, String before) {
+        if (InboxMessageEntity.OUT.equals(row.direction)) return true;
+        String was = MailChain.compact(before == null ? "" : before);
+        String own = MailChain.compact(row.ownText == null ? "" : row.ownText);
+        if (own.equals(was)) return true;
+        return (own + MailChain.compact(row.signatureText == null ? "" : row.signatureText)
+                + MailChain.compact(row.footerText == null ? "" : row.footerText)).equals(was);
     }
 
     /**

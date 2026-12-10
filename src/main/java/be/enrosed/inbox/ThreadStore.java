@@ -92,6 +92,8 @@ public class ThreadStore {
     /**
      * store() in a transaction of its own. Two writers can meet on the same new message (the sync and a send in the
      * same moment): the loser hits the unique key, and one retry in a fresh transaction reads what the winner stored.
+     * So does a store that lost a lock conflict (be-final): the database ends a deadlock by refusing one of the two
+     * transactions, and a store that fails is skipped by the sync until the Gmail conversation changes again.
      */
     public Stored storeInNewTransaction(InboxMailboxEntity mailbox, RemoteMail.Thread remote, Origin origin) {
         try {
@@ -101,8 +103,14 @@ public class ThreadStore {
             boolean legs = config.legsEnabled();
             /* Round 9 (be-legs, review F2): with filing per correspondent on, every failure gets the second try with
                filing (a click or another store may have changed a part of this conversation in the same moment); with it
-               off only the unique-key race does, as before round 9. */
-            if (legs || uniqueViolation(first)) {
+               off only the unique-key race does, as before round 9, and a lock conflict (be-final): a deadlock with the
+               clean pass or another writer of the same rows. */
+            String conflict = lockState(first);
+            if (legs || uniqueViolation(first) || conflict != null) {
+                if (conflict != null) {
+                    LOG.infof("Inbox: conversation %s of mailbox %d met a lock conflict (SQL state %s); a second try in a"
+                            + " new transaction", remote.remoteId(), mailbox.id, conflict);
+                }
                 try {
                     return QuarkusTransaction.requiringNew().call(() -> store(mailbox, remote, origin));
                 } catch (RuntimeException second) {
@@ -139,6 +147,34 @@ public class ThreadStore {
             if (cause instanceof java.sql.SQLException sql && "23505".equals(sql.getSQLState())) return true;
         }
         return false;
+    }
+
+    /** A lock conflict a fresh transaction can win: a deadlock (40P01), a serialization failure (40001), a lock not available (55P03). */
+    static boolean lockConflict(Throwable failure) {
+        return lockState(failure) != null;
+    }
+
+    /**
+     * The SQL state of the lock conflict a failure carries, null: none. It is looked for in the causes, the suppressed
+     * exceptions (the transaction manager adds a commit's failures to its RollbackException both ways) and a JDBC
+     * exception's next ones (a batch update), at most 64 exceptions.
+     */
+    static String lockState(Throwable failure) {
+        java.util.ArrayDeque<Throwable> waiting = new java.util.ArrayDeque<>();
+        Set<Throwable> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        if (failure != null) waiting.add(failure);
+        while (!waiting.isEmpty() && seen.size() < 64) {
+            Throwable each = waiting.poll();
+            if (!seen.add(each)) continue;
+            if (each instanceof java.sql.SQLException sql) {
+                String state = sql.getSQLState();
+                if ("40P01".equals(state) || "40001".equals(state) || "55P03".equals(state)) return state;
+                if (sql.getNextException() != null) waiting.add(sql.getNextException());
+            }
+            if (each.getCause() != null) waiting.add(each.getCause());
+            for (Throwable suppressed : each.getSuppressed()) waiting.add(suppressed);
+        }
+        return null;
     }
 
     public Stored store(InboxMailboxEntity mailbox, RemoteMail.Thread remote, Origin origin) {

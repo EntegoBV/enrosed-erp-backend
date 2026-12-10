@@ -196,7 +196,10 @@ hand. To stop the pass: set `INBOX_CLEAN_BACKFILL=false` (the backend restarts w
 writes "Inbox clean pass off (INBOX_CLEAN_BACKFILL=false): N stored bodies wait ..." and, while mail waits, the dry run
 of the newest 50 ("Inbox clean dry run on the newest 50 of 1234 stored bodies the pass would split again: states
 {SPLIT=12, NONE=38}, lossless 50, ..."). A variable set in Railway belongs in `.railway/railway.ts` before the next
-`railway config apply`. A kept translation stays when the words did not change.
+`railway config apply`. A kept Dutch translation stays when the words did not change, also when the pass only takes a
+signature or footer off them (a mail from before round 9 was translated whole, signature included); it goes only when
+the bubble's words gained words or the old text held an earlier mail ("Vertaal" makes it again). A mail that went out
+always keeps it: there it is the writer's own Dutch, sent with "Vertaal".
 
 ## 13. Pictures and PDFs as thumbnails (round 9)
 
@@ -205,7 +208,8 @@ backend reads the file from Gmail once and keeps two small JPEGs of it in the da
 10 to 40 kB each); every later look costs no Gmail call. A file that cannot get a preview (another type, a picture over
 14 MB or 40 megapixels, a WebP larger than Full HD, a PDF over 10 MB or one that takes longer than 6 seconds, a damaged
 file) shows as a tile with its name; that is final for that file. Files of up to about 28 MB can be read from Gmail
-(downloaded, forwarded); before the release of 2026-12-10 a file over about 15 MB could not be read at all.
+(downloaded; forwarded as long as the forward's files together stay within 25 MB); before the release of 2026-12-10 a
+file over about 15 MB could not be read at all.
 
 - Switch: `INBOX_THUMBS_ENABLED` (default `true`). `false` stops making previews at once (the apps show tiles); the
   ones made stay in the table. Set it as a Railway variable only when previews cause trouble, and add it to

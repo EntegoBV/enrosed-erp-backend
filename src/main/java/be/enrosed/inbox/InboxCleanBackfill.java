@@ -36,14 +36,18 @@ import java.util.function.Supplier;
  * that fails is done row by row: a row whose split itself throws (SplitFailed: the split, its new columns, the
  * matching of its conversation, the row's words) is kept whole as it was, for good; a row the database or the
  * transaction did not take (a lock, a lost connection, a time-out, the application stopping) is left exactly as it was
- * and waits for the next run. A kept Dutch translation goes only when the new own words differ from the old ones: it
- * was made from the chain too. Per conversation touched: the parts are matched again and the row's words recomputed;
- * its updated_at moves once.
+ * and waits for the next run. A kept Dutch translation goes only when the new own words differ from the words it was
+ * made from by more than the signature and footer the split took off (CleanStore.translationStays): then it was made
+ * from the chain too, or misses words; a mail that went out keeps it (the writer's own Dutch). Per conversation
+ * touched: the parts are matched again and the row's words recomputed; its updated_at moves once. In a batch of the
+ * pass each conversation is written as soon as it is done and leaves memory (be-final): a batch holds the mails of
+ * one conversation at a time, however long its chains.
  */
 @ApplicationScoped
 public class InboxCleanBackfill {
     private static final Logger LOG = Logger.getLogger(InboxCleanBackfill.class);
-    private static final long MAX_HTML_CHARS = 20L * 1024 * 1024;
+    /** The HTML a batch takes at most, together, in bytes as stored. */
+    private static final long MAX_HTML_BYTES = 20L * 1024 * 1024;
     private static final int DRY_MAX = 200;
     private static final int START_SAMPLE = 50;
     /**
@@ -175,7 +179,7 @@ public class InboxCleanBackfill {
      */
     private Step batch(List<Long> ids) {
         try {
-            return new Step(QuarkusTransaction.requiringNew().call(() -> splitAgain(ids)), false);
+            return new Step(QuarkusTransaction.requiringNew().call(() -> splitAgain(ids, true)), false);
         } catch (RuntimeException failure) {
             /* One row can hold a batch up (its split throws, a lock on it, a value refused): row by row. */
             LOG.warnf("Inbox clean pass: a batch failed (%s); row by row", reason(failure));
@@ -186,7 +190,7 @@ public class InboxCleanBackfill {
             if (stopping) return new Step(done, true);
             RuntimeException failure;
             try {
-                done += QuarkusTransaction.requiringNew().call(() -> splitAgain(List.of(id)));
+                done += QuarkusTransaction.requiringNew().call(() -> splitAgain(List.of(id), true));
                 waits = 0;
                 continue;
             } catch (RuntimeException rowFailure) {
@@ -210,17 +214,21 @@ public class InboxCleanBackfill {
         return new Step(done, false);
     }
 
-    /** The ids of the newest rows that wait, at most max and at most 20 MB of HTML together. */
+    /**
+     * The ids of the newest rows that wait, at most max and at most 20 MB of HTML together. The size is octet_length
+     * (be-final, review WAITING-DETOAST): PostgreSQL reads it from the stored value's header, where length() of a text
+     * in a UTF8 database unpacks every waiting body before the sort.
+     */
     @SuppressWarnings("unchecked")
     private List<Long> waiting(int max) {
         List<Long> ids = new ArrayList<>();
-        long chars = 0;
-        for (Object[] row : (List<Object[]>) em.createNativeQuery("select id, coalesce(length(body_html), 0)" + WAITING
+        long bytes = 0;
+        for (Object[] row : (List<Object[]>) em.createNativeQuery("select id, coalesce(octet_length(body_html), 0)" + WAITING
                 + " order by sent_at desc, id desc").setMaxResults(max).getResultList()) {
             long size = ((Number) row[1]).longValue();
-            if (!ids.isEmpty() && chars + size > MAX_HTML_CHARS) break;
+            if (!ids.isEmpty() && bytes + size > MAX_HTML_BYTES) break;
             ids.add(((Number) row[0]).longValue());
-            chars += size;
+            bytes += size;
         }
         return ids;
     }
@@ -250,7 +258,7 @@ public class InboxCleanBackfill {
      */
     int splitAgainNow(List<Long> ids) {
         if (ids == null || ids.isEmpty() || !config.cleanEnabled()) return 0;
-        return splitAgain(ids);
+        return splitAgain(ids, false);
     }
 
     /**
@@ -258,8 +266,14 @@ public class InboxCleanBackfill {
      * look-ups of the matching) and the pass's own part (the split, the new columns, the matching, the row's words:
      * work on stored values only) are kept apart, so a failure says whose it is: the own part throws SplitFailed, the
      * database's part its own exception (a lock, a lost connection, a refused value, the transaction).
+     *
+     * passOwn (be-final, review BATCH-MEMORY-UNBOUNDED): the transaction is the pass's own (a batch, or one row of it).
+     * Each conversation is then written as soon as its matching is done, and the persistence context is emptied: the
+     * next one is read from the database, so a batch holds the mails of one conversation at a time (the matching loads
+     * them whole, and an Outlook conversation grows with every answer). splitAgainNow runs inside a request's
+     * transaction, whose entities stay as they are.
      */
-    private int splitAgain(List<Long> ids) {
+    private int splitAgain(List<Long> ids, boolean passOwn) {
         Instant now = Instant.now();
         Set<Long> threads = new LinkedHashSet<>();
         Set<Long> fresh = new LinkedHashSet<>();
@@ -283,6 +297,11 @@ public class InboxCleanBackfill {
             List<InboxMessageEntity> all = InboxMessageEntity.list("threadId = ?1 order by sentAt, id", threadId);
             if (all.isEmpty()) continue;
             computing(() -> matchAgain(thread, all, own, fresh, now));
+            if (passOwn) {
+                /* The database's part: this conversation's changes go now, and its mails leave memory. */
+                em.flush();
+                em.clear();
+            }
         }
         return done;
     }
@@ -290,8 +309,9 @@ public class InboxCleanBackfill {
     /** One row split again from its stored columns, its new columns set on it (in memory: no database call here). */
     private static void resplit(InboxMessageEntity row, Instant now) {
         /* What a kept translation was made of: the own words of a row an earlier splitter wrote (since round 9 Claude
-           reads and translates ownText, and a mail sent with "Vertaal" keeps the writer's Dutch for its own words),
-           else the body text (a row stored before round 9). Unchanged words keep their translation. */
+           reads and translates ownText), else the body text (a row stored before round 9: round 7 translated it whole,
+           signature included). CleanStore.translationStays decides; a mail sent with "Vertaal" keeps the writer's
+           Dutch. */
         String before = row.chainV != null && row.ownText != null ? row.ownText : row.bodyText;
         MailChain.Result result = split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote, row.automated,
                 row.subject, row.hasAttachments, row.fromName);
@@ -310,7 +330,7 @@ public class InboxCleanBackfill {
         } else {
             CleanStore.write(row, result, now);
         }
-        if (row.translationNl != null && !flat(row.ownText).equals(flat(before))) {
+        if (row.translationNl != null && !CleanStore.translationStays(row, before)) {
             row.translationNl = null;
             row.translationAt = null;
         }
@@ -434,11 +454,6 @@ public class InboxCleanBackfill {
                 ? (MailChain.holdsFolded(bodyHtml, bodyText) ? bodyText : null)
                 : CleanStore.join(bodyText, quotedText);
         return MailChain.split(html, plain, automated, subject, files, sender);
-    }
-
-    /** Only the letters and digits: a list mark or a blank line more does not make other words. */
-    private static String flat(String text) {
-        return text == null ? "" : MailChain.compact(text);
     }
 
     /* ================================================================== the dry run */
