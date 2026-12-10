@@ -10,12 +10,16 @@ import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.BadRequestException;
 import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.contentstream.operator.Operator;
+import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.io.MemoryUsageSetting;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
 import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
+import org.apache.pdfbox.rendering.PageDrawer;
+import org.apache.pdfbox.rendering.PageDrawerParameters;
 import org.jboss.logging.Logger;
 
 import javax.imageio.IIOImage;
@@ -24,7 +28,9 @@ import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.event.IIOReadProgressListener;
 import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import javax.imageio.stream.ImageOutputStream;
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -37,6 +43,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
@@ -59,13 +66,19 @@ import java.util.function.Supplier;
  *
  * A file that gets no thumbnail (another type, too large, damaged, more than 40 megapixels, a WebP of more than Full
  * HD, a PDF without pages, a decode that took too long) is marked NONE on the attachment: final, the clients show a
- * tile. The decoding runs on daemon threads of this class, at most two files at a time and of those at most one WebP
- * or PDF (a request that finds no room waits up to 20 s, then BUSY), each within a time limit, so a hostile file holds
- * neither a request nor the heap: a png, jpeg or gif is decoded with source subsampling (about 4 megapixels at most);
- * the WebP decoder the backend ships (TwelveMonkeys) cannot subsample and needs about 30 MB of heap per megapixel of a
- * lossy WebP (measured: 12 megapixels ran out of a 256 MB heap), hence its limit; a PDF is read with a bounded stream
- * cache and its pictures subsampled while the first page is drawn. Once a day the thumbnails of attachments that are
- * gone are removed.
+ * tile. Only the bytes of a png, jpeg, gif or webp reach a picture decoder, whatever the mail called the file (a TIFF
+ * or BMP named .png gets none). The decoding runs on daemon threads of this class, at most two files at a time and
+ * of those at most one WebP or PDF; a WebP or PDF waits for its own room before it takes a general one and before its
+ * file is read, so a waiting one holds nothing a picture needs and costs no Gmail call (a request that finds no room
+ * waits up to 20 s, then BUSY). Each decode has a time limit; when it is over the decode is told to stop and does so
+ * within one drawing step of the page (PDF) or one row of the picture (png, jpeg, gif), so it gives its room back:
+ * a png, jpeg or gif is decoded with source subsampling (about 4 megapixels at most); the WebP decoder the backend
+ * ships (TwelveMonkeys) cannot subsample and needs about 30 MB of heap per megapixel of a lossy WebP (measured: 12
+ * megapixels ran out of a 256 MB heap), hence its limit; a PDF is read with a bounded stream cache and its pictures
+ * subsampled while the first page is drawn. These bounds keep one decode far below the production heap (3 GB): a
+ * Full HD WebP about 160 MB at most, a picture about 50 MB. Production ends the process on an OutOfMemoryError
+ * (-XX:+ExitOnOutOfMemoryError in the Dockerfile; Railway starts it again): an out-of-memory is a restart there, not a
+ * NONE. Once a day the thumbnails of attachments that are gone are removed.
  */
 @ApplicationScoped
 public class MailThumbs {
@@ -74,6 +87,9 @@ public class MailThumbs {
     static final String NONE = "NONE";
     private static final Set<String> PICTURES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp");
     private static final String PDF = "application/pdf";
+    private static final String WEBP = "image/webp";
+    /** The format names of the decoders a picture may reach (ImageReaderSpi.getFormatNames, lower case). */
+    private static final Set<String> PICTURE_FORMATS = Set.of("png", "jpeg", "jpg", "gif", "webp");
     private static final long MAX_PICTURE_BYTES = 20L * 1024 * 1024;
     private static final long MAX_PDF_BYTES = 10L * 1024 * 1024;
     /** A picture of more pixels gets no thumbnail (as PhotoRenditionService). */
@@ -99,7 +115,8 @@ public class MailThumbs {
 
     /**
      * Two files decode at a time, and of those one WebP or PDF (the decoders that hold most); a permit is given back
-     * when its decode really ended, not when a caller gave up.
+     * when its decode really ended, not when a caller gave up. Always taken in this order: heavy first, then permits
+     * (never the other way round, so two waiting requests can never hold what the other waits for).
      */
     private final Semaphore permits = new Semaphore(2);
     private final Semaphore heavy = new Semaphore(1);
@@ -188,43 +205,43 @@ public class MailThumbs {
         });
         if (found.stored() != null) return found.stored();
         if (!InboxMailboxEntity.CONNECTED.equals(found.mailbox().status)) throw busy();
-        boolean pdf = PDF.equals(InboxService.mimeType(found.attachment().mimeType));
-        boolean permitted;
-        try {
-            permitted = permits.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS);
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
+        String declared = InboxService.mimeType(found.attachment().mimeType);
+        boolean pdf = PDF.equals(declared);
+        /* A WebP or PDF waits for its own room first, before a general permit and before its file is read: while one
+           is being drawn, the next one waits holding nothing a png or jpeg needs, and costs no Gmail call. */
+        boolean heavyHeld = pdf || WEBP.equals(declared);
+        if (heavyHeld && !take(heavy)) throw busy();
+        if (!take(permits)) {
+            if (heavyHeld) heavy.release();
             throw busy();
         }
-        if (!permitted) throw busy();
         byte[] bytes;
         try {
             bytes = read(found, id);
         } catch (RuntimeException failure) {
             permits.release();
+            if (heavyHeld) heavy.release();
             throw failure;
         }
         long limit = pdf ? MAX_PDF_BYTES : MAX_PICTURE_BYTES;
         if (bytes == null || bytes.length == 0 || bytes.length > limit) {
             permits.release();
+            if (heavyHeld) heavy.release();
             markNone(id, "the file is empty or larger than its limit");
             throw noThumb();
         }
-        /* What the bytes are decides, not only what the mail said they are. */
-        boolean weighty = pdf || webp(bytes);
-        if (weighty) {
-            boolean room;
-            try {
-                room = heavy.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                room = false;
-            }
-            if (!room) {
-                permits.release();
+        /* What the bytes are decides, not only what the mail said they are: a WebP the mail called something else
+           gives its general permit back and queues as a WebP, in the same order (its own room first). */
+        if (!heavyHeld && webp(bytes)) {
+            permits.release();
+            if (!take(heavy)) throw busy();
+            heavyHeld = true;
+            if (!take(permits)) {
+                heavy.release();
                 throw busy();
             }
         }
+        boolean weighty = heavyHeld;
         /* The permits go back exactly once: by the decode when it ends, or here when the decode never began. */
         AtomicBoolean claimed = new AtomicBoolean();
         Runnable release = () -> {
@@ -267,6 +284,16 @@ public class MailThumbs {
         }
         keep(id, made);
         return InboxThumbEntity.MEDIUM.equals(size) ? made.medium() : made.small();
+    }
+
+    /** A permit within the wait (PERMIT_WAIT_MILLIS); false when there was no room (or this thread was interrupted). */
+    private static boolean take(Semaphore semaphore) {
+        try {
+            return semaphore.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /** The file from its mailbox, outside any transaction (as InboxService.attachment). */
@@ -351,14 +378,21 @@ public class MailThumbs {
 
     /* ---------------------------------------------------------------- pictures */
 
-    /** A png, jpeg, gif or webp: decoded once, subsampled to about 4 megapixels at most, turned upright. */
+    /**
+     * A png, jpeg, gif or webp: decoded once, subsampled to about 4 megapixels at most, turned upright. Other bytes
+     * (a TIFF or BMP the mail called a png) reach no decoder. When this thread is interrupted (the time limit is over)
+     * the decoder is told to stop at its next row and nothing comes out.
+     */
     static Made picture(byte[] bytes) throws IOException {
-        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
-            if (input == null) throw new IOException("no image stream");
+        if (!pictureBytes(bytes)) throw new IOException("not a png, jpeg, gif or webp");
+        /* From memory, as the bytes are: ImageIO.createImageInputStream would copy them into a temp file first (its
+           disk cache is on in this backend), a disk write per thumbnail. */
+        try (ImageInputStream input = new MemoryCacheImageInputStream(new ByteArrayInputStream(bytes))) {
             Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) throw new IOException("no reader for this picture");
             ImageReader reader = readers.next();
             try {
+                if (!pictureReader(reader)) throw new IOException("not a png, jpeg, gif or webp decoder");
                 reader.setInput(input, true, true);
                 int width = reader.getWidth(0);
                 int height = reader.getHeight(0);
@@ -367,7 +401,11 @@ public class MailThumbs {
                 ImageReadParam param = reader.getDefaultReadParam();
                 int step = subsampling(width, height);
                 if (step > 1) param.setSourceSubsampling(step, step, 0, 0);
+                Stopper stopper = new Stopper();
+                reader.addIIOReadProgressListener(stopper);
                 BufferedImage decoded = reader.read(0, param);
+                /* A decoder that was told to stop hands back what it had: that is no picture to keep. */
+                if (stopper.stopped || Thread.currentThread().isInterrupted()) throw new IOException("stopped");
                 if (decoded == null) throw new IOException("nothing decoded");
                 int orientation = jpegExifOrientation(bytes);
                 BufferedImage upright = orient(onWhite(decoded), orientation);
@@ -395,6 +433,51 @@ public class MailThumbs {
         return bytes != null && bytes.length >= 12 && asciiEquals(bytes, 0, "RIFF") && asciiEquals(bytes, 8, "WEBP");
     }
 
+    /** The first bytes of a png (89 P N G \r \n 1A \n), a jpeg (FF D8 FF), a gif (GIF8) or a webp: nothing else is decoded. */
+    static boolean pictureBytes(byte[] bytes) {
+        if (bytes == null || bytes.length < 4) return false;
+        if (bytes.length >= 8 && unsigned(bytes[0]) == 0x89 && asciiEquals(bytes, 1, "PNG\r\n") && unsigned(bytes[6]) == 0x1a
+                && unsigned(bytes[7]) == 0x0a) return true;
+        if (unsigned(bytes[0]) == 0xff && unsigned(bytes[1]) == 0xd8 && unsigned(bytes[2]) == 0xff) return true;
+        if (asciiEquals(bytes, 0, "GIF8")) return true;
+        return webp(bytes);
+    }
+
+    /** Whether the decoder ImageIO chose is one of png, jpeg, gif or webp (belt and braces beside pictureBytes). */
+    private static boolean pictureReader(ImageReader reader) {
+        if (reader.getOriginatingProvider() == null) return false;
+        for (String name : reader.getOriginatingProvider().getFormatNames()) {
+            if (name != null && PICTURE_FORMATS.contains(name.toLowerCase(Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Tells a picture decoder to stop at its next row once this thread was interrupted (Future.cancel(true) after the
+     * time limit). The JDK's decoders report their progress per row and stop at abort(), which must be asked from
+     * the decoding thread itself (the jpeg decoder refuses another thread).
+     */
+    private static final class Stopper implements IIOReadProgressListener {
+        volatile boolean stopped;
+
+        private void check(ImageReader source) {
+            if (!stopped && Thread.currentThread().isInterrupted()) {
+                stopped = true;
+                source.abort();
+            }
+        }
+
+        @Override public void sequenceStarted(ImageReader source, int minIndex) {}
+        @Override public void sequenceComplete(ImageReader source) {}
+        @Override public void imageStarted(ImageReader source, int imageIndex) { check(source); }
+        @Override public void imageProgress(ImageReader source, float percentageDone) { check(source); }
+        @Override public void imageComplete(ImageReader source) {}
+        @Override public void thumbnailStarted(ImageReader source, int imageIndex, int thumbnailIndex) {}
+        @Override public void thumbnailProgress(ImageReader source, float percentageDone) {}
+        @Override public void thumbnailComplete(ImageReader source) {}
+        @Override public void readAborted(ImageReader source) { stopped = true; }
+    }
+
     /* ---------------------------------------------------------------- PDF */
 
     /** The first page of a PDF, rendered so its long edge is 960 px; its size at 72 dpi is the "picture's" size. */
@@ -414,12 +497,36 @@ public class MailThumbs {
             }
             if (!(pageWidth > 0) || !(pageHeight > 0)) throw new IOException("an empty page");
             float scale = Math.min(4f, MEDIUM_EDGE / Math.max(pageWidth, pageHeight));
-            PDFRenderer renderer = new PDFRenderer(document);
+            PDFRenderer renderer = new StoppableRenderer(document);
             /* A picture on the page is read at the size it is drawn, not at its own (a 100-megapixel scan). */
             renderer.setSubsamplingAllowed(true);
             BufferedImage rendered = renderer.renderImage(0, scale, ImageType.RGB);
             if (Thread.currentThread().isInterrupted()) throw new IOException("stopped");
             return made(rendered, Math.round(pageWidth), Math.round(pageHeight));
+        }
+    }
+
+    /**
+     * PDFBox's renderer never looks at the thread's interrupt flag: a page of millions of drawing steps (well within
+     * 10 MB) went on for minutes after Future.cancel(true), holding a pool thread, both permits and a core. This one
+     * asks before every operator of every content stream it draws (the page, its forms, patterns, glyphs and
+     * annotations), so a page stops within one step of the time limit. An operator inside a form ("Do") that throws
+     * is only logged by PDFBox, but the flag stays set and the page's next operator throws for good.
+     */
+    private static final class StoppableRenderer extends PDFRenderer {
+        StoppableRenderer(PDDocument document) {
+            super(document);
+        }
+
+        @Override
+        protected PageDrawer createPageDrawer(PageDrawerParameters parameters) throws IOException {
+            return new PageDrawer(parameters) {
+                @Override
+                protected void processOperator(Operator operator, List<COSBase> operands) throws IOException {
+                    if (Thread.currentThread().isInterrupted()) throw new IOException("stopped");
+                    super.processOperator(operator, operands);
+                }
+            };
         }
     }
 
