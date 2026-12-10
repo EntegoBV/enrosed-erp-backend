@@ -5391,6 +5391,11 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   picture place is no word). Else WHOLE as before. The log's reason now says which place missed a line ("lost (own
   part)", "lost (part 2)", "lost (check)"; never a word of the mail). Also: Portuguese Outlook's "Enviada:" is a header
   label, and Outlook mobile's device lines in Portuguese, Italian, Polish, Greek and Chinese are signatures.
+- **A split made under another flag** (a sender rule's flag when the mail was stored, given back afterwards by
+  `ThreadStore.kind` because its conversation has a relation, or a rule changed later; be-all's open "cross-package
+  note") is made again by the flag the mail has now (`CleanStore.splitMisfits`: a person's mail kept WHOLE, automatic
+  mail taken apart by the text rules): `CleanStore.splitAgainForFlag` for the new mails of a store,
+  `InboxCleanBackfill.splitAgainNow` for the sender's mails when `POST /chat/scope` changes the rule.
 - **`MailChain.VERSION` is 2**: the clean pass splits every stored body again (rows of version 1 included); a kept
   translation stays when the own words did not change (a mail sent with "Vertaal" keeps the writer's Dutch). Run the
   dry run, then the pass, after the deploy (`docs/operations/gmail-inbox.md` section 12).

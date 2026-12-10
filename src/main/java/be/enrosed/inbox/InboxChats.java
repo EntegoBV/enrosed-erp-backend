@@ -182,6 +182,7 @@ public class InboxChats {
     @Inject ChatSend chatSend;
     /* Round 9, be-fast: "Naar Meldingen" / "Dit is een persoon" (ChatRow.scopeRule, POST /chat/scope). */
     @Inject SenderRules senderRules;
+    @Inject InboxCleanBackfill cleanPass;
 
     /** What searches found in the mails, per mailboxes, scope and words (mails()). */
     private final Map<MailMatchKey, MailMatch> searched = new java.util.concurrent.ConcurrentHashMap<>();
@@ -2375,6 +2376,17 @@ public class InboxChats {
                 thread.updatedAt = now;
             }
         }
+        /* Round 9 fix (EE-2): this sender's mails whose split does not fit their flag now (CleanStore.splitMisfits: a
+           person's mail kept WHOLE as automatic mail, automatic mail taken apart as a person's) are split again. */
+        List<Long> misfits = em.createQuery("select m.id from InboxMessageEntity m where lower(m.fromEmail) = :email"
+                + " and m.direction = 'IN' and m.bodyFetchedAt is not null"
+                + " and ((m.automated = false and m.chainState = :whole) or (m.automated = true and (m.chainState = :none"
+                + " or (m.chainState = :split and (m.signatureText is not null or m.footerText is not null)))))"
+                + UNLINKED_MAIL, Long.class)
+                .setParameter("email", email).setParameter("whole", MailChain.State.WHOLE.name())
+                .setParameter("none", MailChain.State.NONE.name()).setParameter("split", MailChain.State.SPLIT.name())
+                .getResultList();
+        for (List<Long> chunk : chunks(misfits)) cleanPass.splitAgainNow(chunk);
     }
 
     /** A list in pieces of at most 500 (one "in (...)" each). */

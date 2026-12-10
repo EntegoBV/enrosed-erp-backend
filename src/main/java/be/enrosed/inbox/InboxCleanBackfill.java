@@ -139,6 +139,16 @@ public class InboxCleanBackfill {
         return ((Number) em.createNativeQuery("select count(*)" + WAITING).getSingleResult()).longValue();
     }
 
+    /**
+     * Round 9 fix (EE-2): these stored mails split again now, inside the caller's transaction, with the parts matched
+     * and the rows' words of their conversations made again (POST /chat/scope: a sender's mail that is a person's mail
+     * again after a rule was taken away). Nothing is called outside the database.
+     */
+    int splitAgainNow(List<Long> ids) {
+        if (ids == null || ids.isEmpty() || !config.cleanEnabled()) return 0;
+        return splitAgain(ids);
+    }
+
     private int splitAgain(List<Long> ids) {
         Instant now = Instant.now();
         Set<Long> threads = new LinkedHashSet<>();

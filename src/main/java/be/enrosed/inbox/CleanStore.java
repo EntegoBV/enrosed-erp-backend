@@ -125,6 +125,40 @@ public class CleanStore implements StoreListener {
     }
 
     /**
+     * Whether a stored split does not fit the mail's automated flag (it was made under another flag: a sender rule's
+     * at store time, or a rule changed later): a person's mail kept WHOLE, or automatic mail taken apart by the
+     * text rules (NONE, or a signature or footer taken off). Automatic mail only splits at a program's container.
+     */
+    static boolean splitMisfits(InboxMessageEntity row) {
+        if (row == null || row.bodyFetchedAt == null || row.chainState == null) return false;
+        if (!row.automated) return MailChain.State.WHOLE.name().equals(row.chainState);
+        return MailChain.State.NONE.name().equals(row.chainState)
+                || (MailChain.State.SPLIT.name().equals(row.chainState) && (row.signatureText != null || row.footerText != null));
+    }
+
+    /**
+     * Round 9 fix (EE-2): a mail whose split does not fit its flag (splitMisfits) is split again from its stored
+     * columns by the flag it has now: a person's mail kept WHOLE by a split made while it counted as automatic mail
+     * comes apart, automatic mail split as a person's is whole again. A person's mail is written only when the new
+     * split takes something apart; every split only when it passes its own checks. A kept translation goes when the
+     * own words changed. True when the row was written.
+     */
+    static boolean splitAgainForFlag(InboxMessageEntity row, Instant now) {
+        if (!splitMisfits(row)) return false;
+        MailChain.Result result = InboxCleanBackfill.split(row.bodyHtml, row.bodyText, row.quotedText, row.hasQuote,
+                row.automated, row.subject, row.hasAttachments);
+        if (result.problem() != null || (!row.automated && result.state() == MailChain.State.WHOLE)) return false;
+        String before = row.ownText == null ? "" : row.ownText;
+        write(row, result, now);
+        String after = row.ownText == null ? "" : row.ownText;
+        if (row.translationNl != null && !MailChain.compact(after).equals(MailChain.compact(before))) {
+            row.translationNl = null;
+            row.translationAt = null;
+        }
+        return true;
+    }
+
+    /**
      * A stored mail made INTERLEAVED after all (a matched part held clearly more than its mail): the HTML without our
      * marks, the whole text as its own words, nothing folded. The text is body_text and quoted_text joined (the mail as
      * its plain part said it, as cut before).
@@ -151,6 +185,17 @@ public class CleanStore implements StoreListener {
     public void stored(InboxMailboxEntity mailbox, InboxThreadEntity thread, List<InboxMessageEntity> all,
                        List<InboxMessageEntity> added, ThreadStore.Origin origin) {
         Instant now = Instant.now();
+        /* Round 9 fix (EE-2): a new mail a sender rule flagged was split by the rule's flag (as automatic mail only a
+           program's container splits it), and ThreadStore.kind gave the store's own judgement back afterwards (its
+           conversation has a relation): it is split again by the flag it has now, before the matching below. */
+        InboxMessageEntity last = all.isEmpty() ? null : all.get(all.size() - 1);
+        boolean newestSplitAgain = false;
+        for (InboxMessageEntity row : added) newestSplitAgain |= splitAgainForFlag(row, now) && row == last;
+        if (newestSplitAgain) {
+            ChatClean.Words words = ChatClean.words(last, thread.subject, () -> ChatClean.fileNames(last.id));
+            thread.preview = words.text();
+            thread.previewKind = words.kind();
+        }
         Set<Long> fresh = new HashSet<>();
         for (InboxMessageEntity row : added) if (row.id != null) fresh.add(row.id);
         for (InboxMessageEntity row : all) {
