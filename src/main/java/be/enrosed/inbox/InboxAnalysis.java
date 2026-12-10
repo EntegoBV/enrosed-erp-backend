@@ -97,6 +97,8 @@ public class InboxAnalysis {
     @Inject InboxConfig config;
     @Inject InboxDirectory directory;
     @Inject EntityManager em;
+    /* Round 9 (be-legs): a link of the reading files a conversation filed per correspondent again (link()). */
+    @Inject ThreadStore store;
     @Inject Instance<ActivityLogService> activity;
 
     @ConfigProperty(name = "enrosed.inbox.ai.auto", defaultValue = "true") boolean allowed;
@@ -461,6 +463,18 @@ public class InboxAnalysis {
         who.put("thread", threadId);
         who.put("address", asked.address());
 
+        /* Round 9 (be-legs, 9.1 L3): with filing per correspondent on, the Gmail conversations filed so that this links
+           a part of are filed again afterwards (two of their parts that now stand in one chat become one). */
+        List<Object[]> legged = List.of();
+        if (store.legsOn()) {
+            jakarta.persistence.Query parts = em.createQuery("select distinct t.mailboxId, t.remoteId from InboxThreadEntity t"
+                    + " where t.leg is not null and" + theirs);
+            who.forEach(parts::setParameter);
+            @SuppressWarnings("unchecked")
+            List<Object[]> found = parts.getResultList();
+            legged = found;
+        }
+
         Map<String, Object> kind = new HashMap<>(who);
         kind.put("conversation", InboxThreadEntity.CONVERSATION);
         kind.put("notification", InboxThreadEntity.NOTIFICATION);
@@ -473,6 +487,10 @@ public class InboxAnalysis {
         linked.put("now", now);
         int count = update("update InboxThreadEntity t set t.partyType = :type, t.partyId = :party, t.linkSource = :ai, t.updatedAt = :now"
                 + " where" + theirs, linked);
+        if (!legged.isEmpty()) {
+            em.clear();
+            for (Object[] conversation : legged) store.refile((Long) conversation[0], (String) conversation[1]);
+        }
         if (count > 0) {
             LOG.infof("Inbox AI: the reading of mail %d linked %d conversation(s) to %s %d", asked.ask().messageId(), count,
                     party.type().toLowerCase(Locale.ROOT), party.id());

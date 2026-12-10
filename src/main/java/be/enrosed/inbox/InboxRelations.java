@@ -84,6 +84,8 @@ public class InboxRelations {
     @Inject InboxNotes notes;
     @Inject AdminIdentityProvider names;
     @Inject EntityManager em;
+    /* Round 9 (be-legs): the conversion files the customer's conversations that were filed per correspondent again. */
+    @Inject ThreadStore store;
     @Inject Instance<SalesOrderService> sales;
 
     private record Mail(int threads, int open, Instant last) {}
@@ -506,6 +508,15 @@ public class InboxRelations {
         em.createNativeQuery("update prospect set status = 'CUSTOMER', updated_at = :now where id = :id").setParameter("now", now)
                 .setParameter("id", prospectId).executeUpdate();
         directory.invalidate();
+        /* Round 9 (be-legs, 9.1 L3): with filing per correspondent on, a Gmail conversation filed so whose prospect
+           part is the customer's now is filed again (its parts that now stand in the customer's chat become one). */
+        if (store.legsOn()) {
+            for (Object[] conversation : em.createQuery("select distinct t.mailboxId, t.remoteId from InboxThreadEntity t"
+                    + " where t.partyType = 'CUSTOMER' and t.partyId = :customer and t.leg is not null", Object[].class)
+                    .setParameter("customer", customerId).getResultList()) {
+                store.refile((Long) conversation[0], (String) conversation[1]);
+            }
+        }
         return card(InboxDirectory.CUSTOMER, customerId);
     }
 

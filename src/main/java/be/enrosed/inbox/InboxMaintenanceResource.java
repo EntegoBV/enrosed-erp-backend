@@ -12,7 +12,7 @@ import jakarta.ws.rs.core.MediaType;
 
 /**
  * Round 9 (be-build.md 12): calls for staff that no client uses. The clean pass by hand and its dry run, which answers
- * numbers only, never text (be-legs adds the refile pass here).
+ * numbers only, never text; the refile pass of filing per correspondent (be-legs, 12.2) by hand and its dry run.
  */
 @Path("/api/inbox/maintenance")
 @RolesAllowed(AdminIdentityProvider.ADMIN_ROLE)
@@ -23,9 +23,11 @@ public class InboxMaintenanceResource {
     private static final int MAX_LIMIT = 10_000;
 
     private final InboxCleanBackfill clean;
+    private final InboxLegsRefile refile;
 
-    public InboxMaintenanceResource(InboxCleanBackfill clean) {
+    public InboxMaintenanceResource(InboxCleanBackfill clean, InboxLegsRefile refile) {
         this.clean = clean;
+        this.refile = refile;
     }
 
     /** limit: how many stored bodies to split again now (default: one batch of INBOX_CLEAN_BACKFILL_BATCH). */
@@ -44,5 +46,26 @@ public class InboxMaintenanceResource {
     public InboxCleanBackfill.Done clean(CleanInput input) {
         int limit = input == null || input.limit() == null ? 200 : Math.max(1, Math.min(input.limit(), MAX_LIMIT));
         return clean.run(limit);
+    }
+
+    /** limit: how many waiting conversations to file again now (default 100, the default batch). */
+    public record RefileInput(Integer limit) {}
+
+    /**
+     * The newest dry (at most 200) conversations the refile pass would file again (per correspondent with
+     * INBOX_LEGS_ENABLED on; back into one row with it off), planned without writing: numbers only.
+     */
+    @GET
+    @Path("/refile")
+    public InboxLegsRefile.DryRun refileDry(@QueryParam("dry") Integer dry) {
+        return refile.dry(dry == null ? DEFAULT_DRY : dry);
+    }
+
+    /** The refile pass by hand, whatever INBOX_LEGS_REFILE says: {done, changed, left}. */
+    @POST
+    @Path("/refile")
+    public InboxLegsRefile.Done refile(RefileInput input) {
+        int limit = input == null || input.limit() == null ? 100 : Math.max(1, Math.min(input.limit(), MAX_LIMIT));
+        return refile.run(limit);
     }
 }

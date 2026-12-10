@@ -236,6 +236,68 @@ no `HELD` or `SENDING` row (the older build would never send them). `FAILED` and
 round-9 clients: tell the people concerned first. The two tables (`inbox_outbox`, `inbox_outbox_file`) and the column
 `inbox_message.bcc_json` can stay.
 
+## 15. One chat per person in a conversation of several people (filing per correspondent, round 9)
+
+Gmail keeps a conversation together when several people write in it: a customer, our answer with a carrier in copy,
+the carrier's answer. Before round 9 the whole conversation stood in one chat. With filing per correspondent each mail
+stands in the chat of who wrote it (incoming) or who it was written to (outgoing); the conversation is one row per
+person here (a "leg"), and stays one conversation in Gmail: answers still thread there. Someone unknown who writes
+from a public address (gmail, hotmail, ...) or from the relation's own domain stays with that relation. Reading or
+starring one chat tells Gmail about that chat's mails only.
+
+It is **off** until Emre says so. Variables (none is in `.railway/railway.ts`; each default is right when absent):
+
+- `INBOX_LEGS_ENABLED` (false): mail stored from now on is filed per correspondent (each conversation as a whole, the
+  moment it gets new mail). Nothing that is stored moves by the switch alone.
+- `INBOX_LEGS_REFILE` (false): the pass that makes stored conversations agree with `INBOX_LEGS_ENABLED`: with it on,
+  the conversations in which two or more outside people took part are filed per correspondent; with it off, the
+  conversations that have legs become one row again. It only moves mail between rows of the same conversation; it
+  never deletes mail, never calls Gmail.
+- `INBOX_LEGS_REFILE_BATCH` (100): conversations a minute.
+
+Before switching on (the order matters, mail changes chat once):
+
+1. Set `INBOX_LEGS_ENABLED=true` and deploy. The deploy log then shows one line "Inbox refile dry run on the newest 50
+   of N conversations ...: X would change, rows A -> B, M mails would change chat" (numbers only).
+2. Look closer: `GET /api/inbox/maintenance/refile?dry=20` (staff sign-in) answers per conversation `{id, mails,
+   legsNow, legsAfter, mailsThatMove}` and the totals; it writes nothing.
+3. Tell Emre the totals. Then either `INBOX_LEGS_REFILE=true` (it works through everything, 100 a minute, and logs
+   "Inbox refile pass: ...") or by hand `POST /api/inbox/maintenance/refile {"limit": 500}` → `{done, changed, left}`.
+   Switch the pass off again when `left` is 0.
+
+Checks: `select count(*) from inbox_message` and `select count(*) from inbox_attachment` are the same before and
+after; `select count(*) from inbox_thread t where not exists (select 1 from inbox_message m where m.thread_id = t.id)`
+is 0; the rows of one conversation: `select id, leg, counterpart_email from inbox_thread where remote_id = '<Gmail
+thread id>'`.
+
+Going back: `INBOX_LEGS_ENABLED=false` and deploy (nothing moves by itself), then the refile pass as above (dry run
+first: every conversation with legs going back to one row) until `left` is 0. Only then, if wanted, a build before
+round 9. Should an older build meet legs anyway, it moves every mail of a conversation it stores into the first row it
+finds and leaves the other rows of that conversation without mails. After its next sync remove those rows. Their notes,
+tasks and outbox items first go to the row of the same Gmail conversation that holds its mails: a note or a task made
+on a conversation without a relation has no other way to be seen. Run it as one transaction; it holds new mail back for
+that moment, so no mail can arrive in a row while it is removed:
+
+```sql
+begin;
+set local lock_timeout = '15s';
+lock table inbox_message in share mode;
+create temporary table legs_empty on commit drop as
+  select e.id, (select min(k.id) from inbox_thread k where k.mailbox_id = e.mailbox_id and k.remote_id = e.remote_id
+                  and exists (select 1 from inbox_message m where m.thread_id = k.id)) as survivor
+  from inbox_thread e where not exists (select 1 from inbox_message m where m.thread_id = e.id);
+update inbox_note n set thread_id = x.survivor from legs_empty x where n.thread_id = x.id;
+update inbox_task k set thread_id = x.survivor from legs_empty x where k.thread_id = x.id;
+update inbox_outbox o set thread_id = x.survivor from legs_empty x where o.thread_id = x.id;
+update inbox_outbox o set sent_thread_id = x.survivor from legs_empty x where o.sent_thread_id = x.id;
+delete from inbox_thread t using legs_empty x where t.id = x.id;
+commit;
+```
+
+A row without a survivor (a conversation whose every mail is gone) leaves its notes and tasks without a row
+(`thread_id` null). Run it again until it deletes nothing. The unique index of the migration
+(`ux_inbox_thread_remote_leg`) keeps protecting against a double row while `leg` is empty.
+
 ## What breaks a connection, and how to repair it
 
 The mailbox shows "Opnieuw koppelen" with a sentence why. Causes:

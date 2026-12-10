@@ -75,4 +75,10 @@ public class InboxMessageEntity extends PanacheEntityBase {
     /* Round 9, send (inbox-round9-send-postgresql.sql). */
     /** The blind copies of a mail sent through the outbox: a JSON array of {name, email}; null for all other mail. */
     @Column(name = "bcc_json", columnDefinition = "text") public String bccJson;
+    /* Round 9, legs (inbox-round9-legs-postgresql.sql). */
+    /**
+     * Who this mail is with, lower case: its writer (incoming), else the person it answers or was written to (outgoing);
+     * "" when there is nobody outside. Null: not filed per correspondent yet (the refile pass looks for those).
+     */
+    @Column(name = "peer_email", length = 254) public String peerEmail;
 }

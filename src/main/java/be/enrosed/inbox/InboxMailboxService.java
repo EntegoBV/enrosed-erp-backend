@@ -74,8 +74,9 @@ public class InboxMailboxService {
     private Map<Long, Long> threadCounts(List<Long> ids) {
         Map<Long, Long> counts = new HashMap<>();
         if (ids.isEmpty()) return counts;
+        /* Round 9 (be-legs): Gmail conversations, not rows (one filed per correspondent has a row per person). */
         for (Object[] row : (List<Object[]>) em.createQuery(
-                "select t.mailboxId, count(t) from InboxThreadEntity t where t.mailboxId in :ids group by t.mailboxId")
+                "select t.mailboxId, count(distinct t.remoteId) from InboxThreadEntity t where t.mailboxId in :ids group by t.mailboxId")
                 .setParameter("ids", ids).getResultList()) {
             counts.put((Long) row[0], (Long) row[1]);
         }
