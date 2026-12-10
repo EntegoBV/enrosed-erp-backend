@@ -199,6 +199,14 @@ mail, so that part names who wrote it. What to see in the Railway log:
   earlier mail, only in the plain-text part), and the names in brackets are the mail programs' marks the HTML carries.
 - Then: "Inbox clean pass: nothing waits for version 4; the next look in 30 minutes". From then on it looks every half
   hour, which costs one small count; a mail that waits again (stored by an old backend) is taken at the next look.
+
+**Version 5 (2026-12-10, mails kept whole "plain-only").** After version 4 some mails still showed the whole chain in
+one bubble: the kept-whole line said `plain-only`, so the only line the check could not place stood in the plain-text
+part alone, and it was the plain part's way of writing something the HTML has as markup: Outlook's "[logo_name]" for a
+picture, Gmail's "*site <http://...>*" for a bold link, an address or phone number the HTML holds in a link (or with
+other spacing), a line a wrap cut in two. Those no longer keep a mail whole; a real word that stands only in the plain
+part still does. The pass takes every stored row again (version 5, the kept-whole ones included); the log lines are
+the same as above with "version 5". Mails kept whole for another reason (own, rest, part) are not affected.
 - A mail whose cleaning goes wrong stays as it was: the per-mail line "mail N kept whole (lost ...)" (the check found a
   line that would get lost) is written at DEBUG only since version 4 (the batch line counts it), "mail N kept as it was
   (its split failed: ...)" at WARN: the mail is then shown whole, as before round 9, and is not tried again. "mail N

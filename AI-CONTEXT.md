@@ -5601,3 +5601,30 @@ lines were not recognised (the earlier mail's part said "onbekend").
   new mail kept whole stays INFO.
 - `MailChain.Result` has a twelfth component `missed` (null except for a "lost" problem); the old eleven-argument
   constructor stays.
+
+## Inbox round 9: cleaner version 5, the plain part's markup (be-v5, 2026-12-10)
+
+After version 4, production still kept 62 of 394 mails WHOLE, every one "lost (check)" with the first unplaced line
+only in the plain part (`missed` "plain-only"): `keepsPlain` refused the HTML fallback (the old texts from the HTML when
+the plain part says less than the HTML outside the parts) because of lines that are only the plain part's rendering of
+the HTML's markup. The shapes logged: "[aaaa_aaaaa]" (Outlook desktop's "[alt]" for an inline logo), "*aaaaaaa.aaa
+<aaaa://aaaaaaa.aaa>*" (Gmail's bold link, quoted by new Outlook), "Aaaaaaaaaaaaa@aaaa.aa" (an address alone on a line:
+a wrapped attribution, or one the HTML holds only in a mailto: link), "Aaa aa aaaa aaaaaaaaaaaaaa: +99 999 99 9" (a
+signature phone line, Outlook writing "number<tel:...>").
+
+- **`MailChain.Rendered`** (pure, only in `keepsPlain`, and only for a plain line the D10 comparison could not place):
+  the line still has its place when, with these taken out, every piece of it with a letter or digit stands in the
+  result's texts: a link target `<…>`/`[…]` (now also `tel:`); a picture's place "[name]" (also Gmail's "[image:
+  name]") whose name is the alt, title or file name (with or without extension) of an `<img>` of the HTML, or one word
+  with a letter when the HTML has a picture without alt (at most one per such picture: the sanitiser drops a cid
+  picture's file name); an e-mail address, web address or phone number (7+ digits) the HTML holds in a link's target
+  (mailto:, tel:, http) or in its text, compared by letters and digits only and from a word's start to a word's end
+  (a number never inside a longer one); `*`, `_`, `~` at a word's edge, on both sides; and white space (a piece also
+  stands with all white space taken out of it and of the texts, and a line is also tried joined with the line before or
+  after it at the same depth: a wrap that broke a target or an address). Everything else stays strict: a real word,
+  "[Spoed]" naming no picture, an address or number the HTML does not hold, keeps the mail WHOLE as before.
+- `lossless`, `placed` and the first comparison in `keepsPlain` are unchanged, so every mail version 4 split splits the
+  same; only a mail version 4 kept WHOLE "plain-only" can now split, and then with exactly the columns of the same mail
+  without those plain lines (its texts come from the HTML; `body_html` keeps the pictures and links).
+- **Version 5** (`MailChain.VERSION`): the clean pass takes every stored row again, the kept-whole ones included.
+- Checks in `work/mail-r9/run/be-v5/RESULT.md`.

@@ -51,8 +51,12 @@ public final class MailChain {
      * the stored HTML keeps the line break before the rest inside a paragraph. 4 (2026-12-10, broken letters): the
      * clean pass repairs stored bodies that hold UTF-8 read as a single-byte charset (MailCharset) before it splits
      * them, and takes every row again, the ones kept whole included; Turkish Outlook's "Gönderen:" is a From label.
+     * 5 (2026-12-10, the mails production kept whole "plain-only"): when the old texts come from the HTML, a plain line
+     * that is only the plain part's rendering of the HTML's markup no longer keeps the mail whole (Rendered: a
+     * picture's "[name]", "*" "_" "~" around words, an address, link or phone number the HTML holds in a link or with
+     * other spacing, a line a wrap cut out of a longer one); the pass takes every row again, the kept-whole ones included.
      */
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
 
     public enum Kind { REPLY, FORWARD }
 
@@ -1702,11 +1706,13 @@ public final class MailChain {
          * Whether every line of the plain part stands in one of the result's texts (its parts included): the old
          * texts may then come from the HTML without a word of the plain part going missing from what is stored. A
          * link's target (<https://…>, <mailto:…>, [mailto:…]) and a picture's place ([cid:…]) that a plain part writes
-         * are no words of the mail.
+         * are no words of the mail. Version 5: nor is the rest of what a plain part writes for the HTML's markup
+         * (Rendered), looked at only for a line the comparison cannot place.
          */
         private boolean keepsPlain(Result result) {
             if (plainLines == null) return true;
-            int at = uncovered(plainLines, texts(result), true);
+            String[] texts = texts(result);
+            int at = uncovered(plainLines, texts, true, model == null ? null : new Rendered(model, texts));
             if (at < 0) return true;
             missed = "plain-only \"" + shape(plainLines.get(at).text) + "\"";
             return false;
@@ -1722,6 +1728,11 @@ public final class MailChain {
 
         /** The index of the first line with words of lines that stands in none of texts (as D10 compares them), or -1. */
         private static int uncovered(List<Line> lines, String[] texts, boolean withoutTargets) {
+            return uncovered(lines, texts, withoutTargets, null);
+        }
+
+        /** As above; rendered (keepsPlain, version 5): a line the comparison cannot place may still be markup's rendering. */
+        private static int uncovered(List<Line> lines, String[] texts, boolean withoutTargets, Rendered rendered) {
             Set<String> have = new HashSet<>();
             StringBuilder corpus = new StringBuilder();
             for (String text : texts) {
@@ -1738,6 +1749,7 @@ public final class MailChain {
                 String flat = checkFlat(withoutTargets ? TARGETS.matcher(line.text).replaceAll("") : line.text);
                 if (flat.isEmpty() || flat.matches("[-_=*~.·•]+") || have.contains(flat)) continue;
                 if (all.contains(flat)) continue;
+                if (rendered != null && rendered.covers(lines, index)) continue;
                 return index;
             }
             return -1;
@@ -1748,6 +1760,275 @@ public final class MailChain {
     private static final Pattern TARGETS = Pattern.compile(
             "<(?:https?://|mailto:)[^>\\s]{0,500}>|\\[(?:mailto:|cid:|https?://)[^\\]\\s]{0,500}]|\\bmailto:",
             Pattern.CASE_INSENSITIVE);
+
+    /* ================================================================== version 5: the plain part's markup */
+
+    /**
+     * Version 5 (2026-12-10; production kept 62 mails whole "plain-only"): what a plain part writes for the HTML's
+     * markup, which is no word of the mail. Only for keepsPlain (the old texts from the HTML), and only for a plain line
+     * the comparison of D10 could not place: that line still has its place when, with these taken out, every piece of
+     * it that holds a letter or digit stands in the result's texts.
+     *
+     * - A link's target "<…>" or "[…]" (http, mailto, also tel: now; Outlook writes "+32 9 555 44 10<tel:+3295554410>").
+     * - A picture's place "[name]" (Outlook writes a picture as its alt text or name in brackets, Gmail "[image: name]")
+     *   whose name is the alt, the title or the file name (with or without its extension) of a picture of the HTML;
+     *   also a name of one word with a letter in it when the HTML has a picture without alt text (the sanitiser drops a
+     *   cid picture's file name), at most one such name per such picture. "[Spoed]" in a mail whose pictures all have
+     *   another alt text, or that has none, stays a word.
+     * - An e-mail address, a web address or a phone number of at least 7 digits that the HTML holds in a link (mailto:,
+     *   tel:, http) or in its text with other spacing or punctuation: compared by letters and digits only, from the start
+     *   of a word of the HTML to the end of one (so a number never matches inside a longer number).
+     * - "*", "_" and "~" at the edge of a word (bold, underline, strike-through in a plain part), on both sides.
+     * - White space: a piece also stands when it stands with all white space taken out of it and of the texts (a line
+     *   a wrap cut out of a longer line, other spacing); and a line is also tried joined with the line before or after
+     *   it at the same depth (a link target or an address that a wrap broke over two lines).
+     *
+     * Everything else stays strict: a real word that stands only in the plain part still keeps the mail WHOLE. Pure,
+     * built once per check and only when a line needs it.
+     */
+    private static final class Rendered {
+        private final Html model;
+        private final String[] texts;
+        private boolean ready;
+        /** The pictures' names (alt, title, file name with and without extension), lower case, spaces collapsed. */
+        private final Set<String> pictures = new HashSet<>();
+        /** Pictures without alt text, and how many of them a one-word "[name]" has used. */
+        private int altless;
+        private int altlessUsed;
+        /** The letter-and-digit runs of every link's target (without its scheme). */
+        private final List<String[]> links = new ArrayList<>();
+        /** The letter-and-digit runs of the HTML's text. */
+        private String[] words;
+        private final Set<String> have = new HashSet<>();
+        private String corpus;
+        private String corpusBare;
+
+        Rendered(Html model, String[] texts) {
+            this.model = model;
+            this.texts = texts;
+        }
+
+        /**
+         * Whether line index of lines is only markup's rendering plus words that stand in the texts. A line longer than
+         * LINE_CHARS stays as the comparison left it (the splitter stays linear in the size of the mail).
+         */
+        boolean covers(List<Line> lines, int index) {
+            Line line = lines.get(index);
+            if (line.text.length() > LINE_CHARS) return false;
+            if (!ready) prepare();
+            if (coversText(line.text)) return true;
+            int before = joinable(lines, index, -1);
+            int after = joinable(lines, index, 1);
+            if (before >= 0 && coversText(lines.get(before).text + line.text)) return true;
+            if (after >= 0 && coversText(line.text + lines.get(after).text)) return true;
+            return before >= 0 && after >= 0 && coversText(lines.get(before).text + line.text + lines.get(after).text);
+        }
+
+        /** The line next to index (step -1 or 1) when it has text and stands at the same depth, else -1. */
+        private static int joinable(List<Line> lines, int index, int step) {
+            int at = index + step;
+            if (at < 0 || at >= lines.size()) return -1;
+            Line other = lines.get(at);
+            return other.blank() || other.depth != lines.get(index).depth || other.text.length() > LINE_CHARS ? -1 : at;
+        }
+
+        /** The longest plain line Rendered looks at (its patterns stay cheap). */
+        private static final int LINE_CHARS = 2_000;
+
+        private boolean coversText(String raw) {
+            int used = altlessUsed;
+            if (piecesStand(raw)) return true;
+            altlessUsed = used;
+            return false;
+        }
+
+        private boolean piecesStand(String raw) {
+            String text = TARGETS_V5.matcher(raw).replaceAll("");
+            boolean taken = false;
+            List<String> pieces = new ArrayList<>();
+            int from = 0;
+            Matcher place = PLACE.matcher(text);
+            while (place.find()) {
+                if (!picture(place.group(1))) continue;
+                pieces.add(text.substring(from, place.start()));
+                from = place.end();
+                taken = true;
+            }
+            pieces.add(text.substring(from));
+            List<String> rest = new ArrayList<>();
+            for (String piece : pieces) {
+                int start = 0;
+                Matcher contact = CONTACT.matcher(piece);
+                while (contact.find()) {
+                    if (!held(contact.group())) continue;
+                    rest.add(piece.substring(start, contact.start()));
+                    start = contact.end();
+                    taken = true;
+                }
+                rest.add(piece.substring(start));
+            }
+            for (String piece : rest) {
+                String flat = loose(piece);
+                if (flat.isEmpty() || flat.matches("[-_=*~.·•]+")) continue;
+                /* What stood around a picture or address taken out ("(", ":", "|") is no word. */
+                if (taken && !hasWords(flat)) continue;
+                if (have.contains(flat) || corpus.contains(flat)) continue;
+                String bare = flat.replace(" ", "");
+                if (corpusBare.contains(bare)) continue;
+                return false;
+            }
+            return true;
+        }
+
+        /** Whether "[inside]" is a picture's place: a name of a picture of the HTML, or one word for one without alt. */
+        private boolean picture(String inside) {
+            String name = inside.strip();
+            Matcher word = IMAGE_WORD.matcher(name);
+            if (word.lookingAt()) name = name.substring(word.end()).strip();
+            if (name.isEmpty()) return false;
+            if (pictures.contains(key(name)) || pictures.contains(key(withoutExtension(name)))) return true;
+            boolean oneWord = name.codePoints().noneMatch(Character::isWhitespace) && name.codePoints().anyMatch(Character::isLetter);
+            if (!oneWord || altlessUsed >= altless) return false;
+            altlessUsed++;
+            return true;
+        }
+
+        /** Whether the HTML holds an address, link or number in a link's target or in its text (letters and digits). */
+        private boolean held(String token) {
+            String compact = compact(withoutScheme(token));
+            boolean number = !compact.isEmpty() && compact.chars().allMatch(Character::isDigit);
+            if (compact.length() < (number ? 7 : 6)) return false;
+            for (String[] link : links) if (consecutive(link, compact)) return true;
+            return consecutive(words, compact);
+        }
+
+        private void prepare() {
+            ready = true;
+            for (Element image : model.document.select("img")) {
+                String alt = image.attr("alt").strip();
+                if (alt.isEmpty()) altless++;
+                else pictures.add(key(alt));
+                String title = image.attr("title").strip();
+                if (!title.isEmpty()) pictures.add(key(title));
+                String file = fileName(image.attr("src"));
+                if (!file.isEmpty()) {
+                    pictures.add(key(file));
+                    pictures.add(key(withoutExtension(file)));
+                }
+            }
+            for (Element link : model.document.select("a[href]")) {
+                String[] runs = runs(withoutScheme(link.attr("href").strip()));
+                if (runs.length > 0) links.add(runs);
+            }
+            StringBuilder visible = new StringBuilder();
+            for (Line line : model.lines) visible.append(line.text).append('\n');
+            words = runs(visible.toString());
+            StringBuilder all = new StringBuilder();
+            for (String text : texts) {
+                if (text == null || text.isEmpty()) continue;
+                for (Line line : plainLines(text)) {
+                    String flat = loose(line.text);
+                    if (!flat.isEmpty()) have.add(flat);
+                }
+                all.append(loose(text)).append(' ');
+            }
+            corpus = all.toString();
+            corpusBare = corpus.replace(" ", "");
+        }
+
+        /** Whether some runs in a row, from one run's start to another's end, spell compact. */
+        private static boolean consecutive(String[] runs, String compact) {
+            for (int start = 0; start < runs.length; start++) {
+                if (!compact.startsWith(runs[start])) continue;
+                int length = 0;
+                for (int at = start; at < runs.length && length < compact.length(); at++) {
+                    if (!compact.startsWith(runs[at], length)) break;
+                    length += runs[at].length();
+                }
+                if (length == compact.length()) return true;
+            }
+            return false;
+        }
+
+        /** The runs of letters and digits of text, lower case (as compact). */
+        private static String[] runs(String text) {
+            List<String> out = new ArrayList<>();
+            StringBuilder run = new StringBuilder();
+            for (int index = 0; index < text.length(); ) {
+                int point = text.codePointAt(index);
+                index += Character.charCount(point);
+                if (Character.isLetterOrDigit(point)) {
+                    run.appendCodePoint(Character.toLowerCase(point));
+                } else if (!run.isEmpty()) {
+                    out.add(run.toString());
+                    run.setLength(0);
+                }
+            }
+            if (!run.isEmpty()) out.add(run.toString());
+            return out.toArray(new String[0]);
+        }
+
+        private static String key(String name) {
+            return flat(name).toLowerCase(Locale.ROOT);
+        }
+
+        private static String withoutExtension(String name) {
+            return name.replaceFirst("\\.[A-Za-z0-9]{1,5}$", "");
+        }
+
+        private static String withoutScheme(String target) {
+            return SCHEME.matcher(target).replaceFirst("");
+        }
+
+        /** A picture's file name from its src (a cid's name up to "@"), without query or fragment; "" when none. */
+        private static String fileName(String src) {
+            String value = src == null ? "" : src.strip();
+            if (value.isEmpty()) return "";
+            if (value.regionMatches(true, 0, "cid:", 0, 4)) {
+                value = value.substring(4);
+                int at = value.indexOf('@');
+                return at < 0 ? value : value.substring(0, at);
+            }
+            int end = value.length();
+            for (char stop : new char[] {'?', '#'}) {
+                int at = value.indexOf(stop);
+                if (at >= 0 && at < end) end = at;
+            }
+            value = value.substring(0, end);
+            value = value.substring(value.lastIndexOf('/') + 1);
+            return value.replace("%20", " ").strip();
+        }
+    }
+
+    /** A link's target in a plain part, as TARGETS, and also a phone number's ("<tel:+3295554410>"). */
+    private static final Pattern TARGETS_V5 = Pattern.compile(
+            "<(?:https?://|mailto:|tel:)[^>\\s]{0,500}>|\\[(?:mailto:|cid:|tel:|https?://)[^\\]\\s]{0,500}]|\\bmailto:",
+            Pattern.CASE_INSENSITIVE);
+    /** A bracketed name, a possible picture's place. */
+    private static final Pattern PLACE = Pattern.compile("\\[([^\\[\\]\\r\\n]{1,300})]");
+    /** Gmail's word in front of a picture's name in its plain part ("[image: logo.png]"). */
+    private static final Pattern IMAGE_WORD = Pattern.compile("image\\s*:\\s*", Pattern.CASE_INSENSITIVE);
+    /**
+     * An e-mail address, a web address, or a phone number (its digits counted by Rendered.held). An address starts
+     * where its characters start (the look-behind keeps a long word from being tried at each of its letters).
+     */
+    private static final Pattern CONTACT = Pattern.compile(
+            "(?<![\\p{L}\\p{N}._%+'-])[\\p{L}\\p{N}][\\p{L}\\p{N}._%+'-]*@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)+"
+                    + "|(?:https?://|www\\.)[^\\s<>\\[\\]\"]+"
+                    + "|(?<![\\p{L}\\p{N}])\\+?\\(?\\d[\\d ().\\-/]{4,}\\d(?![\\p{L}\\p{N}])",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern SCHEME = Pattern.compile("^(?:mailto:|tel:|callto:|https?://|//)", Pattern.CASE_INSENSITIVE);
+    /** "*", "_" or "~" at the edge of a word: a plain part's bold, underline or strike-through. */
+    private static final Pattern EDGE_MARKS = Pattern.compile("(?<![\\p{L}\\p{N}])[*_~]+|[*_~]+(?![\\p{L}\\p{N}])");
+
+    /** How Rendered compares: angle brackets as spaces, the edge marks and soft hyphens out, spaces collapsed, no list mark. */
+    private static String loose(String text) {
+        String value = text.replace('>', ' ').replace('<', ' ').replace("­", "");
+        if (value.indexOf('*') >= 0 || value.indexOf('_') >= 0 || value.indexOf('~') >= 0) {
+            value = EDGE_MARKS.matcher(value).replaceAll("");
+        }
+        return LIST_MARK.matcher(flat(value)).replaceFirst("");
+    }
 
     private static String nullToEmpty(String text) {
         return text == null ? "" : text;
