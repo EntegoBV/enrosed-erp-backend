@@ -32,7 +32,7 @@ public class TicaProductListExport {
     private record ImageOption(Long productId, String small, String original, int priority) {}
     private record StoredImage(String key, byte[] bytes) {}
 
-    /** A null selection is the location assortment. A staff selection is always explicit and nonempty. */
+    /** A null selection is the location assortment: products in stock there now or earlier. A staff selection is always explicit and nonempty. */
     @Transactional
     public Data load(long locationId, Set<Long> selected) {
         StockLocationEntity point = entities.find(StockLocationEntity.class, locationId);
@@ -56,8 +56,8 @@ public class TicaProductListExport {
                     select max(h.id) from ProductTicaLocationPriceEntity h
                     where h.stockLocationId = :point group by h.productId)
                 """, ProductTicaLocationPriceEntity.class).setParameter("point", locationId).getResultList()) {
+            // A price alone never puts a product on the location's list: only current or earlier stock does.
             localPrices.put(price.productId, price);
-            if (!price.inherited) ids.add(price.productId);
         }
         if (selected == null) addPreviouslyStocked(locationId, ids);
         else ids = selected;
@@ -150,7 +150,7 @@ public class TicaProductListExport {
 
     private static UnprocessableBusinessRuleException emptyAssortment() {
         return new UnprocessableBusinessRuleException(
-                "Dit verkooppunt heeft geen producten met huidige of eerdere voorraad of een eigen TICA-prijs. Kies zelf producten.");
+                "Dit verkooppunt heeft nu en vroeger geen voorraad gehad. Kies zelf producten.");
     }
 
     private static String priceUnit(ProductChannelPriceService.Price price, Packaging pack) {
