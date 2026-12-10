@@ -5098,18 +5098,27 @@ said as such.
   first item (`repeated: true`), also when the switch went off since. Cancel is one atomic update from HELD; too late
   is 409 `TOO_LATE` with the item. Retry only after a clear "no" from Gmail (FAILED and retryable), never after
   MAYBE_SENT. `GET /outbox`, `/outbox/{id}`, `DELETE /outbox/{id}` (dismiss), `/mails/{id}/reply-defaults`.
-- **The worker's order** (`deliver`): claim (`update … set SENDING where state = HELD and sendAt <= now`, one row or
-  nothing), compose in a transaction after checking mailbox, sender identity and conversation again, the one Gmail call
-  outside any transaction, the outcome recorded first in its own transaction, then `afterSend` run as the sender (a
-  request context with a `QuarkusSecurityIdentity`, so the Logboek names the person), linking the stored mail
-  (`sent_message_id`, the mail's `bcc_json` and Dutch `translation_nl`) and clearing the file bytes.
+- **The worker's order** (`deliver`): claim (`update … set SENDING where state = HELD and sendAt <= now and sendAt >=
+  now - max-late - 5 s`, one row or nothing; a timer that comes to its turn later than that makes the item FAILED
+  `EXPIRED`), compose in a transaction after checking mailbox, sender identity and conversation again, the one Gmail
+  call outside any transaction, the outcome recorded first in its own transaction, then `afterSend` run as the sender
+  (a request context with a `QuarkusSecurityIdentity`, so the Logboek names the person), linking the stored mail
+  (`sent_message_id`, the mail's `bcc_json` and Dutch `translation_nl`; SENT from SENDING/MAYBE_SENT when the outcome
+  could not be written) and clearing the file bytes. Timers and in-flight marks carry a token each.
+- **Accepting** (`accept`): a repeat of (user, clientId) answers its first item before anything else, and again after
+  any refusal of the request (the first request may have been stored meanwhile: a forward reads its files from Gmail
+  first). The client id lookup, the duplicate guard (addresses, any case or order), the limit of 20 and the insert run
+  in one transaction under a lock per sender (one process); between instances the unique key decides. The answer is
+  read before the timer is set (HELD, also with a hold of 0); its chat row is made on its own and may be null.
 - **Unknown outcomes**: `InboxService.sendFailure` maps a `GmailException` in one place (maybeDelivered: MAYBE_SENT;
   lost grant: RECONNECT; 429: RATE_LIMITED; 404: THREAD_GONE; else NOT_SENT); any other exception of a send is
-  MAYBE_SENT. Recovery (start, then every 15 s): SENDING older than `INBOX_OUTBOX_STALE_SECONDS` (180) becomes
-  MAYBE_SENT; HELD past its time is sent, or FAILED `EXPIRED` when later than `INBOX_OUTBOX_MAX_LATE_MINUTES` (15).
+  MAYBE_SENT. Recovery (start, then every 15 s; it catches everything so its schedule never dies): SENDING older than
+  `INBOX_OUTBOX_STALE_SECONDS` (180) becomes MAYBE_SENT, except a call this process is still making (up to stale + 10
+  min); HELD past its time is sent, or FAILED `EXPIRED` when later than `INBOX_OUTBOX_MAX_LATE_MINUTES` (15).
   Every outbox mail leaves with our own Message-ID (`<r9.uuid@domain>`, `MimeComposer`'s `OwnIdMessage`; the example
   mailbox keeps it too); `SendStore` (a StoreListener) links a stored outgoing mail to its item by Gmail id or that
-  Message-ID and turns SENDING/MAYBE_SENT/FAILED into SENT. Only a found mail changes a state.
+  Message-ID and turns HELD/SENDING/FAILED/MAYBE_SENT/CANCELLED into SENT, with conditional statements only (never a
+  write of a row read earlier, never over DISMISSED, never over another Gmail id). Only a found mail changes a state.
 - **The old endpoints** (`/chat/messages`, `/threads/{id}/reply`, `/messages`) run `planAnswer`/`planStart`, `compose`
   and the old `send` in one go: the same mail as before round 9 (compared MIME for MIME with a build of r9/be-base).
   Their refusals keep their sentences and gain a `code` (`InboxRefusal`, `InboxCodes`), also the send failures
@@ -5124,10 +5133,16 @@ said as such.
 - **What the chats show** (`ChatSend`, `OutboxView`): `ChatRow.pending` (the chat's newest open item, where it stands
   now), `ChatDetail.outbox` (first page, `now` null), `ChatMessage.clientId`/`bcc`, `Summary.outbox` (the caller's
   own held/sending/failed/maybeSent), and a part of the change token (count and newest `updated_at` of the mailboxes'
-  items) so a second device sees a held mail at its next poll. `InboxChats` got three package-visible bridges
-  (`outboxStart`, `outboxRow`, `outboxMessage`) that call its private builders.
+  items and the caller's own) so a second device sees a held mail at its next poll. A sender always reaches his own
+  items (GET, cancel, retry, dismiss, `GET /outbox`), also in a mailbox he no longer sees. The item's `to`/`cc` carry
+  the names of the usual reply recipients (as reply-defaults); the mail leaves with bare addresses, as before. Texts
+  are cut between whole characters (`OutboxView.clip`/`fit`): a cut emoji would break Swift's JSON decoder.
+  `InboxChats` got three package-visible bridges (`outboxStart`, `outboxRow`, `outboxMessage`) that call its private
+  builders.
 - **Traps**: a field of an injected bean is always null through its client proxy (inject `ThreadStore` itself, never
   read `inbox.store`). `InboxMailboxService.deleteRows` removes the mailbox's outbox first: a held mail of a removed
   mailbox never leaves. A forward of a mail whose body was never read is refused (`FORWARD_FILE`): nothing of it would
-  be known. Rows in SENT, CANCELLED and DISMISSED go after 30 days, so a mail's `clientId` reads null after that.
+  be known. Rows in SENT, CANCELLED and DISMISSED are never deleted: after 30 days their words, addresses and files
+  go and the row stays as a tombstone of its client id (a repeat after a month answers it; the mail keeps its
+  `clientId`). Several servers: sendAt and the claim use each JVM's clock (NTP assumed).
 - **Rollback**: `docs/operations/gmail-inbox.md` section 12 (switch off, no HELD or SENDING row left, then the build).

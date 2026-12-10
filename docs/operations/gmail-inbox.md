@@ -180,7 +180,9 @@ whether Gmail keeps those ids (if it does not, such a mail stays amber until the
 twice either way).
 
 What is in the outbox: `select state, count(*) from inbox_outbox group by state`. Rows that left, were undone or
-dismissed lose their files at once and go after 30 days; failed and "mogelijk" rows stay until their sender acts.
+dismissed lose their files at once; after 30 days also their text and addresses, but the row itself stays (it is what
+keeps a phone that comes back after weeks from sending the same mail again). Failed and "mogelijk" rows stay until
+their sender acts; a sender always sees his own, also in a mailbox that is no longer shared with him.
 
 Going back to a build before round 9: first `INBOX_OUTBOX_ENABLED=false`, wait a minute, then the query above must show
 no `HELD` or `SENDING` row (the older build would never send them). `FAILED` and `MAYBE_SENT` rows are only visible to
