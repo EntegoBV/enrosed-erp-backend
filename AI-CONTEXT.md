@@ -888,12 +888,16 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
     The migration ran twice by hand on a copy without the columns. Not run: the partner portal's own
     endpoints (no partner login locally), H2, an older studio against this backend.
 - **Photo export (ZIP)**: `POST /api/products/photo-export` (admin) takes
-  `{scope: ACTIVE|WEBSITE|ALL, photos: ALL|WEBSITE, language}` and returns a
+  `{scope: ACTIVE|WEBSITE|ALL|SELECTED, photos: ALL|WEBSITE|CATALOGUE, language}`.
+  SELECTED also takes a nonempty `productIds` array of non-demo SKU IDs. It returns a
   15-minute `downloadUrl`; `GET /api/products/photo-export/{token}` is
   PermitAll (the 256-bit token is the authorization) so the browser
   downloads natively. One folder per SKU (`SKU - name - colour[ - size]`,
   Windows/macOS-safe), `01-hoofdfoto` = `Product.mainPhoto()`,
-  then website photos, then the rest; always the stored original bytes
+  then website photos, then the rest. In CATALOGUE mode the folder starts with the
+  catalogue lead, then eligible series detail/overview choices and remaining published
+  catalogue photos for this SKU or its entire family. Distinct original storage keys
+  are preserved even at identical pixel and byte sizes. The ZIP holds the stored original bytes
   (family photos: the `large` object, never `small`), STORED entries, one
   blob in memory at a time. LEESMIJ.txt/README.txt is written last, texts
   from `i18n/photo-export-text.csv`, and carries no prices, costs,

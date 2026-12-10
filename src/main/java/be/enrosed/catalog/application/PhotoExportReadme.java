@@ -67,7 +67,8 @@ public final class PhotoExportReadme {
 
         heading(lines, text.get("aboutHeading"));
         lines.add("- " + text.get("about.folders"));
-        lines.add("- " + text.get("about.lead").replace("{lead}", "01" + PhotoExportNames.LEAD_SUFFIX));
+        boolean catalogue = plan.request().photos() == ProductPhotoExport.PhotoSelection.CATALOGUE;
+        lines.add("- " + text.get(catalogue ? "about.catalogue" : "about.lead").replace("{lead}", "01" + PhotoExportNames.LEAD_SUFFIX));
         lines.add("- " + text.get("about.quality"));
         lines.add("- " + text.get("about.shared").replace("{role}", text.get("role.series")));
         lines.add("- " + text.get("about.noFolder"));
@@ -78,14 +79,14 @@ public final class PhotoExportReadme {
         int number = 0;
         for (ProductEntry product : plan.products()) {
             number++;
-            product(lines, product, number, language, text);
+            product(lines, product, number, language, text, catalogue);
         }
 
         return BOM + String.join(NEWLINE, lines) + NEWLINE;
     }
 
     private static void product(List<String> lines, ProductEntry product, int number,
-                                Language language, Map<String, String> text) {
+                                Language language, Map<String, String> text, boolean catalogue) {
         lines.add("[" + number + "] " + join(SEPARATOR, product.sku(), product.name()));
         field(lines, text.get("field.folder"), product.folder());
         field(lines, text.get("field.sku"), product.sku());
@@ -109,7 +110,7 @@ public final class PhotoExportReadme {
         field(lines, text.get("field.ean"), product.pieceEan());
         field(lines, text.get("field.itf"), product.outerItf());
         if (product.files().isEmpty()) {
-            lines.add(text.get("field.files") + ": " + text.get("noPhotos"));
+            lines.add(text.get("field.files") + ": " + text.get(catalogue ? "noCataloguePhotos" : "noPhotos"));
         } else {
             lines.add(text.get("field.files") + ":");
             for (FileEntry file : product.files()) lines.add("  " + file(file, text));

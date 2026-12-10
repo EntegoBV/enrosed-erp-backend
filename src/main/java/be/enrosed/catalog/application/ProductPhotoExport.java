@@ -9,6 +9,7 @@ import be.enrosed.shared.UnprocessableBusinessRuleException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * The value types of the product-photo export: what was asked, and the plan
@@ -37,7 +38,9 @@ public final class ProductPhotoExport {
         /** Active, non-demo products whose series is published on the website. */
         WEBSITE,
         /** Every product, inactive ones included. */
-        ALL
+        ALL,
+        /** The explicitly requested non-demo SKUs, active or inactive. */
+        SELECTED
     }
 
     /** Which photos of a product are exported. */
@@ -45,7 +48,9 @@ public final class ProductPhotoExport {
         /** Everything the ERP product carousel shows: own photos plus series photos for this SKU. */
         ALL,
         /** Only what the public website gallery shows for this SKU. */
-        WEBSITE
+        WEBSITE,
+        /** Product and series photos assigned to the catalogue for this SKU. */
+        CATALOGUE
     }
 
     /** Where a file comes from; drives its role label in the read-me. */
@@ -58,18 +63,25 @@ public final class ProductPhotoExport {
         SERIES
     }
 
-    public record Request(Scope scope, PhotoSelection photos, Language language) {
+    public record Request(Scope scope, PhotoSelection photos, Language language, Set<Long> productIds) {
         public Request {
             scope = scope == null ? Scope.ACTIVE : scope;
             photos = photos == null ? PhotoSelection.ALL : photos;
             language = language == null ? Language.NL : language;
+            if (scope == Scope.SELECTED && (productIds == null || productIds.isEmpty()))
+                throw new UnprocessableBusinessRuleException("Kies minstens één product voor de foto-export");
+            if (productIds != null && !productIds.isEmpty() && scope != Scope.SELECTED)
+                throw new UnprocessableBusinessRuleException("Gebruik de eigen productselectie om gekozen producten te exporteren");
+            if (productIds != null && productIds.stream().anyMatch(id -> id == null || id <= 0))
+                throw new UnprocessableBusinessRuleException("De productselectie bevat een ongeldig productnummer");
+            productIds = productIds == null ? Set.of() : Set.copyOf(productIds);
         }
 
         /**
          * Parses the API strings with Dutch messages; missing values take the
          * screen's defaults (active products, all photos, Dutch).
          */
-        public static Request parse(String scope, String photos, String language) {
+        public static Request parse(String scope, String photos, String language, Set<Long> productIds) {
             Language parsedLanguage;
             try {
                 parsedLanguage = Language.requireSupported(language, Language.NL);
@@ -80,7 +92,7 @@ public final class ProductPhotoExport {
             return new Request(
                     parse(Scope.class, scope, "Onbekende productselectie: "),
                     parse(PhotoSelection.class, photos, "Onbekende fotoselectie: "),
-                    parsedLanguage);
+                    parsedLanguage, productIds);
         }
 
         private static <E extends Enum<E>> E parse(Class<E> type, String value, String message) {

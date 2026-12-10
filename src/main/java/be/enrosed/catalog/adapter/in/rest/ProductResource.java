@@ -330,7 +330,7 @@ public class ProductResource {
 
     /* ------------------------------------------------------ photo export */
 
-    public record PhotoExportRequest(String scope, String photos, String language) {}
+    public record PhotoExportRequest(String scope, String photos, String language, Set<Long> productIds) {}
 
     public record PhotoExportPrepared(String downloadUrl, String fileName, Instant expiresAt,
                                       int productCount, int photoCount, long totalBytes) {}
@@ -346,7 +346,8 @@ public class ProductResource {
         ProductPhotoExport.Request request = ProductPhotoExport.Request.parse(
                 body == null ? null : body.scope(),
                 body == null ? null : body.photos(),
-                body == null ? null : body.language());
+                body == null ? null : body.language(),
+                body == null ? null : body.productIds());
         ProductPhotoExportService.Prepared prepared = photoExport.prepare(request, actor.name());
         return new PhotoExportPrepared(
                 "/api/products/photo-export/" + prepared.ticket().token(),
