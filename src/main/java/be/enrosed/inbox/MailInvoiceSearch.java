@@ -52,6 +52,8 @@ public class MailInvoiceSearch {
     static final int PER_MAILBOX = 10;
     static final int MAX_HITS = 8;
     static final int MAX_FILES_PER_HIT = 10;
+    /** Outlook's and Apple Mail's pictures of a signature or a logo: image001.png, Outlook-abc.png, Image.png. */
+    private static final Pattern SIGNATURE_IMAGE = Pattern.compile("(?i)(image\\d{3,4}|outlook-[\\w-]+|image|logo[\\w-]*)\\.(png|jpe?g|gif|bmp|webp)");
     /** Logos and signature pictures are smaller than this; a photo of a receipt is not. */
     static final long MIN_IMAGE_BYTES = 15L * 1024;
     /** What the invoice reading takes. */
@@ -85,8 +87,16 @@ public class MailInvoiceSearch {
     /** skipped: mailboxes that could not be searched this time (Gmail asked to wait, or another failure). */
     public record Result(boolean available, List<Hit> hits, int skipped) {}
 
+    /**
+     * mailId and chatKey: the same mail in the ERP's mail app (/mail?chat=…&m=…) when it is stored there, else null;
+     * gmailUrl: the mail in Gmail itself, in the mailbox it was found in.
+     */
     public record Hit(long mailboxId, String messageId, String fromName, String fromEmail, String subject, Instant sentAt,
-                      List<FileHit> files) {}
+                      List<FileHit> files, Long mailId, String chatKey, String gmailUrl) {
+        Hit withPlace(Long mail, String chat, String gmail) {
+            return new Hit(mailboxId, messageId, fromName, fromEmail, subject, sentAt, files, mail, chat, gmail);
+        }
+    }
 
     public record FileHit(String partId, String fileName, String mimeType, long sizeBytes, boolean likelyInvoice) {}
 
@@ -148,9 +158,45 @@ public class MailInvoiceSearch {
             hits.add(one.hit());
             if (hits.size() >= MAX_HITS) break;
         }
+        hits = placed(hits, boxes);
         LOG.infof("Mail invoices: %d mailbox(es) searched, %d skipped, %d hit(s) in %d ms", searched, limited + failed,
                 hits.size(), Duration.ofNanos(System.nanoTime() - started).toMillis());
         return new Result(true, hits, limited + failed);
+    }
+
+    /**
+     * Where each found mail can be opened (2026-12-10, his "bij die mail kunnen gaan"): the stored mail and its chat in
+     * the ERP's mail app when the sync has it, and always the mail in Gmail. A failed read leaves only the Gmail link.
+     */
+    private List<Hit> placed(List<Hit> hits, List<InboxMailboxEntity> boxes) {
+        if (hits.isEmpty()) return hits;
+        Map<Long, String> emails = new java.util.HashMap<>();
+        for (InboxMailboxEntity box : boxes) emails.put(box.id, box.email);
+        Map<String, Object[]> local = new java.util.HashMap<>();
+        try {
+            QuarkusTransaction.requiringNew().run(() -> {
+                for (Hit hit : hits) {
+                    InboxMessageEntity message = InboxMessageEntity.<InboxMessageEntity>find("mailboxId = ?1 and remoteId = ?2",
+                            hit.mailboxId(), hit.messageId()).firstResult();
+                    if (message == null) continue;
+                    InboxThreadEntity thread = InboxThreadEntity.findById(message.threadId);
+                    if (thread == null) continue;
+                    local.put(hit.mailboxId() + "/" + hit.messageId(), new Object[] {message.id, InboxChats.Key.of(thread).text()});
+                }
+            });
+        } catch (RuntimeException failure) {
+            LOG.warnf("Mail invoices: stored mails not looked up (%s)", failure.getClass().getSimpleName());
+        }
+        List<Hit> out = new ArrayList<>(hits.size());
+        for (Hit hit : hits) {
+            Object[] at = local.get(hit.mailboxId() + "/" + hit.messageId());
+            String email = emails.get(hit.mailboxId());
+            String gmail = "https://mail.google.com/mail/"
+                    + (email == null || email.isBlank() ? "u/0/" : "?authuser=" + java.net.URLEncoder.encode(email.strip(), java.nio.charset.StandardCharsets.UTF_8))
+                    + "#all/" + hit.messageId();
+            out.add(hit.withPlace(at == null ? null : (Long) at[0], at == null ? null : (String) at[1], gmail));
+        }
+        return out;
     }
 
     /** Connected Gmail mailboxes the caller may see; none when Google is not configured here. No call to Google. */
@@ -170,24 +216,34 @@ public class MailInvoiceSearch {
         String subject = mail.subject() == null || mail.subject().isBlank() ? null : clip(mail.subject().strip(), 300);
         boolean invoiceSubject = invoiceWord(subject);
         List<FileHit> files = new ArrayList<>();
+        boolean anyPdf = false;
         for (RemoteMail.Part part : mail.files()) {
             String type = offeredType(part);
             if (type == null) continue;
-            String name = fileName(part, type);
-            files.add(new FileHit(part.partId(), name, type, part.sizeBytes(), invoiceSubject || invoiceWord(name)));
+            /* A picture in the mail's body (a logo, a signature: image001.png) is no invoice (2026-12-10). */
+            if (!"application/pdf".equals(type) && (part.inline() || SIGNATURE_IMAGE.matcher(part.fileName() == null ? "" : part.fileName().strip()).matches())) continue;
+            if ("application/pdf".equals(type)) anyPdf = true;
+            files.add(new FileHit(part.partId(), fileName(part, type), type, part.sizeBytes(), false));
         }
         if (files.isEmpty()) return null;
+        /* Likely the invoice: a PDF in a mail about an invoice or named so; a photo only by its own name, or when the mail
+           about an invoice has no PDF at all. */
+        final boolean pdfInMail = anyPdf;
+        files = new ArrayList<>(files.stream().map(file -> new FileHit(file.partId(), file.fileName(), file.mimeType(), file.sizeBytes(),
+                "application/pdf".equals(file.mimeType()) ? invoiceSubject || invoiceWord(file.fileName())
+                        : invoiceWord(file.fileName()) || (invoiceSubject && !pdfInMail))).toList());
         /* The likely invoice first, a PDF before a photo; otherwise in the mail's order. */
         files.sort(Comparator.comparing((FileHit file) -> !file.likelyInvoice())
                 .thenComparing(file -> !"application/pdf".equals(file.mimeType())));
         if (files.size() > MAX_FILES_PER_HIT) files = new ArrayList<>(files.subList(0, MAX_FILES_PER_HIT));
         boolean invoice = files.stream().anyMatch(FileHit::likelyInvoice);
-        int score = (invoice ? 3 : 0) + (senderWord(words, fromName, fromEmail) ? 2 : 0);
+        boolean invoicePdf = files.stream().anyMatch(file -> file.likelyInvoice() && "application/pdf".equals(file.mimeType()));
+        int score = (invoice ? 3 : 0) + (invoicePdf ? 1 : 0) + (senderWord(words, fromName, fromEmail) ? 2 : 0);
         Instant noon = day.atTime(LocalTime.NOON).atZone(InboxService.ZONE).toInstant();
         long distance = mail.sentAt() == null ? Long.MAX_VALUE : Math.abs(Duration.between(noon, mail.sentAt()).toSeconds());
         String rfc = mail.rfcMessageId() == null ? "" : mail.rfcMessageId().strip().toLowerCase(Locale.ROOT);
         String key = rfc.isEmpty() ? mailboxId + "/" + mail.messageId() : rfc;
-        return new Ranked(new Hit(mailboxId, mail.messageId(), fromName, fromEmail, subject, mail.sentAt(), List.copyOf(files)),
+        return new Ranked(new Hit(mailboxId, mail.messageId(), fromName, fromEmail, subject, mail.sentAt(), List.copyOf(files), null, null, null),
                 score, distance, key);
     }
 
