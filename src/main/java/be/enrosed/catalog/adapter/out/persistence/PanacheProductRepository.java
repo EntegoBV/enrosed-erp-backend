@@ -65,7 +65,8 @@ public class PanacheProductRepository implements ProductRepository {
 
     @Override
     public Optional<Product> findBySku(String sku) {
-        return dao.find("sku", sku).firstResultOptional().map(CatalogMapper::toDomain);
+        Long id = ProductSkuCode.resolve(entityManager, sku);
+        return id == null ? Optional.empty() : findById(id);
     }
 
     @Override
@@ -107,6 +108,9 @@ public class PanacheProductRepository implements ProductRepository {
                         "Dit product heeft voorraad in batches; de voorraadbasis kan niet worden gewijzigd. Tel de voorraad eerst op 0.");
             }
         }
+        String previousSku = entity.sku;
+        boolean skuChanged = !Objects.equals(previousSku, product.sku());
+        if (skuChanged) ProductSkuCode.ensureAvailable(entityManager, product.sku(), entity.id);
         CatalogMapper.apply(product, entity);
         if (existing) {
             entity.stockQuantity = stockBefore;
@@ -117,6 +121,10 @@ public class PanacheProductRepository implements ProductRepository {
 
         if (entity.id == null) dao.persist(entity);
         dao.flush();
+        if (skuChanged) {
+            ProductSkuCode.reserve(entityManager, previousSku, entity.id);
+            ProductSkuCode.reserve(entityManager, entity.sku, entity.id);
+        }
         clearInvalidFeaturedReferences(entity);
         entityManager.flush();
         return CatalogMapper.toDomain(entity);
@@ -181,6 +189,8 @@ public class PanacheProductRepository implements ProductRepository {
         linkedImages.forEach(image -> image.variantProduct = null);
         entityManager.flush();
         deleteProductOwnedMetadata(id);
+        entityManager.createQuery("update ProductSkuCode set productId = null where productId = :id")
+                .setParameter("id", id).executeUpdate();
         dao.deleteById(id);
     }
 

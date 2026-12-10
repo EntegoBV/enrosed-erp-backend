@@ -136,6 +136,7 @@ public class ProductTranslationCsv {
     public ImportResult importRows(List<List<String>> rows) {
         List<String> problems = new ArrayList<>();
         Map<String, Map<Language, ProductText>> perSku = new LinkedHashMap<>();
+        Map<String, Product> bySku = new LinkedHashMap<>();
 
         for (int index = 0; index < rows.size(); index++) {
             int lineNumber = index + 2;
@@ -162,7 +163,12 @@ public class ProductTranslationCsv {
             }
 
             /* A sixth 'maat' column from an older export is ignored: the Maat is language-neutral. */
-            ProductText duplicate = perSku.computeIfAbsent(sku, key -> new LinkedHashMap<>())
+            Product owner = lookupSku(bySku, sku);
+            if (owner == null) {
+                problems.add("SKU " + sku + " bestaat niet");
+                continue;
+            }
+            ProductText duplicate = perSku.computeIfAbsent(owner.sku(), key -> new LinkedHashMap<>())
                     .put(language, new ProductText(language,
                             cell(cells, 2), cell(cells, 3), cell(cells, 4)));
             if (duplicate != null) {
@@ -177,11 +183,7 @@ public class ProductTranslationCsv {
         int updatedRows = 0;
 
         for (Map.Entry<String, Map<Language, ProductText>> entry : perSku.entrySet()) {
-            Product product = products.findBySku(entry.getKey()).orElse(null);
-            if (product == null) {
-                problems.add("SKU " + entry.getKey() + " bestaat niet");
-                continue;
-            }
+            Product product = bySku.get(entry.getKey());
 
             Map<Language, ProductText> merged = new LinkedHashMap<>();
             product.texts().forEach(text -> merged.put(text.language(), text));
@@ -237,6 +239,7 @@ public class ProductTranslationCsv {
             }
         }
 
+        List<String> expectedSkus = List.copyOf(existingBySku.keySet());
         Map<WorkbookRowKey, Integer> seen = new LinkedHashMap<>();
         for (int index = 0; index < rows.size(); index++) {
             List<String> cells = rows.get(index);
@@ -262,12 +265,13 @@ public class ProductTranslationCsv {
                         + ": onbekende taal '" + languageCode + "'");
                 continue;
             }
-            if (!existingBySku.containsKey(sku)) {
+            Product owner = lookupSku(existingBySku, sku);
+            if (owner == null) {
                 problems.add("Vertalingen regel " + lineNumber + ": SKU " + sku + " bestaat niet");
                 continue;
             }
 
-            WorkbookRowKey key = new WorkbookRowKey(sku, language);
+            WorkbookRowKey key = new WorkbookRowKey(owner.sku(), language);
             Integer firstLine = seen.putIfAbsent(key, lineNumber);
             if (firstLine != null) {
                 problems.add("Vertalingen regel " + lineNumber + ": " + sku + " / "
@@ -277,7 +281,7 @@ public class ProductTranslationCsv {
 
         if (!problems.isEmpty()) return List.copyOf(problems);
 
-        for (String sku : existingBySku.keySet()) {
+        for (String sku : expectedSkus) {
             List<String> missing = new ArrayList<>();
             for (Language language : Language.values()) {
                 if (!seen.containsKey(new WorkbookRowKey(sku, language))) {
@@ -290,6 +294,15 @@ public class ProductTranslationCsv {
             }
         }
         return List.copyOf(problems);
+    }
+
+    private Product lookupSku(Map<String, Product> bySku, String sourceSku) {
+        if (!bySku.containsKey(sourceSku)) {
+            Product product = products.findBySku(sourceSku).orElse(null);
+            bySku.put(sourceSku, product);
+            if (product != null) bySku.put(product.sku(), product);
+        }
+        return bySku.get(sourceSku);
     }
 
     /**

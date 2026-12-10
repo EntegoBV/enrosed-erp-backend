@@ -1,5 +1,6 @@
 package be.enrosed.tica;
 
+import be.enrosed.catalog.adapter.out.persistence.ProductSkuCode;
 import be.enrosed.catalog.adapter.out.persistence.ProductEntity;
 import be.enrosed.catalog.application.ProductChannelPriceService;
 import be.enrosed.push.WebPushNotifier;
@@ -148,9 +149,7 @@ public class TicaService {
             Long productId = null;
             if (!source.sku().isBlank()) {
                 if (!products.containsKey(source.sku())) {
-                    List<Long> ids = entities.createQuery("select p.id from ProductEntity p where p.sku = :sku", Long.class)
-                            .setParameter("sku", source.sku()).setMaxResults(2).getResultList();
-                    products.put(source.sku(), ids.size() == 1 ? ids.getFirst() : null);
+                    products.put(source.sku(), ProductSkuCode.resolve(entities, source.sku()));
                 }
                 productId = products.get(source.sku());
             }

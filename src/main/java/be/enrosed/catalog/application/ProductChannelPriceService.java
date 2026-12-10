@@ -1,5 +1,6 @@
 package be.enrosed.catalog.application;
 
+import be.enrosed.catalog.adapter.out.persistence.ProductSkuCode;
 import be.enrosed.catalog.adapter.out.persistence.ProductChannelPriceEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductChannelPriceHistoryEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductEntity;
@@ -211,7 +212,7 @@ public class ProductChannelPriceService {
             Effective before = effective(row);
             // A product editor can change the SKU while this import waits for its lock.
             // Recheck source identity against the locked product, including older candidates.
-            Sale sale = entry.getValue().stream().filter(source -> Objects.equals(product.sku, source.sku))
+            Sale sale = entry.getValue().stream().filter(source -> ProductSkuCode.matches(entities, product, source.sku))
                     .findFirst().orElse(null);
             row.observedPrice = sale == null ? null : sale.grossTotal.divide(sale.quantity, 4, RoundingMode.HALF_UP);
             row.observedUnit = sale == null ? null : observedUnit(product, sale).name();

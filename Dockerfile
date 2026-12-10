@@ -165,6 +165,7 @@ COPY docs/migrations/2026-12-07/inbox-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-08/inbox-round7-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/product-tica-location-prices-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/product-tica-price-sales-points-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-10/product-sku-codes-postgresql.sql ./migrations/
 RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 
 # Retain image-heavy PDF export headroom while allowing the idle heap to shrink
