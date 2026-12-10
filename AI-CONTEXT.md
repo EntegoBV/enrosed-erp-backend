@@ -5287,7 +5287,8 @@ said as such.
   `forward`: a new conversation with the mail whole under the note in Gmail's container, its files read from the
   mailbox before anything is stored, subject "Fwd: …").
 - **What the chats show** (`ChatSend`, `OutboxView`): `ChatRow.pending` (the chat's newest open item, where it stands
-  now), `ChatDetail.outbox` (first page, `now` null), `ChatMessage.clientId`/`bcc`, `Summary.outbox` (the caller's
+  now: `OutboxView.place`; an item without a conversation follows its address's link since be-fix), `ChatDetail.outbox`
+  (first page, `now` null), `ChatMessage.clientId`/`bcc`, `Summary.outbox` (the caller's
   own held/sending/failed/maybeSent), and a part of the change token (count and newest `updated_at` of the mailboxes'
   items and the caller's own) so a second device sees a held mail at its next poll. A sender always reaches his own
   items (GET, cancel, retry, dismiss, `GET /outbox`), also in a mailbox he no longer sees. The item's `to`/`cc` carry
@@ -5403,6 +5404,11 @@ Faults the web review found against the merged backend, fixed in `r9/be-fix`.
   every list: its Meldingen row says kind CONVERSATION and scope people, as its detail (`row(Key)`) and `canSend` do,
   and a search hit in one of its automatic mails names the people (`InboxChats.withPeople`, one statement per page).
   It still stands in Meldingen while it holds automatic mail (the counts are unchanged).
+- **The outbox follows a link (contract 4.2)**: `OutboxView.newChat`: an item without a conversation (a first mail to an
+  address, held, failed or maybe sent) written in an address chat names the relation that address (else its company
+  domain) belongs to now, by the rule a stored conversation is linked with (`directory.lookup`, `lookupDomain`); back
+  to the address chat when the link is undone. `GET /outbox`, `/outbox/{id}`, the rows' `pending` and the chat's
+  `outbox` all go through `OutboxView.place`.
 - Checks live outside the repository (`work/mail-r9/run/be-fix`): nested chains of every program and language
   (`chains/make-chains.mjs` + `ChainsProbe`), the stored rows split again (`RowsProbe`), be-clean's offline checks and a
   fuzz count of lines in no text (`FuzzLost`), the walk.

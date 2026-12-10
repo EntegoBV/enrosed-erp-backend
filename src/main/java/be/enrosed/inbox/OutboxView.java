@@ -28,6 +28,7 @@ public class OutboxView {
     @Inject ObjectMapper json;
     @Inject AdminIdentityProvider names;
     @Inject EntityManager em;
+    @Inject InboxDirectory directory;
 
     /** A file as an item lists it; the bytes are never read for that. */
     record FileRow(long id, long outboxId, String fileName, String mimeType, long sizeBytes) {}
@@ -77,7 +78,8 @@ public class OutboxView {
     /**
      * Where an item stands now: the conversation it answers in (its sent mail's once that is stored, else the one the
      * mail it answers stands in now, else the one fixed at acceptance; null for a new conversation that has not left)
-     * and the chat of that conversation (a link made meanwhile moves it), else the chat it was written in.
+     * and the chat of that conversation (a link made meanwhile moves it), else the chat it was written in, where that
+     * chat stands now (newChat).
      */
     record Place(Long threadId, String chatKey) {}
 
@@ -86,12 +88,34 @@ public class OutboxView {
         if (threadId == null && item.sentMessageId != null) threadId = threadOf(item.sentMessageId);
         if (threadId == null && item.replyToMessageId != null) threadId = threadOf(item.replyToMessageId);
         if (threadId == null) threadId = item.threadId;
-        if (threadId == null) return new Place(null, item.chatKey);
+        if (threadId == null) return new Place(null, newChat(item.chatKey));
         List<Object[]> thread = em.createQuery("select t.partyType, t.partyId, t.counterpartEmail from InboxThreadEntity t"
                 + " where t.id = :id", Object[].class).setParameter("id", threadId).getResultList();
-        if (thread.isEmpty()) return new Place(item.threadId, item.chatKey);
+        if (thread.isEmpty()) return new Place(item.threadId, newChat(item.chatKey));
         Object[] row = thread.get(0);
         return new Place(threadId, InboxChats.Key.of((String) row[0], (Long) row[1], (String) row[2]).text());
+    }
+
+    /**
+     * Round 9 fix (be-contract.md 4.2: chatKey "follows a link made meanwhile"): the chat an item without a
+     * conversation stands in now, a first mail to an address that is held, failed or may have left. Written in an
+     * address chat, it moves with that address: to the relation the address (else its company's domain) belongs to
+     * now, by the rule the store links the new conversation with when the mail leaves (ThreadStore.applyParty); back to
+     * the address chat when that link is undone. A relation's chat keeps its key: the item's relation was fixed when it
+     * was accepted.
+     */
+    String newChat(String chatKey) {
+        if (chatKey == null || !chatKey.startsWith("e-")) return chatKey;
+        try {
+            InboxChats.Key key = InboxChats.Key.parse(chatKey);
+            if (key.party() || key.email().isEmpty()) return chatKey;
+            InboxDirectory.Match match = directory.lookup(key.email());
+            if (match == null) match = directory.lookupDomain(key.email());
+            if (match == null) return chatKey;
+            return InboxChats.Key.of(match.party().type(), match.party().id(), null).text();
+        } catch (RuntimeException unreadable) {
+            return chatKey;
+        }
     }
 
     private Long threadOf(long messageId) {
