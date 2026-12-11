@@ -247,15 +247,48 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     public void sendQuote(SalesOrder order, Customer customer, String portalUrl,
                           QuoteDocumentRenderer.Document document, String personalMessage,
                           List<DeliveryLine> deliveryLines, Notice notice, Summary summary) {
-        sendCustomerQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, notice,
-                summary == null ? null : summary.advanceAgreement());
-        sendSalesCopy(order, customer, portalUrl, document, personalMessage, deliveryLines, summary);
+        sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, notice, summary, null);
     }
 
-    private void sendCustomerQuote(SalesOrder order, Customer customer, String portalUrl,
-                                   QuoteDocumentRenderer.Document document, String personalMessage,
-                                   List<DeliveryLine> deliveryLines, Notice notice, AdvanceAgreement advanceAgreement) {
+    @Override
+    public void sendQuote(SalesOrder order, Customer customer, String portalUrl,
+                          QuoteDocumentRenderer.Document document, String personalMessage,
+                          List<DeliveryLine> deliveryLines, Notice notice, Summary summary, String extraMessage) {
+        sendCustomerQuote(order, customer, portalUrl, document, personalMessage, extraMessage, deliveryLines, notice,
+                summary == null ? null : summary.advanceAgreement());
+        sendSalesCopy(order, customer, portalUrl, document, personalMessage, extraMessage, deliveryLines, summary);
+    }
 
+    /** "Versturen met AI": the customer mail exactly as sendQuote would build it, without sending anything. */
+    @Override
+    public Preview previewQuote(SalesOrder order, Customer customer, String portalUrl, String personalMessage,
+                                String extraMessage, List<DeliveryLine> deliveryLines, Notice notice, Summary summary) {
+        QuoteMail mail = customerQuoteMail(order, customer, portalUrl, personalMessage, extraMessage, deliveryLines, notice,
+                summary == null ? null : summary.advanceAgreement());
+        return new Preview(mail.addressee().to(), mail.addressee().cc(), mail.subject(), mail.body());
+    }
+
+    /** The customer mail of a quote: whom it reaches, its subject and its body. */
+    private record QuoteMail(Addressee addressee, String subject, String body) {}
+
+    /**
+     * Staff's extra words as the mail prints them: paragraphs (split at an empty line), each a list of lines. Empty when
+     * there are none, so the template prints exactly what it printed before.
+     */
+    static List<List<String>> extraParagraphs(String extraMessage) {
+        if (extraMessage == null || extraMessage.isBlank()) return List.of();
+        List<List<String>> paragraphs = new java.util.ArrayList<>();
+        for (String paragraph : extraMessage.replace("\r\n", "\n").replace('\r', '\n').strip().split("\n\\s*\n")) {
+            List<String> lines = java.util.Arrays.stream(paragraph.split("\n")).map(String::strip)
+                    .filter(line -> !line.isEmpty()).toList();
+            if (!lines.isEmpty()) paragraphs.add(lines);
+        }
+        return List.copyOf(paragraphs);
+    }
+
+    private QuoteMail customerQuoteMail(SalesOrder order, Customer customer, String portalUrl, String personalMessage,
+                                        String extraMessage, List<DeliveryLine> deliveryLines, Notice notice,
+                                        AdvanceAgreement advanceAgreement) {
         boolean allKnown = deliveryLines.stream().allMatch(DeliveryLine::known);
 
         /* The mail leaves in the customer's language, just like the PDF. */
@@ -272,6 +305,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .data("customer", customer)
                 .data("portalUrl", portalUrl)
                 .data("personalMessage", personalMessage)
+                .data("extraParagraphs", extraParagraphs(extraMessage))
                 .data("deliveryLines", deliveryRows(deliveryLines, language))
                 .data("allDeliveryKnown", allKnown)
                 .data("termsJustAdded", notice.deliveryTermsAdded())
@@ -296,6 +330,17 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 : notice.deliveryTermsAdded()
                 ? text.get("mailSubjectTermsAdded") : text.get("mailSubject"))
                 .formatted(order.number());
+        return new QuoteMail(addressee, subject, body);
+    }
+
+    private void sendCustomerQuote(SalesOrder order, Customer customer, String portalUrl,
+                                   QuoteDocumentRenderer.Document document, String personalMessage, String extraMessage,
+                                   List<DeliveryLine> deliveryLines, Notice notice, AdvanceAgreement advanceAgreement) {
+        QuoteMail mail = customerQuoteMail(order, customer, portalUrl, personalMessage, extraMessage, deliveryLines, notice,
+                advanceAgreement);
+        Addressee addressee = mail.addressee();
+        String subject = mail.subject();
+        String body = mail.body();
 
         /* A quote waits for the customer's answer: its conversation in the mail app stands on Wacht. */
         if (throughMailbox(addressee.to(), addressee.cc(), subject, body, document, order, customer, order.number(), true)) return;
@@ -356,12 +401,18 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     void sendSalesCopy(SalesOrder order, Customer customer, String portalUrl,
                        QuoteDocumentRenderer.Document document, String personalMessage,
                        List<DeliveryLine> deliveryLines, Summary summary) {
+        sendSalesCopy(order, customer, portalUrl, document, personalMessage, null, deliveryLines, summary);
+    }
+
+    void sendSalesCopy(SalesOrder order, Customer customer, String portalUrl,
+                       QuoteDocumentRenderer.Document document, String personalMessage, String extraMessage,
+                       List<DeliveryLine> deliveryLines, Summary summary) {
         String recipient = salesCopy.map(String::strip).filter(value -> !value.isEmpty()).orElse(null);
         if (recipient == null) return;
         try {
             String subject = "Offerte " + order.numberOrConcept() + " verzonden naar "
                     + (notBlank(customer.company()) ? customer.company() : customer.email());
-            String html = salesCopyHtml(order, customer, portalUrl, personalMessage, deliveryLines,
+            String html = salesCopyHtml(order, customer, portalUrl, personalMessage, extraMessage, deliveryLines,
                     summary == null ? Summary.none() : summary);
             if (!mock && !brevoApiKey.orElse("").isBlank()) {
                 sendViaBrevo(recipient, subject, html, null, document, false);
@@ -377,6 +428,11 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
 
     String salesCopyHtml(SalesOrder order, Customer customer, String portalUrl, String personalMessage,
                          List<DeliveryLine> deliveryLines, Summary summary) {
+        return salesCopyHtml(order, customer, portalUrl, personalMessage, null, deliveryLines, summary);
+    }
+
+    String salesCopyHtml(SalesOrder order, Customer customer, String portalUrl, String personalMessage,
+                         String extraMessage, List<DeliveryLine> deliveryLines, Summary summary) {
         List<Map<String, String>> lines = summary.lines().stream().map(line -> Map.of(
                 "description", line.description() == null ? "" : line.description(),
                 "quantity", line.unavailable() ? "-" : DocumentFormat.amount(java.math.BigDecimal.valueOf(line.quantity())),
@@ -392,6 +448,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .data("portalUrl", portalUrl)
                 .data("erpUrl", portalBaseUrl.replaceAll("/+$", "") + "/sales/" + order.id())
                 .data("personalMessage", personalMessage)
+                .data("extraMessage", extraMessage == null || extraMessage.isBlank() ? null : extraMessage.strip())
                 .data("deliveryLines", deliveryRows(deliveryLines, Language.NL))
                 .data("lines", lines)
                 .data("pieces", DocumentFormat.amount(java.math.BigDecimal.valueOf(summary.pieces())))

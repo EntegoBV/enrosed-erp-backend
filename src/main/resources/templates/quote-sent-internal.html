@@ -86,6 +86,12 @@
                   <p style="margin:0;font-size:14px;white-space:pre-line">{personalMessage}</p>
                 </div>
               {/if}
+              {#if extraMessage??}
+                <div style="margin:0 0 22px;padding:14px 16px;border-left:3px solid #e0be73;border-radius:0 8px 8px 0;background:#fcf7ec">
+                  <p style="margin:0 0 4px;font-weight:700;color:#7a5a1a">Extra bericht aan de klant (met AI)</p>
+                  <p style="margin:0;font-size:14px;white-space:pre-line">{extraMessage}</p>
+                </div>
+              {/if}
 
               <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="margin:0 0 8px">
                 <tr>

@@ -54,8 +54,16 @@ public class SalesOrderResource {
 
     public record CreateRequest(long customerId, String countryCode, String incoterm,
                                 DocumentType docType) {}
-    /** {@code belowMinimumAccepted}: staff answered "Toch versturen" to an invoice under the minimum order. */
-    public record SendRequest(String message, Boolean belowMinimumAccepted) {}
+    /**
+     * {@code belowMinimumAccepted}: staff answered "Toch versturen" to an invoice under the minimum order.
+     * {@code extraMessage} ("Versturen met AI", a quote only): the extra words staff kept, printed after the mail's
+     * opening sentence; absent, as from an older screen, the mail is the one it always was.
+     */
+    public record SendRequest(String message, Boolean belowMinimumAccepted, String extraMessage) {
+        public SendRequest(String message, Boolean belowMinimumAccepted) {
+            this(message, belowMinimumAccepted, null);
+        }
+    }
     /** An invoice issued or marked sent; {@code belowMinimumAccepted} as with {@link SendRequest}. */
     public record InvoiceLeaveRequest(Boolean belowMinimumAccepted) {}
     public record RevisionDecision(String handledBy, String message) {}
@@ -832,7 +840,8 @@ public class SalesOrderResource {
     @Path("/{id}/send")
     public OrderView send(@PathParam("id") long id, SendRequest request) {
         SalesOrder sent = quotes.send(id, request == null ? null : request.message(),
-                request != null && Boolean.TRUE.equals(request.belowMinimumAccepted()));
+                request != null && Boolean.TRUE.equals(request.belowMinimumAccepted()),
+                request == null ? null : request.extraMessage());
         return view(sent);
     }
 
