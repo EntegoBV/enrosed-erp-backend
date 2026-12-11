@@ -43,13 +43,36 @@ public class InboxChatResource {
     private final ChatFiles files;
     /* UX round (2026-12-10): the files of every chat the caller sees. */
     private final FileSearch allFiles;
+    /* UX round 3 (2026-12-11): chats selected and moved to Gmail's Trash or Spam. */
+    private final ChatBulk bulk;
 
-    public InboxChatResource(InboxChats chats, ObjectMapper json, ChatSearch search, ChatFiles files, FileSearch allFiles) {
+    public InboxChatResource(InboxChats chats, ObjectMapper json, ChatSearch search, ChatFiles files, FileSearch allFiles,
+                             ChatBulk bulk) {
         this.chats = chats;
         this.json = json;
         this.search = search;
         this.files = files;
         this.allFiles = allFiles;
+        this.bulk = bulk;
+    }
+
+    /**
+     * UX round 3 (2026-12-11, be-contract.md 14, capability "bulk"): chats selected in the list go to Gmail's Trash
+     * (TRASH) or Spam (SPAM), whole; dryRun only counts. Answers what went, what did not and why, and an undoToken.
+     * A malformed body (no keys, more than 200, an unknown key or action) is a 400; Google refusing the grant itself
+     * when nothing moved, a 409 RECONNECT.
+     */
+    @POST
+    @Path("/chats/bulk")
+    public Response bulk(ChatBulkDtos.BulkInput input) {
+        return InboxResource.noStore(bulk.bulk(input));
+    }
+
+    /** UX round 3: "Ongedaan maken" of one POST /chats/bulk (its undoToken, ten minutes); 410 UNDO_EXPIRED after that. */
+    @POST
+    @Path("/chats/bulk/undo")
+    public Response bulkUndo(ChatBulkDtos.BulkUndoInput input) {
+        return InboxResource.noStore(bulk.undo(input));
     }
 
     /**

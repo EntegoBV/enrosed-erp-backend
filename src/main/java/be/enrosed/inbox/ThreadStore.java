@@ -7,6 +7,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -203,6 +204,16 @@ public class ThreadStore {
         List<InboxThreadEntity> rows = new ArrayList<>(InboxThreadEntity.<InboxThreadEntity>list(
                 "mailboxId = ?1 and remoteId = ?2 order by id", mailbox.id, remote.remoteId()));
         InboxThreadEntity thread = rows.isEmpty() ? null : rows.get(0);
+        /* UX round 3 (ChatBulk): a conversation moved to Gmail's Trash or Spam from the chats keeps its rows while
+           Gmail shows none of its mails (and while a bulk call is moving it right now: parked). As soon as one of its
+           mails is in Gmail's inbox again (restored in Gmail, or a new mail came in), it is shown again and stored as
+           any conversation: what still sits in Trash or Spam then goes here, as Gmail shows it. */
+        boolean held = rows.stream().anyMatch(row -> row.removedAs != null);
+        if (kept.isEmpty() && (held || parked(mailbox.id, remote.remoteId()))) {
+            boolean gone = held && remote.complete() && pruneHeld(rows, remote);
+            return new Stored(thread == null ? null : thread.id, List.of(), gone);
+        }
+        if (held) bringBack(rows, now);
         if (kept.isEmpty()) {
             if (remote.complete() && thread != null) {
                 for (InboxThreadEntity row : rows) deleteThread(row.id);
@@ -1297,6 +1308,74 @@ public class ThreadStore {
         if (subject == null || subject.isBlank() || NO_SUBJECT.equals(subject)) return "Re:";
         String trimmed = subject.strip();
         return REPLY_PREFIX.matcher(trimmed).find() ? trimmed : "Re: " + trimmed;
+    }
+
+    /* ================================================================ UX round 3: moved to Trash or Spam (ChatBulk) */
+
+    /**
+     * The Gmail conversations a bulk call is moving right now ("mailboxId/remoteId", with how many calls hold each).
+     * Between Gmail's answer and the mark on the rows a sync tick may read the conversation with every mail in Trash:
+     * without this it would remove the rows the mark is about to keep. In memory: one backend runs the sync and the
+     * calls (Railway runs one instance).
+     */
+    private static final Map<String, Integer> PARKED = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static String parkKey(long mailboxId, String remoteId) {
+        return mailboxId + "/" + remoteId;
+    }
+
+    /** ChatBulk: these conversations are being moved (or moved back); park() and unpark() always come in pairs. */
+    static void park(long mailboxId, Collection<String> remoteIds) {
+        for (String remoteId : remoteIds) PARKED.merge(parkKey(mailboxId, remoteId), 1, Integer::sum);
+    }
+
+    static void unpark(long mailboxId, Collection<String> remoteIds) {
+        for (String remoteId : remoteIds) PARKED.computeIfPresent(parkKey(mailboxId, remoteId), (key, n) -> n <= 1 ? null : n - 1);
+    }
+
+    static boolean parked(long mailboxId, String remoteId) {
+        return PARKED.containsKey(parkKey(mailboxId, remoteId));
+    }
+
+    /**
+     * A conversation moved from the chats, read while Gmail shows none of its mails: its rows stay as they are. Only
+     * mails Gmail no longer has at all (emptied from Trash or Spam, 30 days on) go; a row without mails goes with them.
+     * True when no row is left.
+     */
+    private static boolean pruneHeld(List<InboxThreadEntity> rows, RemoteMail.Thread remote) {
+        Set<String> there = new HashSet<>();
+        for (RemoteMail.Message message : remote.messages()) there.add(message.remoteId());
+        boolean left = false;
+        for (InboxThreadEntity row : rows) {
+            List<Long> gone = InboxMessageEntity.<InboxMessageEntity>list("threadId", row.id).stream()
+                    .filter(message -> !there.contains(message.remoteId)).map(message -> message.id).toList();
+            if (!gone.isEmpty()) {
+                InboxAttachmentEntity.delete("messageId in ?1", gone);
+                InboxMessageEntity.delete("id in ?1", gone);
+            }
+            if (InboxMessageEntity.count("threadId", row.id) == 0) deleteThread(row.id);
+            else left = true;
+        }
+        return !left;
+    }
+
+    /** A mail of a conversation moved from the chats is in Gmail's inbox again: the conversation is shown again. */
+    private static void bringBack(List<InboxThreadEntity> rows, Instant now) {
+        for (InboxThreadEntity row : rows) {
+            if (row.removedAs == null) continue;
+            LOG.infof("Inbox: conversation %d (moved to %s from the chats) is back: Gmail shows a mail of it again", row.id,
+                    row.removedAs);
+            clearRemoved(row, now);
+        }
+    }
+
+    /** The mark of ChatBulk taken off a row (a store that brings it back, or "Ongedaan maken"). */
+    static void clearRemoved(InboxThreadEntity row, Instant now) {
+        row.removedAs = null;
+        row.removedAt = null;
+        row.removedBy = null;
+        row.removedBatch = null;
+        row.updatedAt = now;
     }
 
     public static void deleteThread(Long threadId) {

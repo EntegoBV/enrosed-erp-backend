@@ -171,6 +171,7 @@ COPY docs/migrations/2026-12-10/inbox-round9-clean-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/inbox-round9-send-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/inbox-round9-fast-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/inbox-round9-legs-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-11/inbox-chat-bulk-postgresql.sql ./migrations/
 RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 
 # Retain image-heavy PDF export headroom while allowing the idle heap to shrink

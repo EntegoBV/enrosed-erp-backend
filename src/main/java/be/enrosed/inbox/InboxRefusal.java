@@ -27,7 +27,7 @@ public class InboxRefusal extends BusinessRuleException {
         this(409, code, message, Map.of());
     }
 
-    /** status 409 or 404 (anything else is a programming error). */
+    /** status 409, 404 or (UX round 3) 410; anything else is a programming error. */
     public InboxRefusal(int status, String code, String message) {
         this(status, code, message, Map.of());
     }
@@ -35,7 +35,8 @@ public class InboxRefusal extends BusinessRuleException {
     /** extra: further fields of the answer in this order; status, code, message and timestamp cannot be among them. */
     public InboxRefusal(int status, String code, String message, Map<String, Object> extra) {
         super(message);
-        if (status != 409 && status != 404) throw new IllegalArgumentException("an inbox refusal is a 409 or a 404");
+        /* UX round 3: 410 for an undo whose time is over (POST /chats/bulk/undo, UNDO_EXPIRED). */
+        if (status != 409 && status != 404 && status != 410) throw new IllegalArgumentException("an inbox refusal is a 409, 404 or 410");
         if (code == null || code.isBlank()) throw new IllegalArgumentException("an inbox refusal needs a code");
         this.status = status;
         this.code = code;

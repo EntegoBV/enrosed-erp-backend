@@ -187,6 +187,11 @@ public class InboxChats {
     /** What searches found in the mails, per mailboxes, scope and words (mails()). */
     private final Map<MailMatchKey, MailMatch> searched = new java.util.concurrent.ConcurrentHashMap<>();
 
+    /** UX round 3 (ChatBulk): what searches found is read again, so no mail moved to Trash or Spam is still found. */
+    void forgetFound() {
+        searched.clear();
+    }
+
     /* ---------------------------------------------------------------- the key */
 
     /**
@@ -238,7 +243,8 @@ public class InboxChats {
 
     /** HQL (alias t): the conversations of one chat among the mailboxes the caller may see; bind() fills it in. */
     private static String of(Key key) {
-        return "t.mailboxId in :boxes and " + (key.party() ? "t.partyType = :ktype and t.partyId = :kid"
+        /* UX round 3: a conversation moved to Trash or Spam from the chats is no longer one of the chat's. */
+        return "t.mailboxId in :boxes and " + InboxThreadEntity.SHOWN + " and " + (key.party() ? "t.partyType = :ktype and t.partyId = :kid"
                 : "(t.partyId is null or t.partyType is null) and lower(t.counterpartEmail) = :kmail");
     }
 
@@ -348,7 +354,8 @@ public class InboxChats {
         /* Round 9 fix (EE-14): the same pass says which of them have a conversation with people (people_n). */
         String sql = "select x.chat_k, max(x.updated_at), max(x.people_n) from (select " + KEY_SQL + " as chat_k,"
                 + " t.updated_at as updated_at, case when t.kind = 'CONVERSATION' then 1 else 0 end as people_n"
-                + " from inbox_thread t where t.mailbox_id in (:boxes)) x where x.chat_k in (:keys) group by x.chat_k";
+                + " from inbox_thread t where t.mailbox_id in (:boxes) and " + InboxThreadEntity.SHOWN_SQL + ") x"
+                + " where x.chat_k in (:keys) group by x.chat_k";
         Map<String, Instant> newest = new HashMap<>();
         Set<String> people = new HashSet<>();
         for (Object[] row : (List<Object[]>) query(sql, params).getResultList()) {
@@ -378,7 +385,9 @@ public class InboxChats {
         params.put("boxes", boxes);
         params.put("kinds", kinds);
         params.put("today", today);
-        StringBuilder where = new StringBuilder("t.mailbox_id in (:boxes) and t.kind in (:kinds)").append(kindSql(partyKind, params));
+        /* UX round 3: a conversation moved to Trash or Spam from the chats is in no list and no count. */
+        StringBuilder where = new StringBuilder("t.mailbox_id in (:boxes) and t.kind in (:kinds) and " + InboxThreadEntity.SHOWN_SQL)
+                .append(kindSql(partyKind, params));
         if (key != null) {
             if (key.party()) {
                 where.append(" and t.party_type = :ktype and t.party_id = :kid");
@@ -532,7 +541,7 @@ public class InboxChats {
         params.put("keys", keys.stream().distinct().toList());
         params.put("people", InboxThreadEntity.CONVERSATION);
         String sql = "select distinct x.chat_k from (select " + KEY_SQL + " as chat_k from inbox_thread t"
-                + " where t.mailbox_id in (:boxes) and t.kind = :people) x where x.chat_k in (:keys)";
+                + " where t.mailbox_id in (:boxes) and t.kind = :people and " + InboxThreadEntity.SHOWN_SQL + ") x where x.chat_k in (:keys)";
         Set<String> found = new HashSet<>();
         for (Object row : query(sql, params).getResultList()) {
             found.add((String) (row instanceof Object[] array ? array[0] : row));
@@ -1113,7 +1122,7 @@ public class InboxChats {
         params.put("boxes", boxes);
         params.put("kinds", kinds);
         StringBuilder sql = new StringBuilder("select m.id from inbox_message m join inbox_thread t on t.id = m.thread_id"
-                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds)").append(kindSql(partyKind, params));
+                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds) and " + InboxThreadEntity.SHOWN_SQL).append(kindSql(partyKind, params));
         if (from != null) {
             sql.append(" and m.sent_at >= :hfrom");
             params.put("hfrom", from);
@@ -1165,7 +1174,8 @@ public class InboxChats {
            into the outer one, which would test the words of every mail found a second time. */
         String sql = "select x.id, x.thread_id, x.sent_at" + columns + " from (select m.id as id, m.thread_id as thread_id,"
                 + " m.sent_at as sent_at" + flags + " from inbox_message m join inbox_thread t on t.id = m.thread_id"
-                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds)" + kindSql(partyKind, params) + " offset 0 rows) x"
+                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds) and " + InboxThreadEntity.SHOWN_SQL + kindSql(partyKind, params)
+                + " offset 0 rows) x"
                 + " where " + any + " order by x.sent_at desc, x.id desc";
         List<Set<Long>> threads = new ArrayList<>();
         for (int index = 0; index < words; index++) threads.add(new LinkedHashSet<>());

@@ -151,7 +151,8 @@ public class InboxPush {
                     String user = entry.getKey();
                     List<Long> boxes = inbox.visibleMailboxes(user).stream().map(box -> box.id).toList();
                     long open = boxes.isEmpty() ? 0 : em.createQuery("select count(t) from InboxThreadEntity t where t.mailboxId in :ids "
-                                    + "and t.kind = 'CONVERSATION' and (t.state = 'OPEN' or (t.state = 'WAITING' and t.followUpOn <= :today)) "
+                                    + "and t.kind = 'CONVERSATION' and " + InboxThreadEntity.SHOWN
+                                    + " and (t.state = 'OPEN' or (t.state = 'WAITING' and t.followUpOn <= :today)) "
                                     + "and (t.assignee = :me or t.assignee is null)", Long.class)
                             .setParameter("ids", boxes).setParameter("today", today).setParameter("me", user).getSingleResult();
                     long due = tasks.dueCount(user);
