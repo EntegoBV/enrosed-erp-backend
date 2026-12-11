@@ -276,7 +276,7 @@ public class InboxService {
 
     private long count(List<Long> ids, String extra, String me, List<Long> mine, String stateCondition, LocalDate today) {
         String hql = "select count(t) from InboxThreadEntity t where t.mailboxId in :ids and t.kind = 'CONVERSATION' and "
-                + stateCondition + (extra == null ? "" : " and " + extra);
+                + InboxThreadEntity.SHOWN + " and " + stateCondition + (extra == null ? "" : " and " + extra);
         var query = em.createQuery(hql, Long.class).setParameter("ids", ids).setParameter("today", today);
         if (extra != null) {
             query.setParameter("me", me);
@@ -320,7 +320,8 @@ public class InboxService {
         Map<Long, String> addresses = boxes.stream().collect(Collectors.toMap(box -> box.id, box -> box.email));
         List<Long> mine = boxes.stream().filter(box -> box.ownerUsername.equals(me)).map(box -> box.id).toList();
 
-        StringBuilder hql = new StringBuilder("from InboxThreadEntity t where t.mailboxId in :ids");
+        /* UX round 3: a conversation moved to Trash or Spam from the chats is in no list. */
+        StringBuilder hql = new StringBuilder("from InboxThreadEntity t where t.mailboxId in :ids and " + InboxThreadEntity.SHOWN);
         Map<String, Object> parameters = new HashMap<>();
         parameters.put("ids", List.copyOf(addresses.keySet()));
         LocalDate today = LocalDate.now(ZONE);

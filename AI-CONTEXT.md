@@ -5857,3 +5857,63 @@ Checks: `work/mail-r9/run/ux2/BE.md`. No migration; no new endpoint; the contrac
 - Known limits: delivery is the lines' delivery week or date as the document shows it now (hand-picked, else the
   estimate); old paid invoices that were never marked shipped count as "goods not shipped yet" for 120 days, as the
   ERP's own list says "Bestelling nog te verzenden"; advance invoices (voorschot) of a regular quote are not told apart.
+
+## Inbox UX round 3: chats selected, to Trash or Spam, undo (r9ux3/be, 2026-12-11)
+
+Emre: "Maak ook mogelijk om chats te selecteren, te verwijderen, als spam markeren". Contract:
+`work/mail-r9/design/be-contract.md` section 14; checks: `work/mail-r9/run/ux3/BE.md`. Migration
+`docs/migrations/2026-12-11/inbox-chat-bulk-postgresql.sql` (four nullable columns on `inbox_thread`). Operations:
+`docs/operations/gmail-inbox.md` section 16.
+
+- **Capability `bulk`** (`BulkCapability`, always on). **`POST /api/inbox/chats/bulk`** `{chatKeys[1..200], action
+  TRASH|SPAM, dryRun?}` and **`POST /api/inbox/chats/bulk/undo`** `{undoToken}` (`InboxChatResource`, `ChatBulk`,
+  `ChatBulkDtos`); both answer `{chats, mails, threads, done, failed[{chatKey, reason}], undoToken?}`. Reasons:
+  OUTBOX (a HELD or SENDING outbox item stands in the chat or one of its conversations, `OutboxView.place`), GONE (no
+  conversation the caller sees), RECONNECT (mailbox not CONNECTED, or Google refused the grant during the call), GMAIL
+  (any other refusal or no answer). 400 (no body): no keys, more than 200, an unknown key (`Key.parse`) or action.
+  409 `RECONNECT` with `mailbox`: Google refused the grant itself (`GmailException.Code.FORBIDDEN`, e.g.
+  insufficientPermissions) and nothing moved. Undo: 410 **`UNDO_EXPIRED`** (new code; `InboxRefusal` now also takes 410).
+- **Gmail**: `MailProvider.modifyMessageLabels` (users.messages.batchModify, the existing gate and limits, PERSON
+  patience), never threads.trash: exactly the mails this server holds (what the person saw; a mail newer than the last
+  sync is not moved and brings the chat back), a thousand a call, a chat never split over two calls. TRASH adds TRASH;
+  SPAM adds SPAM and removes INBOX. Undo removes the label and, for SPAM, adds INBOX to exactly the mails whose stored
+  labels held it. A failed call whose effect is unknown (`maybeDelivered`, or a list longer than one call) is put back
+  best effort. The example mailbox (DEMO) moves its rows only.
+- **Whole Gmail conversations**: a chat's rows are taken with every shown row of the same `(mailbox_id, remote_id)`
+  (`ChatBulk.whole`). With filing per correspondent (`INBOX_LEGS_ENABLED`, off) another chat's share of such a
+  conversation therefore goes along, as Gmail moves conversations whole. Off in production: one row per conversation.
+- **The mark, not a delete**: `inbox_thread.removed_as` (TRASH|SPAM), `removed_at`, `removed_by`, `removed_batch` (the
+  call). Rows and mails stay, so notes, links, AI readings, translations, state and read marks come back exactly.
+  **Trap: every query that lists, counts or searches conversations must leave marked rows out**:
+  `InboxThreadEntity.SHOWN` (HQL, alias t) / `SHOWN_SQL` (native). In since this round: `InboxChats.of(key)` (so
+  `threads()`, `shape()`, `page()`, `reach()`, archive, read, star, pins), `grouped()` (every list, `counts()`,
+  `recent()`), `changedAcross`, `withPeople`, `mails`/`hitsIn` (search), `ChatSearch.chatSql/chatHql` (search in a chat,
+  `ChatFiles`, `FileSearch`'s chat filter), `FileSearch.where` and `candidates`, `InboxService.count` and `threads`,
+  `InboxRelations` (list figures, relation card, files, timeline; notes of a moved conversation still show),
+  `InboxFollowUps`, `InboxMoments.newest`, `InboxAnalysis` candidates (no Claude reading of moved mail), `InboxPush`'s
+  digest count. By id (`/threads/{id}`, `/chat/bodies`) a moved conversation still opens. `InboxChats.forgetFound()`
+  drops the one-minute search cache after a move or undo.
+- **The sync** (`ThreadStore.store`, first thing after reading the rows): a conversation with a marked row, or one a
+  bulk call is moving right now (`ThreadStore.park/unpark/parked`, in memory: Railway runs one instance), read while
+  Gmail shows none of its mails (all TRASH/SPAM/...): kept as it is; only mails Gmail no longer has at all go
+  (`pruneHeld`, and an empty row with them). Read with one mail Gmail shows (taken out of Trash/Spam in Gmail, a new
+  mail, our reply from Gmail): every row of it is unmarked (`bringBack`, INFO line "is back") and stored as always, so
+  what still sits in Trash/Spam is removed here as Gmail shows it. Without a mark nothing changed: a conversation
+  trashed in Gmail itself is still removed as before. Later spam of that sender: Gmail files it under SPAM, the store
+  never keeps SPAM/TRASH mail (`HIDDEN_LABELS`), the backfill lists without spam/trash.
+- **Marking after Gmail**: the rows are marked only after Gmail answered, in a fresh transaction (one retry on a lock
+  conflict); a row that meanwhile holds a mail the call did not move stays shown. A failure writing the mark puts
+  Gmail's labels back. Pins: a pinned chat with no shown conversation left anywhere loses its pin (it would take one of
+  the three unseen); the undo gives it back when there is room.
+- **Undo token**: in memory (`ChatBulk.undos`), 18 random bytes, for the user who made it, `INBOX_BULK_UNDO_SECONDS`
+  (600, never under 60), at most 500 kept; single use (what could not be put back stays under the same token). A
+  restart forgets it (410); Gmail's own Trash/Spam view is then the way back. The undo unmarks only rows of its own
+  batch.
+- **Purge** (`ChatBulk.purge`, `inbox-bulk-purge`, `INBOX_BULK_PURGE_EVERY` 6h after `INBOX_BULK_PURGE_DELAY` 15m):
+  rows marked more than 31 days ago are removed (`ThreadStore.deleteThread`), 200 a round; Gmail has emptied them by
+  then. A conversation restored in Gmail later still comes back (as new rows).
+- **Log**: one INFO line per call, `Inbox: bulk TRASH (moved|dry run|undone|refused): n chat(s) asked, ...` with counts,
+  failure reasons, Gmail calls and ms; never a key, address or subject. A WARN per refused Gmail call (code, status,
+  reason word only).
+- Checked only against the Google stand-in: that Gmail accepts TRASH and SPAM in batchModify (its labels guide lists
+  both as applicable) and empties label-trashed mail after 30 days is what only a real mailbox confirms.

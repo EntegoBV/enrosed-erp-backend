@@ -85,4 +85,18 @@ public class InboxThreadEntity extends PanacheEntityBase {
     /* Round 9, legs (inbox-round9-legs-postgresql.sql): null for a Gmail conversation that is one row (nearly all);
        else the chat key of this row's correspondent, on every row of that Gmail conversation (ThreadStore). */
     @Column(name = "leg", length = 300) public String leg;
+    /* UX round 3 (docs/migrations/2026-12-11/inbox-chat-bulk-postgresql.sql, ChatBulk): set when someone moved this
+       conversation to Gmail's Trash (TRASH) or Spam (SPAM) from the chats. The row and its mails stay, so "Ongedaan
+       maken" brings back exactly what was there; every list, count and search leaves the row out (SHOWN / SHOWN_SQL).
+       The mark goes when a mail of the conversation is in Gmail's inbox again (ThreadStore: restored in Gmail, or a new
+       mail came in) and on undo. removedBatch: the bulk call that set it (its undo touches only its own rows). */
+    @Column(name = "removed_as", length = 8) public String removedAs;
+    @Column(name = "removed_at") public Instant removedAt;
+    @Column(name = "removed_by", length = 100) public String removedBy;
+    @Column(name = "removed_batch", length = 32) public String removedBatch;
+
+    /** HQL (alias t): the conversation is shown (not moved to Trash or Spam from the chats). */
+    public static final String SHOWN = "t.removedAs is null";
+    /** Native SQL (alias t over inbox_thread): the same. */
+    public static final String SHOWN_SQL = "t.removed_as is null";
 }

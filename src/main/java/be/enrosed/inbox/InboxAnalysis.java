@@ -198,7 +198,7 @@ public class InboxAnalysis {
         Instant since = Instant.now().minus(Duration.ofDays(Math.max(1, days)));
         List<Object[]> rows = em.createQuery(
                         "select t.id, m.id from InboxThreadEntity t, InboxMessageEntity m"
-                                + " where m.threadId = t.id and t.kind = :kind and t.mailboxId in :boxes"
+                                + " where m.threadId = t.id and t.kind = :kind and t.mailboxId in :boxes and " + InboxThreadEntity.SHOWN
                                 + " and t.lastMessageAt >= :since and t.lastInboundAt >= :since"
                                 + " and m.direction = :inbound and m.sentAt = t.lastInboundAt and m.automated = false"
                                 + " and m.bodyFetchedAt is not null and m.aiAt is null and (t.aiMessageId is null or t.aiMessageId <> m.id)"

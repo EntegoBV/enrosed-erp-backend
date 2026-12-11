@@ -196,4 +196,5 @@ exec psql \
     --file=/app/migrations/inbox-round9-clean-postgresql.sql \
     --file=/app/migrations/inbox-round9-send-postgresql.sql \
     --file=/app/migrations/inbox-round9-fast-postgresql.sql \
-    --file=/app/migrations/inbox-round9-legs-postgresql.sql
+    --file=/app/migrations/inbox-round9-legs-postgresql.sql \
+    --file=/app/migrations/inbox-chat-bulk-postgresql.sql

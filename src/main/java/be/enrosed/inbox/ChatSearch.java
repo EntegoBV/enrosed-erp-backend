@@ -102,16 +102,17 @@ public class ChatSearch {
         if (key.party()) {
             params.put("ctype", key.type());
             params.put("cid", key.id());
-            return "t.mailbox_id in (:cboxes) and t.party_type = :ctype and t.party_id = :cid";
+            return "t.mailbox_id in (:cboxes) and " + InboxThreadEntity.SHOWN_SQL + " and t.party_type = :ctype and t.party_id = :cid";
         }
         params.put("cmail", key.email());
-        return "t.mailbox_id in (:cboxes) and not (t.party_id is not null and t.party_type is not null)"
+        /* UX round 3: a conversation moved to Trash or Spam from the chats is no longer one of the chat's. */
+        return "t.mailbox_id in (:cboxes) and " + InboxThreadEntity.SHOWN_SQL + " and not (t.party_id is not null and t.party_type is not null)"
                 + " and lower(t.counterpart_email) = :cmail";
     }
 
     /** HQL (alias t over InboxThreadEntity): the same condition; bindChat() fills it in. */
     static String chatHql(InboxChats.Key key) {
-        return "t.mailboxId in :cboxes and " + (key.party() ? "t.partyType = :ctype and t.partyId = :cid"
+        return "t.mailboxId in :cboxes and " + InboxThreadEntity.SHOWN + " and " + (key.party() ? "t.partyType = :ctype and t.partyId = :cid"
                 : "(t.partyId is null or t.partyType is null) and lower(t.counterpartEmail) = :cmail");
     }
 

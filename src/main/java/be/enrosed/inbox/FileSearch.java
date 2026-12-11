@@ -236,7 +236,9 @@ public class FileSearch {
     /** Native SQL (aliases a, m, t): the files the filters ask for in these mailboxes; binds its values. */
     private String where(Filters filters, List<Long> boxes, Map<String, Object> params) {
         params.put("boxes", boxes);
-        StringBuilder sql = new StringBuilder("t.mailbox_id in (:boxes) and a.inline_part = false and m.body_fetched_at is not null");
+        /* UX round 3: never the files of a conversation moved to Trash or Spam from the chats. */
+        StringBuilder sql = new StringBuilder("t.mailbox_id in (:boxes) and " + InboxThreadEntity.SHOWN_SQL
+                + " and a.inline_part = false and m.body_fetched_at is not null");
         if (filters.chat() != null) sql.append(" and ").append(ChatSearch.chatSql(filters.chat(), boxes, params));
         if (filters.direction() != null) {
             sql.append(" and m.direction = :direction");
@@ -373,7 +375,8 @@ public class FileSearch {
             params.put(type, entry.getKey());
             params.put(ids, entry.getValue());
         }
-        Query query = em.createNativeQuery("select t.id from inbox_thread t where t.mailbox_id in (:boxes) and (" + any
+        Query query = em.createNativeQuery("select t.id from inbox_thread t where t.mailbox_id in (:boxes) and "
+                + InboxThreadEntity.SHOWN_SQL + " and (" + any
                 + ") order by t.last_message_at desc, t.id desc");
         params.forEach(query::setParameter);
         List<Long> ids = new ArrayList<>();

@@ -368,6 +368,50 @@ A row without a survivor (a conversation whose every mail is gone) leaves its no
 (`thread_id` null). Run it again until it deletes nothing. The unique index of the migration
 (`ux_inbox_thread_remote_leg`) keeps protecting against a double row while `leg` is empty.
 
+## 16. Chats selected: to the Prullenbak or Spam, and "Ongedaan maken" (UX round 3)
+
+In the chat list a person selects chats and moves them to Gmail's **Prullenbak** (Trash) or **Spam**. The chats leave
+every list, count and search at once; "Ongedaan maken" brings back exactly what moved (10 minutes). Nothing is ever
+deleted for good here: Gmail keeps its Trash and its Spam 30 days and empties them itself.
+
+- What moves: every Gmail conversation of those chats, whole, and of it exactly the mails the ERP holds (the ones the
+  person saw). Our own mails in those conversations go along. A mail that arrives later in such a conversation brings
+  the chat back (as Gmail shows that conversation in the inbox again); so does a conversation someone takes out of
+  the Prullenbak or Spam in Gmail itself. "Spam" also teaches Gmail: later mail of that sender lands in Gmail's Spam,
+  which the ERP never reads.
+- Not moved: a chat with a mail that still waits in the outbox (it says so; undo or send that mail first), a chat in a
+  mailbox that must be connected again, and anything Gmail refuses at that moment (the rest goes; the person sees
+  which chats stayed).
+- The ERP keeps the moved conversations with their notes, links and readings, out of sight, so an undo is exact. 31
+  days after the move they are removed from the ERP too (Gmail has emptied them by then).
+
+Variables (none is in `.railway/railway.ts`; each default is right when the variable is absent):
+
+- `INBOX_BULK_UNDO_SECONDS` (600): how long "Ongedaan maken" holds; never less than 60. The undo lives in the
+  server's memory: a deploy or restart in those minutes ends it (the person sees "Ongedaan maken kan niet meer"; the
+  chats can still be brought back in Gmail, see below).
+- `INBOX_BULK_PURGE_EVERY` (6h), `INBOX_BULK_PURGE_DELAY` (15m): how often, and how long after a start, the ERP
+  removes conversations that were moved more than 31 days ago.
+
+Database: `docs/migrations/2026-12-11/inbox-chat-bulk-postgresql.sql` (four nullable columns on `inbox_thread`;
+production's schema update adds them too). What sits in the Prullenbak or Spam now:
+`select removed_as, count(*), min(removed_at) from inbox_thread where removed_as is not null group by removed_as`.
+
+Bringing a chat back after its undo is over: in Gmail, open the Prullenbak (or Spam), select the conversation and
+choose "Verplaatsen naar Inbox" (or "Geen spam"). At the next sync the chat is back with everything it had.
+
+Google's permission: the ERP has always asked for `gmail.modify` (read, label, move to Trash; never delete for good),
+which is enough. Should Google refuse it for a mailbox, the person sees "Google laat deze koppeling geen mails
+verplaatsen in <mailbox>": connect that mailbox again (Mail › Instellingen › **Mailbox koppelen**, same account) and
+allow access to Gmail.
+
+The log has one line per call, without addresses or subjects, e.g.
+`Inbox: bulk TRASH (moved): 3 chat(s) asked, 3 chat(s), 3 done, 0 failed, 3 conversation(s), 37 mail(s), 1 Gmail call(s), 182 ms`
+and a WARN line for each call Gmail refused.
+
+Going back to an older build: it does not know the mark and lists the moved conversations again (their mails stay in
+Gmail's Prullenbak or Spam) until its sync removes them at their next change in Gmail. The columns can stay.
+
 ## What breaks a connection, and how to repair it
 
 The mailbox shows "Opnieuw koppelen" with a sentence why. Causes:

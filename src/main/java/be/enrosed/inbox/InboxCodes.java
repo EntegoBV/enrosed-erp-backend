@@ -54,10 +54,13 @@ public final class InboxCodes {
     public static final String PIN_LIMIT = "PIN_LIMIT";
     public static final String LINKED = "LINKED";
 
-    /** Every code, in the order of be-contract.md section 9. */
+    /* Selected chats to Trash or Spam (UX round 3, be-contract.md 14): an undo whose time is over (410). */
+    public static final String UNDO_EXPIRED = "UNDO_EXPIRED";
+
+    /** Every code, in the order of be-contract.md section 9 (and 14). */
     public static final List<String> ALL = List.of(EMPTY, BODY_TOO_LONG, SUBJECT_TOO_LONG, FILES_TOO_LARGE,
             ADDRESS_INVALID, NO_RECIPIENT, TOO_MANY_RECIPIENTS, SENDER_NOT_ALLOWED, NO_MAILBOX, RECONNECT, MAILBOX_GONE,
             THREAD_GONE, REPLY_TARGET_GONE, CHAT_GONE, INVALID, DUPLICATE, TOO_MANY_PENDING, OUTBOX_OFF, NOT_SUPPORTED,
             FORWARD_FILE, TOO_LATE, NOT_RETRYABLE, ACTIVE, NOT_YOURS, OUTBOX_GONE, NOT_SENT, RATE_LIMITED, EXPIRED,
-            MAYBE_SENT, SENT_NOT_STORED, BUSY, NO_THUMB, THUMBS_OFF, PIN_LIMIT, LINKED);
+            MAYBE_SENT, SENT_NOT_STORED, BUSY, NO_THUMB, THUMBS_OFF, PIN_LIMIT, LINKED, UNDO_EXPIRED);
 }
