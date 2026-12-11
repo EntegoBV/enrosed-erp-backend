@@ -533,10 +533,23 @@ public class QuoteService {
      */
     @Transactional
     public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted) {
+        return send(orderId, personalMessage, belowMinimumAccepted, null);
+    }
+
+    /**
+     * The same, with staff's extra words for a quote ("Versturen met AI": written with Claude from the ticked facts,
+     * edited by hand): printed as paragraphs after the mail's opening sentence, which stays. Null or blank sends the
+     * quote mail exactly as before; an invoice or credit note takes none.
+     */
+    @Transactional
+    public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted, String extraMessage) {
+        String extra = extraMessage == null || extraMessage.isBlank() ? null : extraMessage.strip();
+        requireMessageLength(extra);
         SalesOrder order = salesOrders.get(orderId);
         /* Same door, different letter: an invoice or credit note mails the PDF
            with its payment line and skips the portal entirely. */
         if (order.isClaimDocument()) {
+            if (extra != null) throw new BusinessRuleException("Een extra bericht met AI kan alleen bij een offerte");
             return sendInvoiceByMail(order, personalMessage, belowMinimumAccepted);
         }
         /* Under the document lock, so the PDF that is mailed is the version that is saved. */
@@ -573,7 +586,50 @@ public class QuoteService {
         String portalUrl = portalUrl(token);
 
         QuoteDocumentRenderer.Document document = renderer.render(order, priced, customer, portalUrl);
+        MailParts parts = mailParts(order, priced, customer);
+        List<QuoteMailer.DeliveryLine> deliveryLines = parts.deliveryLines();
+        DeliveryTermsState terms = parts.terms();
+        FreightState freightState = parts.freight();
 
+        if (extra == null) {
+            mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
+                    mailSummary(order, priced));
+        } else {
+            mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
+                    mailSummary(order, priced), extra);
+        }
+        /* The customer of a website order approves these figures and no others. */
+        if (webOrders != null && webOrders.isResolvable()) webOrders.get().recordSent(orderId, WebOrderTerms.of(priced));
+
+        ActorRef actor = staffActor();
+        WebOrderRecipients.Recipient recipient = recipient(order, customer);
+        record(order, QuoteEvent.Type.VERSTUURD, false, actor.displayName(),
+                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd",
+                "Naar " + recipient.to() + (recipient.cc() == null ? "" : ", kopie aan " + recipient.cc())
+                        + (extra == null ? "" : " · met extra bericht (AI)"));
+        if (terms == DeliveryTermsState.AANGEVULD) {
+            record(order, QuoteEvent.Type.LEVERTERMIJN_INGEVULD, false, null,
+                    "Levertermijn ingevuld", null);
+        }
+        if (freightState == FreightState.AANGEVULD) {
+            record(order, QuoteEvent.Type.VRACHT_INGEVULD, false, null, "Vracht ingevuld", null);
+        }
+
+        SalesOrder sent = orders.save(withStatus(order, QuoteStatus.VERZONDEN,
+                token, Instant.now(), order.viewedAt(), order.viewCount(),
+                null, null, order.customerMessage(), terms, freightState));
+        recordActivity("SENT", order,
+                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd");
+        notifyAfterCommit(SalesActivityPushNotifier.Ready.staffQuoteSent(
+                order.id(), order.number(), actor));
+        return sent;
+    }
+
+    /** What the quote mail says about delivery and freight, and the states a sending leaves them in. */
+    private record MailParts(List<QuoteMailer.DeliveryLine> deliveryLines, DeliveryTermsState terms, FreightState freight,
+                             QuoteMailer.Notice notice) {}
+
+    private MailParts mailParts(SalesOrder order, PricedOrder priced, Customer customer) {
         /* The delivery terms travel along in the mail. When every line has a
            date or a week, that is the answer a customer who asked for a change
            has been waiting for - they should not have to discover it in the
@@ -603,37 +659,32 @@ public class QuoteService {
                 : order.freight() == FreightState.AANGEVULD
                         ? FreightState.AANGEVULD
                         : FreightState.BEREKEND;
+        return new MailParts(deliveryLines, terms, freightState, new QuoteMailer.Notice(
+                terms == DeliveryTermsState.AANGEVULD,
+                freightState == FreightState.TE_BEPALEN,
+                freightState == FreightState.AANGEVULD));
+    }
 
-        mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines,
-                new QuoteMailer.Notice(
-                        terms == DeliveryTermsState.AANGEVULD,
-                        freightState == FreightState.TE_BEPALEN,
-                        freightState == FreightState.AANGEVULD),
-                mailSummary(order, priced));
-        /* The customer of a website order approves these figures and no others. */
-        if (webOrders != null && webOrders.isResolvable()) webOrders.get().recordSent(orderId, WebOrderTerms.of(priced));
-
-        ActorRef actor = staffActor();
-        WebOrderRecipients.Recipient recipient = recipient(order, customer);
-        record(order, QuoteEvent.Type.VERSTUURD, false, actor.displayName(),
-                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd",
-                "Naar " + recipient.to() + (recipient.cc() == null ? "" : ", kopie aan " + recipient.cc()));
-        if (terms == DeliveryTermsState.AANGEVULD) {
-            record(order, QuoteEvent.Type.LEVERTERMIJN_INGEVULD, false, null,
-                    "Levertermijn ingevuld", null);
+    /**
+     * "Versturen met AI": the customer mail of this quote as {@link #send} would build it now, with the extra words,
+     * without sending, storing or making anything: the link is a sample address, never the quote's own.
+     */
+    @Transactional
+    public QuoteMailer.Preview previewQuoteMail(long orderId, String extraMessage) {
+        SalesOrder order = salesOrders.get(orderId);
+        if (order.isClaimDocument()) throw new BusinessRuleException("Een voorbeeld met AI kan alleen bij een offerte");
+        if (order.customerId() == null) throw new BusinessRuleException("Koppel eerst een klant aan de offerte");
+        Customer customer = customers.get(order.customerId());
+        if (customer.email() == null || customer.email().isBlank()) {
+            throw new BusinessRuleException("Klant " + customer.company() + " heeft geen e-mailadres");
         }
-        if (freightState == FreightState.AANGEVULD) {
-            record(order, QuoteEvent.Type.VRACHT_INGEVULD, false, null, "Vracht ingevuld", null);
-        }
-
-        SalesOrder sent = orders.save(withStatus(order, QuoteStatus.VERZONDEN,
-                token, Instant.now(), order.viewedAt(), order.viewCount(),
-                null, null, order.customerMessage(), terms, freightState));
-        recordActivity("SENT", order,
-                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd");
-        notifyAfterCommit(SalesActivityPushNotifier.Ready.staffQuoteSent(
-                order.id(), order.number(), actor));
-        return sent;
+        PricedOrder priced = salesOrders.price(order);
+        MailParts parts = mailParts(order, priced, customer);
+        String extra = extraMessage == null || extraMessage.isBlank() ? null : extraMessage.strip();
+        QuoteMailer.Preview preview = mailer.previewQuote(order, customer, portalUrl("voorbeeld"), null, extra,
+                parts.deliveryLines(), parts.notice(), mailSummary(order, priced));
+        if (preview == null) throw new BusinessRuleException("Een voorbeeld van de mail kan hier niet gemaakt worden");
+        return preview;
     }
 
     /** How a customer agreed to a website order outside the approval link, as staff record it. */

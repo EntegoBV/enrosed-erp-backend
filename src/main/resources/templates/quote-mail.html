@@ -49,6 +49,11 @@
               {#else}
                 <p style="margin:0 0 18px">{intro}</p>
               {/if}
+              {#if extraParagraphs??}
+                {#for paragraph in extraParagraphs}
+                  <p style="margin:0 0 14px">{#for line in paragraph}{line}{#if line_hasNext}<br/>{/if}{/for}</p>
+                {/for}
+              {/if}
 
               {#if deliveryLines && deliveryLines.size > 0}
                 <div style="margin:22px 0;padding:16px;border:1px solid #e9e3de;border-radius:10px;background:#fcfaf8">

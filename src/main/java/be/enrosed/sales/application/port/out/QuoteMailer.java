@@ -73,6 +73,28 @@ public interface QuoteMailer {
                    QuoteDocumentRenderer.Document document, String personalMessage,
                    List<DeliveryLine> deliveryLines, Notice notice, Summary summary);
 
+    /**
+     * The same quote mail with staff's extra words ("Versturen met AI": written with Claude, edited by hand) printed as
+     * paragraphs after the opening sentence, in the customer mail and the team's copy; null or blank = the mail as before.
+     */
+    default void sendQuote(SalesOrder order, Customer customer, String portalUrl,
+                           QuoteDocumentRenderer.Document document, String personalMessage,
+                           List<DeliveryLine> deliveryLines, Notice notice, Summary summary, String extraMessage) {
+        if (extraMessage != null && !extraMessage.isBlank()) {
+            throw new UnsupportedOperationException("This mailer cannot add extra words to a quote mail");
+        }
+        sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, notice, summary);
+    }
+
+    /** A quote mail as it would leave: to, cc (may be null), subject and the HTML body. */
+    record Preview(String to, String cc, String subject, String html) {}
+
+    /** The customer mail sendQuote would build, without sending anything; null where a mailer cannot show it. */
+    default Preview previewQuote(SalesOrder order, Customer customer, String portalUrl, String personalMessage,
+                                 String extraMessage, List<DeliveryLine> deliveryLines, Notice notice, Summary summary) {
+        return null;
+    }
+
     /** The invoice by mail: PDF attached, payment sentence in the body, no portal. */
     void sendInvoice(SalesOrder order, Customer customer,
                      QuoteDocumentRenderer.Document document, String personalMessage,

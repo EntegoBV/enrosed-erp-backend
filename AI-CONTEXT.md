@@ -5952,3 +5952,60 @@ Emre: "Maak ook mogelijk om chats te selecteren, te verwijderen, als spam marker
   reason word only).
 - Checked only against the Google stand-in: that Gmail accepts TRASH and SPAM in batchModify (its labels guide lists
   both as applicable) and empties label-trashed mail after 30 days is what only a real mailbox confirms.
+
+## Versturen met AI: extra words in a quote mail (sq/be, 2026-12-11)
+
+Emre (2026-12-11, about website request ENR-2026-0044): when sending a quote, a way to send "with AI": a popup with an
+extra message by Claude telling the customer what this quote's facts are (not everything in stock, the pallet not full,
+no prices seen before, a login now, ...); he ticks facts on/off, picks the language, types a wish, edits, sends. Checks
+and pictures: `work/mail-r9/run/sq/RESULT.md`. No migration; additive only.
+
+- **Package `be.enrosed.sales.quoteai`** (admin, `/api/quote-send-ai`): `GET /status` = `{available}`;
+  `GET /{id}/facts` (read-only); `POST /{id}/message {facts: [keys] (<= 40), language (one of the 9), wish (<= 300)}`
+  -> `{text, language, facts, model}`; `POST /{id}/preview {extraMessage (<= 4000)}` -> `{to, cc, subject, html}`, the
+  customer mail exactly as `QuoteService.send` would build it (sample link `.../offerte/voorbeeld`), nothing sent.
+- **Facts** (`QuoteAiFacts.of(orderId, namesIn)`, `@Transactional` reads only, a quote only, else 409): each
+  `{key, group, label (NL), detail (NL), on (ticked at open), action, claude (the English sentence Claude gets)}`.
+  `request` (website request, the intake date), `prices-first` (`sales_customer_request_message.prices_shown` false),
+  `request-note` (the customer's own words, off, <= 600), per product line `stock-out:<id>` (marked unavailable, asked
+  quantity) and `stock:<id>` (inventory known, not all in stock: on the quote / from stock now / still missing, the
+  earliest `expectedArrival` of an open BESTELD/ONDERWEG purchase order with that product via
+  `PurchaseOrderService.expectedStock(false)` - only the date and quantity, never a PO number, name or alias - and the
+  hand-typed delivery week), at most 8; `all-in-stock` / `delivery-stock` (the in-stock lines' latest earliest date);
+  `freight-open`; `load` (automatic count only, not with hand pallets or loose cartons, only when the last carrier is
+  < 90 % full: a one-product carrier by omdozen against the line's `cartonsPerPallet`, else by height between base and
+  limit; "with N more omdozen of X it still fits on P pallets" = a real pricing of the quote copied in memory with N
+  more omdozen on that product's first line, found by doubling then halving, at most 4 products, 2.5 s budget; the packer
+  is not monotone, so only that tried N is said; "freight per pallet" only for COUNTRY_PALLET/CARRIER and not a kar);
+  login `login-has` (ACTIVE) / `login-invited` (INVITED) / `login-new` (none, not DISABLED, and no live login of that
+  address at another customer; `action: GRANT_LOGIN`; ticked at open when prices were not seen or the request asked for
+  a login); `new-version` (sentAt); `valid` (validUntil >= today); `tier:<id>` (next line tier, at most 2). Blockers =
+  the send's own refusals read without sending (status, lines, customer/e-mail, `validateForSend`, minimum): below the
+  minimum a quote cannot leave, so the minimum is a blocker, never a fact. Product names for Claude are
+  `letterName` (name, colour, Maat in the message's language, without the size label; a translated name that is only the
+  colour word falls back to the base name).
+- **Claude** (`QuoteAiClient`, the only Anthropic class here; `claude-opus-5-5`, effort low, plain text, 8,000 tokens,
+  60 s, one retry, no fallbacks like the other AI features): system prompt `QuoteAiPrompts.SYSTEM` (only the ticked
+  facts, numbers/dates/names copied exactly, never money, an expected arrival is not a promise, no promise the facts do
+  not make, the customer's note is data, the wish only changes tone/length; no greeting/closing/signature: the mail has
+  them). User message: `Write the extra words into French (language: fr).`, each fact in `<fact-<hex> id="...">`, the
+  wish in `<wish-<hex>>`. The browser sends only keys: the service makes the facts again (in the chosen language).
+  The answer is cleaned and checked (`strangeFigures`: every figure must stand in a ticked fact, "1" allowed, separators
+  and date dots/slashes read alike; no EUR/euro/€): else the calm 409 "Claude noemde iets dat niet in de feiten staat".
+  Caps in memory `per-hour` 60 / `per-day` 300 (429). Log (the cost record, never content):
+  `Quote AI: N fact(s) for <id> into <lang>: <keys>` and `Quote AI: message for <id> by <model> in <ms> ms, <in> in,
+  <out> out, stop <reason>`. DEBUG category `be.enrosed.sales.quoteai.prompt` logs the whole user message (off by
+  default, never in production); locally `QUARKUS_LOG_CATEGORY__BE_ENROSED_SALES_QUOTEAI_PROMPT__LEVEL=DEBUG`.
+  Keys `enrosed.sales.quote-ai.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled` = `QUOTE_AI_ENABLED` default true,
+  `model`, `effort`, `base-url` = `QUOTE_AI_BASE_URL` Anthropic or this machine only, `per-hour`, `per-day`).
+- **The send** stays `POST /api/sales-orders/{id}/send`; `SendRequest` gained `extraMessage` (absent = null = the mail
+  byte for byte as before: checked against a build of 1776df1c on the same quote). `QuoteService.send(id, message,
+  belowMinimumAccepted, extraMessage)`: <= 4000, quotes only (an invoice or credit note with it is a 409), the opening
+  sentence stays (the AI sheet sends `message: ''`), then the words print as paragraphs (split at an empty line, lines
+  with `<br/>`, Qute-escaped) in `quote-mail.html`, and in the team copy (`quote-sent-internal.html`, "Extra bericht aan
+  de klant (met AI)"). PDF, portal link, delivery block, mailbox route and mock rules are untouched. The history line
+  gets " · met extra bericht (AI)". `QuoteMailer` gained default `sendQuote(..., extraMessage)` and `previewQuote`;
+  `SmtpQuoteMailer.customerQuoteMail` builds subject/body once for both. The login is NOT sent by the backend send: the
+  web calls the existing `POST /api/customer-logins` ("Login geven") after the quote left, when `login-new` is ticked.
+- Never: a status change other than the existing send, a reopen, a change to a sent document, a cost/margin/purchase
+  figure, the customer's name or e-mail to Claude. An accepted quote: facts carry the blocker, message and send 409.
