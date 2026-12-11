@@ -62,9 +62,11 @@ public final class MailChain {
      * is a phone number written without "tel:" ("<+32%2047%20123%2045%2067>", Outlook quoting Gmail) and callto:, sip:,
      * skype: targets; places a line with a phone number, e-mail or web address word by word and number by number (other
      * grouping, "+32 (0) 47" as "+32 47"); and knows Outlook's placeholders for a picture it did not send or blocked
-     * ("[Afbeelding verwijderd door afzender.]"). The pass takes every row again.
+     * ("[Afbeelding verwijderd door afzender.]"). The pass takes every row again. 7 (2026-12-11, the last mail version 6
+     * kept whole "plain-only"): such a placeholder also counts after Gmail's picture word ("[image: Afbeelding verwijderd
+     * door afzender.]", Outlook quoting a Gmail chain). The pass takes every row again.
      */
-    public static final int VERSION = 6;
+    public static final int VERSION = 7;
 
     public enum Kind { REPLY, FORWARD }
 
@@ -2288,16 +2290,27 @@ public final class MailChain {
         return out.append(text, from, text.length()).toString();
     }
 
-    /** text without Outlook's places of a picture it did not send or blocked (PLACEHOLDERS), each "[…]" or "<…>" whole. */
+    /**
+     * text without Outlook's places of a picture it did not send or blocked (PLACEHOLDERS), each "[…]" or "<…>" whole;
+     * version 7: also with Gmail's picture word in front ("[image: Afbeelding verwijderd door afzender.]").
+     */
     private static String withoutPlaceholders(String text) {
         if (text.indexOf('[') < 0 && text.indexOf('<') < 0) return text;
         List<int[]> spans = new ArrayList<>();
         Matcher bracket = BRACKETED.matcher(text);
         while (bracket.find()) {
             String inside = bracket.group(1) != null ? bracket.group(1) : bracket.group(2);
-            if (PLACEHOLDERS.contains(phraseKey(inside))) spans.add(new int[] {bracket.start(), bracket.end()});
+            if (placeholder(inside)) spans.add(new int[] {bracket.start(), bracket.end()});
         }
         return spans.isEmpty() ? text : blanked(text, spans);
+    }
+
+    /** Whether inside is one of PLACEHOLDERS, also after a leading IMAGE_WORD ("image:", any case, spaces around the colon). */
+    private static boolean placeholder(String inside) {
+        if (PLACEHOLDERS.contains(phraseKey(inside))) return true;
+        String name = inside.strip();
+        Matcher word = IMAGE_WORD.matcher(name);
+        return word.lookingAt() && PLACEHOLDERS.contains(phraseKey(name.substring(word.end())));
     }
 
     /** How a placeholder is compared: lower case, without accents, every run of other characters one space, trimmed. */

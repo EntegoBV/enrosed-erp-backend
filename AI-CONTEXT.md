@@ -5776,6 +5776,8 @@ e-mail or a web address passes when every number is one of the HTML's text or hr
 "+32 (0) 47" = "+32 47", `Numbers`) and every word of 2+ letters is a word of the HTML's text, an alt or a title.
 Everything else stays strict. **Version 6**: the pass takes every row again. Checks in `work/mail-r9/run/be-v6/RESULT.md`.
 
+**Version 7** (2026-12-11): a placeholder also counts in Gmail's "[image: …]"; checks in `work/mail-r9/run/be-v7/RESULT.md`.
+
 ## Inbox UX round 2: Claude looks into the ERP (r9ux2/be, 2026-12-10)
 
 Emre: "AI mag naar ERP gaan kijken". A draft (REPLY) and every task on the writer's text (IMPROVE, SHORTER, FORMAL,

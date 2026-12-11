@@ -224,6 +224,8 @@ writes as a bare URL-encoded number ("Tel + 32 (0) 47 1234567 <+32%2047%20...>",
 with a phone number, e-mail or web address whose numbers and words all stand in the HTML (in another grouping, "+32 (0)
 47" as "+32 47", a word only in a picture's alt), and Outlook's "[Afbeelding verwijderd door afzender.]" / "[Image
 removed by sender.]" (nine languages). The pass takes every row again; the log lines say "version 6".
+
+**Version 7 (2026-12-11).** Also "[image: Afbeelding verwijderd door afzender.]"; the log lines say "version 7".
 - A mail whose cleaning goes wrong stays as it was: the per-mail line "mail N kept whole (lost ...)" (the check found a
   line that would get lost) is written at DEBUG only since version 4 (the batch line counts it), "mail N kept as it was
   (its split failed: ...)" at WARN: the mail is then shown whole, as before round 9, and is not tried again. "mail N
