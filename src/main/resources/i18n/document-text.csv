@@ -303,3 +303,6 @@ loadType;Type;Type;Type;Typ;Tipo;Typ;Tipo;Tür;Τύπος
 loadHeight;Hoogte;Hauteur;Height;Höhe;Altura;Wysokość;Altura;Yükseklik;Ύψος
 productCount;Producten;Produits;Products;Produkte;Productos;Produkty;Produtos;Ürünler;Προϊόντα
 draft;Concept;Brouillon;Draft;Entwurf;Borrador;Wersja robocza;Rascunho;Taslak;Πρόχειρο
+loadPlanTitle;Laadplan;Plan de chargement;Load plan;Ladeplan;Plan de carga;Plan załadunku;Plano de carga;Yükleme planı;Σχέδιο φόρτωσης
+loadPlanNote;Illustratie van de lading. De werkelijke stapeling kan licht afwijken.;Illustration du chargement. L'empilement réel peut légèrement différer.;Illustration of the load. The actual stacking may differ slightly.;Darstellung der Ladung. Die tatsächliche Stapelung kann leicht abweichen.;Ilustración de la carga. El apilado real puede variar ligeramente.;Ilustracja ładunku. Rzeczywiste ułożenie może się nieznacznie różnić.;Ilustração da carga. O empilhamento real pode variar ligeiramente.;Yükün görseli. Gerçek istifleme biraz farklı olabilir.;Απεικόνιση του φορτίου. Η πραγματική στοίβαξη μπορεί να διαφέρει ελαφρώς.
+loadPlanCarton;doos;carton;carton;Karton;caja;karton;caixa;koli;κιβώτιο

@@ -751,6 +751,24 @@ public class QuoteService {
     }
 
     /**
+     * The same staff download with the load plan in 3D: the pictures the ERP drew of the order's pallets,
+     * checked by {@link SalesPdfLoadPlans}, on a page of their own. Without pictures it is the download above.
+     * The document itself (lines, pallets, freight, price) is not touched.
+     */
+    public QuoteDocumentRenderer.Document document(long orderId,
+                                                    be.enrosed.shared.Language language,
+                                                    SalesPdfOptions options,
+                                                    SalesPdfLoadPlans.PdfRequest request) {
+        SalesOrder order = salesOrders.get(orderId);
+        QuoteDocumentRenderer.LoadPlan plan = SalesPdfLoadPlans.check(order, request);
+        if (plan == null) return document(orderId, language, options);
+        Customer customer = order.customerId() == null ? null : customers.get(order.customerId());
+        String portalUrl = activePortalUrl(order).orElse(null);
+        return renderer.render(order, salesOrders.price(order), customer, portalUrl, language,
+                options == null ? SalesPdfOptions.defaults() : options, plan);
+    }
+
+    /**
      * The PDF a logged-in customer downloads from their account: without the
      * signing link, and for an invoice or credit note as it was issued,
      * saying nothing about what was paid, offset or refunded since. The

@@ -5857,3 +5857,27 @@ Checks: `work/mail-r9/run/ux2/BE.md`. No migration; no new endpoint; the contrac
 - Known limits: delivery is the lines' delivery week or date as the document shows it now (hand-picked, else the
   estimate); old paid invoices that were never marked shipped count as "goods not shipped yet" for 120 days, as the
   ERP's own list says "Bestelling nog te verzenden"; advance invoices (voorschot) of a regular quote are not told apart.
+
+## Laadplan in 3D op offerte en factuur (2026-12-11)
+
+Emre: "Wanneer ik offerte of factuur pdf doe wil ik optie om de pallet vulling ook in 3d te kunnen tonen op de pdf".
+- **Who draws**: the ERP frontend, with the same 3D as "Pallets in 3D bekijken" (the kept laadindeling while it fits the
+  order, else the order's own pallets as that view loads them). The server has no 3D; it checks the pictures and prints
+  them. Nothing is stored; lines, pallets, freight, price and the sent document never change.
+- **Route**: `POST /api/sales-orders/{id}/pdf` (staff, same query switches as the GET), body
+  `{loadPlan: {kar, total, lengthCm, widthCm, units: [{image, positions, labels, heightCm, items: [{productId, cartons}]}]}}`.
+  A unit is one picture: one pallet, or a run of pallets loaded exactly alike (positions 1-based among `total`, labels
+  their ERP names). Without units it answers what the GET answers. The mail, the portal and the account copy never
+  carry a plan (they call the old render).
+- **Checks** (`SalesPdfLoadPlans.check`, 400 `{status, message}`): credit note ("Een creditnota heeft geen
+  laadplan"), loose cartons, > 60 pictures, total 1..1000, every position once and within total, labels as many as
+  positions (≤ 80 chars), height 1..400 (a fraction rounds up), items on the order's lines, whole omdozen 1..100000, a
+  product once per picture, ≤ 200 items; image a `data:image/jpeg|png;base64,` whose bytes are that kind, ≤ 3 MB decoded
+  (40 MB for all), 16..4096 px a side (read from the header only), written again from the checked bytes.
+- **Print** (`PdfQuoteRenderer.loadPlanView`, `quote.html` `.load-page`): a page after the document, before the terms:
+  kicker + "Laadplan", the line "Pallets: 3 · Dozen: 55 · 120 × 80 cm", pictures two to a row (76 mm; one alone 124 mm),
+  each with its head (`palletOf` / `karOf` / own name + `unitPosition`; a run "27 × Pallet 1 – 27 van 174"), "Hoogte
+  234 cm · 3 dozen" (`loadPlanCarton` for 1) and "3 × name · colour · Maat" in the line order. A product whose own name
+  is only its colour ("Rood", most French names) prints its family's name (`CatalogFamilyReader`), else the colour once.
+  The note `loadPlanNote` under the figures line (at the bottom it fell alone onto a new page). New text rows (9 languages): `loadPlanTitle`, `loadPlanNote`, `loadPlanCarton`.
+- Release order: backend first (an older backend answers the POST with 405, the screen then shows the error).

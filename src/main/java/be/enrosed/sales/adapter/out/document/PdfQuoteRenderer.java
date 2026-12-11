@@ -83,6 +83,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     /** Advance invoices and the slotfactuur of regular quotes. */
     @Inject
     Instance<be.enrosed.sales.application.SalesAdvanceBillingService> advanceBilling;
+    /** Family names for the load plan, where a product's own name is only its colour. */
+    @Inject
+    Instance<be.enrosed.catalog.application.port.out.CatalogFamilyReader> families;
     /** The documents, to name and date the invoice a credit note corrects. */
     @Inject
     Instance<be.enrosed.sales.application.port.out.SalesRepositories.Orders> orders;
@@ -123,6 +126,14 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     @Override
     public Document render(SalesOrder order, PricedOrder priced, Customer customer,
                            String portalUrl, Language override, SalesPdfOptions requestedOptions) {
+        return render(order, priced, customer, portalUrl, override, requestedOptions, null);
+    }
+
+    /** With the load plan in 3D (a staff download that asked for it): a page of pictures after the document. */
+    @Override
+    public Document render(SalesOrder order, PricedOrder priced, Customer customer,
+                           String portalUrl, Language override, SalesPdfOptions requestedOptions,
+                           LoadPlan loadPlan) {
         Language language = override != null ? override
                 : customer == null ? Language.NL : customer.language();
         Map<String, String> text = DocumentText.of(language);
@@ -420,6 +431,7 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                    language gets English - the only other version we maintain. */
                 .data("termsUrl", portalBaseUrl + "/voorwaarden"
                         + (language == Language.NL ? "" : "?lang=en"))
+                .data("loadPlan", loadPlanView(order, priced, loadPlan, language, text))
                 .render();
 
         return new Document((draftNumber ? fileSafe(text.get("draft")) + (order.id() == null ? "" : "-" + order.id())
@@ -871,6 +883,135 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     /** The word next to every load count: "Karren" on a Deense kar, else the "Pallets" every document always printed. */
     private static String loadUnits(SalesOrder order, Map<String, String> text) {
         return text.get(order.onKar() ? "karren" : "pallets");
+    }
+
+    /* ---- load plan in 3D (2026-12-11) ------------------------------------------------------------ */
+
+    /** The load plan page: one line of figures and the pictures, two to a row (one large when there is one). */
+    public record LoadPlanView(String summary, boolean single, List<List<LoadCardView>> rows) {}
+
+    /**
+     * One picture: its head ("Pallet 2 van 4", "Pallet 3 – 17 van 33" for a run loaded alike, an own name with
+     * "2 van 4"), {@code countText} "15 ×" for a run, the facts (height, omdozen) and what stands on it.
+     */
+    public record LoadCardView(String image, String heading, String countText, String facts, List<String> contents) {}
+
+    /** Null without a plan: the template prints no page then. */
+    private LoadPlanView loadPlanView(SalesOrder order, PricedOrder priced, LoadPlan plan, Language language,
+                                      Map<String, String> text) {
+        if (plan == null || plan.units().isEmpty()) return null;
+        boolean internalNames = order.isPartnerDeal();
+        Map<Long, String> names = new LinkedHashMap<>();
+        Map<Long, Integer> lineOrder = new LinkedHashMap<>();
+        Map<Long, String> familyNames = colourNamedFamilies(priced, language, internalNames);
+        for (PricedOrder.Line line : priced.lines()) {
+            if (line.productId() == null || names.containsKey(line.productId())) continue;
+            lineOrder.put(line.productId(), lineOrder.size());
+            Product product = product(line.productId());
+            String fallback = cleanFallbackTitle(line.customerDescription());
+            String title = product == null ? fallback : internalNames
+                    ? nonBlank(product.name(), nonBlank(product.nameIn(language), fallback))
+                    : nonBlank(product.nameIn(language), fallback);
+            String variant = product == null ? null : internalNames
+                    ? joinDetails(product.colourIn(Language.NL), product.variantSize())
+                    : joinDetails(product.colourIn(language), product.variantSize());
+            /* A product named by its colour alone ("Rood", in French many are "Rouge") reads by its family's name
+               with the colour after it, as the v2 pakbon does; without a family it does not print the colour twice. */
+            String name = nonBlank(title, "-");
+            if (product != null && colourNamed(product, name, language, internalNames)) {
+                String family = product.familyId() == null ? null : familyNames.get(product.familyId());
+                if (family != null) name = family;
+                else variant = joinDetails(product.variantSize());
+            }
+            names.put(line.productId(), variant == null || variant.isBlank() ? name : name + " · " + variant);
+        }
+        String total = Integer.toString(plan.total());
+        String boxesWord = text.get("portalBoxes");
+        int cartonsAll = 0;
+        List<LoadCardView> cards = new ArrayList<>();
+        for (LoadPlanUnit unit : plan.units()) {
+            List<Integer> positions = unit.positions();
+            String heading;
+            if (positions.size() == 1) {
+                String n = Integer.toString(positions.get(0));
+                String label = unit.labels().isEmpty() ? "" : unit.labels().get(0);
+                var automatic = be.enrosed.sales.domain.OrderPallet.AUTOMATIC_LABEL.matcher(label);
+                heading = label.isBlank() ? text.get(plan.kar() ? "karOf" : "palletOf").formatted(n, total)
+                        : automatic.matches() ? text.get("Kar".equals(automatic.group(1)) ? "karOf" : "palletOf").formatted(n, total)
+                        : label + " · " + text.get("unitPosition").formatted(n, total);
+            } else {
+                heading = text.get(plan.kar() ? "karOf" : "palletOf").formatted(ranges(positions), total);
+            }
+            int cartons = unit.items().stream().mapToInt(LoadPlanItem::cartons).sum();
+            cartonsAll += cartons * positions.size();
+            List<String> facts = new ArrayList<>();
+            if (unit.heightCm() != null) facts.add(text.get("loadHeight") + " " + unit.heightCm() + " cm");
+            if (cartons > 0) facts.add(cartons + " " + (cartons == 1 ? text.get("loadPlanCarton") : boxesWord));
+            List<String> contents = unit.items().stream()
+                    .sorted(java.util.Comparator.comparingInt(item -> lineOrder.getOrDefault(item.productId(), Integer.MAX_VALUE)))
+                    .map(item -> item.cartons() + " × " + names.getOrDefault(item.productId(), "-"))
+                    .toList();
+            cards.add(new LoadCardView(unit.image(), heading, positions.size() > 1 ? positions.size() + " ×" : null,
+                    String.join(" · ", facts), contents));
+        }
+        List<String> summary = new ArrayList<>();
+        summary.add(loadUnits(order, text) + ": " + total);
+        if (cartonsAll > 0) summary.add(text.get("cartons") + ": " + cartonsAll);
+        if (plan.lengthCm() != null && plan.widthCm() != null)
+            summary.add(decimal(plan.lengthCm(), language) + " × " + decimal(plan.widthCm(), language) + " cm");
+        List<List<LoadCardView>> rows = new ArrayList<>();
+        for (int i = 0; i < cards.size(); i += 2) rows.add(cards.subList(i, Math.min(cards.size(), i + 2)));
+        return new LoadPlanView(String.join("  ·  ", summary), cards.size() == 1, List.copyOf(rows));
+    }
+
+    /** The product's name is its colour, nothing else. */
+    private static boolean colourNamed(Product product, String name, Language language, boolean internalNames) {
+        String colour = internalNames ? product.colourIn(Language.NL) : product.colourIn(language);
+        return colour != null && !colour.isBlank() && name != null && colour.strip().equalsIgnoreCase(name.strip());
+    }
+
+    /** Family names (in the document's language) of the products whose own name is only their colour. */
+    private Map<Long, String> colourNamedFamilies(PricedOrder priced, Language language, boolean internalNames) {
+        if (families == null || !families.isResolvable()) return Map.of();
+        java.util.Set<Long> familyIds = new java.util.HashSet<>();
+        for (PricedOrder.Line line : priced.lines()) {
+            Product product = product(line.productId());
+            if (product == null || product.familyId() == null) continue;
+            String own = internalNames ? nonBlank(product.name(), product.nameIn(language)) : product.nameIn(language);
+            if (colourNamed(product, own, language, internalNames)) familyIds.add(product.familyId());
+        }
+        if (familyIds.isEmpty()) return Map.of();
+        Map<Long, String> found = new java.util.HashMap<>();
+        try {
+            for (var family : families.get().findByIds(familyIds)) {
+                String name = family.nameIn(internalNames ? Language.NL : language);
+                if (family.id() != null && name != null && !name.isBlank()) found.put(family.id(), name.strip());
+            }
+        } catch (RuntimeException unreadable) {
+            /* the load plan then prints the products' own names */
+        }
+        return found;
+    }
+
+    /** 3, 4, 5, 9 → "3 – 5, 9". */
+    static String ranges(List<Integer> positions) {
+        List<Integer> sorted = positions.stream().sorted().toList();
+        List<String> parts = new ArrayList<>();
+        int i = 0;
+        while (i < sorted.size()) {
+            int from = sorted.get(i);
+            int to = from;
+            while (i + 1 < sorted.size() && sorted.get(i + 1) == to + 1) to = sorted.get(++i);
+            parts.add(to > from + 1 ? from + " – " + to : to == from + 1 ? from + ", " + to : Integer.toString(from));
+            i++;
+        }
+        return String.join(", ", parts);
+    }
+
+    /** 58.5 → "58,5" in languages with a decimal comma, "58.5" in English. */
+    private static String decimal(java.math.BigDecimal value, Language language) {
+        String plain = value.stripTrailingZeros().toPlainString();
+        return language == Language.EN ? plain : plain.replace('.', ',');
     }
 
 }

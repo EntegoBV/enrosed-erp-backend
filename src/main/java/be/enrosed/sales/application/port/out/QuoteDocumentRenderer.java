@@ -23,6 +23,44 @@ public interface QuoteDocumentRenderer {
         return render(order, priced, customer, portalUrl);
     }
 
+    /* ---- load plan in 3D (2026-12-11) ---------------------------------- */
+
+    /** One product on a pictured pallet: its omdozen. */
+    record LoadPlanItem(long productId, int cartons) {}
+
+    /**
+     * One picture of the load plan: a pallet (or kar) as the ERP's 3D draws it, or a run of pallets that are
+     * loaded exactly alike ({@code positions} 1-based among {@code LoadPlan.total}, {@code labels} their names
+     * in the ERP, "Pallet 3" or an own name). {@code image} is a checked JPEG or PNG data URI; {@code heightCm}
+     * the top of the drawn load, the pallet itself included (null when unknown).
+     */
+    record LoadPlanUnit(String image, List<Integer> positions, List<String> labels,
+                        Integer heightCm, List<LoadPlanItem> items) {
+        public LoadPlanUnit {
+            positions = positions == null ? List.of() : List.copyOf(positions);
+            labels = labels == null ? List.of() : List.copyOf(labels);
+            items = items == null ? List.of() : List.copyOf(items);
+        }
+    }
+
+    /**
+     * The load plan a staff download may carry (Emre, 2026-12-11: "optie om de pallet vulling ook in 3d te
+     * kunnen tonen op de pdf"): pictures the ERP drew of the order's own pallets, printed on a page of their own.
+     * {@code kar}: the carrier is the Deense kar; {@code lengthCm} × {@code widthCm} its floor.
+     */
+    record LoadPlan(boolean kar, int total, java.math.BigDecimal lengthCm, java.math.BigDecimal widthCm,
+                    List<LoadPlanUnit> units) {
+        public LoadPlan {
+            units = units == null ? List.of() : List.copyOf(units);
+        }
+    }
+
+    /** A staff download with the load plan; renderers without one print the document as always. */
+    default Document render(SalesOrder order, PricedOrder priced, Customer customer,
+                            String portalUrl, Language language, SalesPdfOptions options, LoadPlan loadPlan) {
+        return render(order, priced, customer, portalUrl, language, options);
+    }
+
     /* ---- packing slip ------------------------------------------------ */
 
     /**
