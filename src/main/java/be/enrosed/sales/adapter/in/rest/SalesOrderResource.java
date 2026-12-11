@@ -886,23 +886,30 @@ public class SalesOrderResource {
                                 @QueryParam("showBarcode") @DefaultValue("false")
                                 boolean showBarcode,
                                 @QueryParam("design") String design,
-                                @QueryParam("layout") String layout) {
+                                @QueryParam("layout") String layout,
+                                @QueryParam("language") String language) {
         QuoteDocumentRenderer.Document document = quotes.packingSlip(id,
                 SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design),
-                        "per-pallet".equalsIgnoreCase(layout == null ? null : layout.strip())));
+                        "per-pallet".equalsIgnoreCase(layout == null ? null : layout.strip())),
+                language == null || language.isBlank() ? null : Language.of(language));
         return Response.ok(document.content())
                 .header("Content-Disposition", "inline; filename=" + document.filename())
                 .build();
     }
 
+    /** Java-call compatibility for callers predating the chosen language. */
+    public Response packingSlip(long id, boolean showOuterCarton, boolean showBarcode, String design, String layout) {
+        return packingSlip(id, showOuterCarton, showBarcode, design, layout, null);
+    }
+
     /** Java-call compatibility for callers predating the per-pallet layout. */
     public Response packingSlip(long id, boolean showOuterCarton, boolean showBarcode, String design) {
-        return packingSlip(id, showOuterCarton, showBarcode, design, null);
+        return packingSlip(id, showOuterCarton, showBarcode, design, null, null);
     }
 
     /** Java-call compatibility for callers predating packing-slip options. */
     public Response packingSlip(long id) {
-        return packingSlip(id, false, false, null, null);
+        return packingSlip(id, false, false, null, null, null);
     }
 
     /* ---- laadindeling (load record): what was really loaded; never changes the order ---------------- */

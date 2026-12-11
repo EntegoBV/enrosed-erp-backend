@@ -867,7 +867,7 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     String packingSlipHtml(PackingSlip slip, SalesPdfOptions requestedOptions) {
         SalesPdfOptions options = requestedOptions == null
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
-        Language slipLanguage = slip.customer() == null ? Language.NL : slip.customer().language();
+        Language slipLanguage = slip.slipLanguage();
         Map<String, String> text = DocumentText.of(slipLanguage);
         boolean kar = slip.order() != null && slip.order().onKar();
         return (options.packingSlipV2() ? packingSlipV2Template : packingSlipTemplate)

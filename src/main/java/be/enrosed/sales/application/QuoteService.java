@@ -198,14 +198,21 @@ public class QuoteService {
     /** Warehouse export with opt-in, price-free product master data. */
     public QuoteDocumentRenderer.Document packingSlip(long orderId,
                                                        SalesPdfOptions requestedOptions) {
+        return packingSlip(orderId, requestedOptions, null);
+    }
+
+    /** The same in a chosen language (2026-12-11); null keeps the customer's language. */
+    public QuoteDocumentRenderer.Document packingSlip(long orderId,
+                                                       SalesPdfOptions requestedOptions,
+                                                       be.enrosed.shared.Language requestedLanguage) {
         SalesPdfOptions options = requestedOptions == null
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
         SalesOrder order = salesOrders.get(orderId);
         if (order.isCreditNote()) throw new BusinessRuleException("Een creditnota heeft geen pakbon");
         Customer customer = order.customerId() == null ? null : customers.get(order.customerId());
-        /* The renderer's own rule: the slip leaves in the customer's language. */
-        be.enrosed.shared.Language language = customer == null
-                ? be.enrosed.shared.Language.NL : customer.language();
+        /* The slip leaves in the language chosen in the ERP, else in the customer's. */
+        be.enrosed.shared.Language language = requestedLanguage != null ? requestedLanguage
+                : customer == null ? be.enrosed.shared.Language.NL : customer.language();
         /* The second design prints the product apart from its colour and size, under the name the
            catalogue and the website give it: its family name in the slip's language. A variant's own
            translated name is often only its colour ("Red", "Rouge"), now and then another variant's. */
@@ -309,11 +316,10 @@ public class QuoteService {
 
         /* A concept invoice has no number yet: its slip reads "Concept" in the slip's language. */
         SalesOrder shown = order.awaitsNumber()
-                ? order.withNumber(be.enrosed.shared.DocumentText.of(customer == null ? be.enrosed.shared.Language.NL
-                        : customer.language()).get("draft")) : order;
+                ? order.withNumber(be.enrosed.shared.DocumentText.of(language).get("draft")) : order;
         return renderer.packingSlip(new QuoteDocumentRenderer.PackingSlip(
                 shown, customer, pallets, loose, totalCartons, totalPieces,
-                order.loadMode() == LoadMode.LOOSE_CARTONS, totalQuantity), options);
+                order.loadMode() == LoadMode.LOOSE_CARTONS, totalQuantity, language), options);
     }
 
     /** One pallet or kar the pakbon prints, whatever it comes from. */

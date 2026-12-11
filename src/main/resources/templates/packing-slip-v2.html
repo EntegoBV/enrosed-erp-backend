@@ -8,6 +8,9 @@
        a warm hairline, Jost for every figure, code and name, Cormorant Garamond only for wordy titles, gold labels, a
        tick box per line, the totals in the masthead. Every visible word comes from the translated map t or from the
        data; the rest are numbers, codes and units. Version 1 (packing-slip.html) stays as it is.
+       2026-12-11, v1 + v2 combined (Emre: "combineer v1 design met v2 design"): v1's frame - the burgundy number
+       block with the gold rule, the burgundy column bar, compact ruled rows in one box, the cream pallet band and
+       the gold-ruled total band - around v2's lines: tick, number, photo, name apart from size and colour.
        Per line: a small photo (the product's sales photo, as on the quote; a soft EN tile without one), the name in
        the slip's language and one calm spec line of values without labels (size, the colour
        when the name does not already say it, the Maat, and the EAN when asked), the outer-carton facts under it.
@@ -47,7 +50,10 @@
     .logo { display: block; width: auto; height: 8mm; max-width: 56mm; }
     .wordmark { color: #4b1024; font-size: 22pt; font-weight: 600; letter-spacing: 1.5px; line-height: 1.2; }
     .company { margin-top: 1.6mm; color: #806c70; font-size: 7.5pt; line-height: 1.38; }
-    .mast-doc { width: 84mm; text-align: right; }
+    .mast-doc { width: 62mm; padding: 2.6mm 3.4mm 2.4mm; text-align: right; vertical-align: top !important; background: #7a2036; border-top: .8mm solid #c9a45c; }
+    .mast-doc .eyebrow { color: #ffffff; font-size: 7.2pt; font-weight: 600; letter-spacing: 1.6px; }
+    .mast-doc .docno { color: #f4dfac; font-size: 16pt; font-weight: 600; }
+    .doc-date { margin-top: .8mm; color: #ddd4ca; font-size: 7.8pt; line-height: 1.2; }
     .eyebrow { color: #85683a; font-size: 6.6pt; font-weight: 500; letter-spacing: 1.2px; text-transform: uppercase; line-height: 1.3; }
     .docno { margin-top: 1.1mm; color: #4b1024; font-size: 19pt; font-weight: 500; letter-spacing: .3px; line-height: 1.08; white-space: nowrap; }
     .mast-rule { margin: 2.4mm 0 2.1mm; border-top: .25mm solid #d9c39a; }
@@ -79,16 +85,16 @@
     table.sec thead, table.sec tbody { -fs-page-break-min-height: 0; }
     table.sec thead { display: table-header-group; }
     table.sec tr { page-break-inside: avoid; }
-    table.sec th { padding: 0 0 1.2mm; }
-    table.sec td.slot { padding: 0 0 1.2mm; }
-    .sec-head { padding: 0 1.8mm 1.1mm; }
+    table.sec th { padding: 0; }
+    table.sec td.slot { padding: 0; }
+    .sec-head { padding: 1.6mm 2.6mm 1.5mm; background: #f7f1e8; border-top: .55mm solid #c9a45c; border-left: .2mm solid #ddd3c8; border-right: .2mm solid #ddd3c8; }
     .sec-title { color: #4b1024; font-size: 15.5pt; font-weight: 600; line-height: 1.1; }
-    .sec-name { color: #4b1024; font-size: 13pt; font-weight: 500; line-height: 1.2; }
+    .sec-name { color: #181411; font-size: 11pt; font-weight: 600; line-height: 1.2; }
     .sec-meta { color: #725e64; font-size: 8.5pt; line-height: 1.2; }
 
-    .cols-wrap { padding: 1.3mm 3.2mm 1.1mm 2.6mm; background: #fbf7f2; border-radius: 1.8mm; }
+    .cols-wrap { padding: 1.3mm 3mm 1.1mm 2.4mm; background: #7a2036; }
     .cols { table-layout: fixed; }
-    .cols td { vertical-align: bottom; color: #725e64; font-size: 6.6pt; font-weight: 500; letter-spacing: .6px; text-transform: uppercase; line-height: 1.25; }
+    .cols td { vertical-align: bottom; color: #ffffff; font-size: 6.6pt; font-weight: 500; letter-spacing: .6px; text-transform: uppercase; line-height: 1.25; }
     .c-lead { width: 10.5mm; }
     .c-ctn { width: 12.5mm; padding-right: 5.5mm; text-align: right; }
     .c-qty { width: 34mm; }
@@ -98,8 +104,8 @@
     .c-what { padding-right: 4mm; }
 
     /* One card per line: tick box and line number, the name with one calm spec line, the figures on the right. */
-    .line { padding: 1.6mm 3mm 1.7mm 2.4mm; }
-    .line + .line { margin-top: 1.2mm; }
+    .card.line { padding: 1.4mm 3mm 1.4mm 2.4mm; border-radius: 0; border-width: 0 .2mm .2mm; border-color: #ddd3c8; border-bottom-color: #ebe4dc; }
+    tr.alt .card.line { background: #fbf8f4; }
     .lgrid { table-layout: fixed; }
     .lgrid td { vertical-align: baseline; }
     .lgrid td.c-photo { vertical-align: top; line-height: 0; }
@@ -107,7 +113,7 @@
     .ph-empty { display: block; width: 11mm; height: 11mm; padding-top: 3.5mm; border-radius: 1.4mm; background: #fbf7f2; border: .2mm solid #ede4d8; color: #ad8952; font-size: 8.5pt; font-weight: 600; letter-spacing: 1px; text-align: center; line-height: 1; }
     .tick { display: inline-block; width: 3.4mm; height: 3.4mm; margin-right: 1.7mm; border: .3mm solid #85683a; border-radius: .8mm; vertical-align: -.55mm; }
     .pos { display: inline-block; min-width: 4.6mm; color: #85683a; font-size: 8pt; font-weight: 500; }
-    .pname { color: #4b1024; font-size: 9.8pt; font-weight: 500; line-height: 1.3; }
+    .pname { color: #181411; font-size: 9.8pt; font-weight: 600; line-height: 1.3; }
     .pspec { margin-top: .4mm; color: #30242a; font-size: 8.5pt; line-height: 1.3; }
     .pdet { margin-top: .3mm; color: #725e64; font-size: 7.5pt; line-height: 1.32; }
     .sp { display: inline-block; }
@@ -122,7 +128,8 @@
 
     /* The end of the list: the last two lines, the totals and the signatures share one row, so they travel together
        and a last page never holds the signatures alone. */
-    .tcard { margin-top: 1.2mm; padding: 2mm 2.9mm 2mm 2.3mm; background: #fbf7f2; border: .3mm solid #85683a; }
+    .tcard { margin-top: 2.6mm; padding: 2.2mm 3mm 2.2mm 2.4mm; background: #f7f1e8; border: 0; border-top: .8mm solid #c9a45c; border-radius: 0; }
+    .tcard .fig { color: #7a2036; }
     .tcard .fig { font-size: 12pt; }
     .tcard .fig--main { font-size: 13.5pt; }
     .tlabel { color: #4b1024; font-size: 15.5pt; font-weight: 600; line-height: 1.1; }
@@ -149,9 +156,9 @@
     .ov td.ov-name { color: #4b1024; font-size: 10.5pt; font-weight: 600; }
     .ov tr { page-break-inside: avoid; }
     .unit-page { page-break-before: always; }
-    .unit-head { padding: 4mm 5mm 4.4mm; page-break-inside: avoid; border: .6mm solid #4b1024; }
-    .unit-big { color: #4b1024; font-size: 40pt; font-weight: 600; line-height: 1.1; }
-    .unit-pos { margin-top: 1.2mm; color: #85683a; font-size: 26pt; font-weight: 600; line-height: 1.1; }
+    .card.unit-head { padding: 4mm 5mm 4.4mm; page-break-inside: avoid; background: #7a2036; border: 0; border-top: 1.1mm solid #c9a45c; border-radius: 0; }
+    .unit-big { color: #ffffff; font-size: 40pt; font-weight: 600; line-height: 1.1; }
+    .unit-pos { margin-top: 1.2mm; color: #f4dfac; font-size: 26pt; font-weight: 600; line-height: 1.1; }
     .unit-facts { margin-top: 2.4mm; padding: 3mm 4.6mm; page-break-inside: avoid; }
     .unit-facts table { table-layout: fixed; }
     .unit-facts td.uf-right { text-align: right; }
@@ -251,12 +258,12 @@
     <td class="mast-doc">
       <div class="eyebrow">{t.packingSlip}</div>
       <div class="docno">{slip.order.number}</div>
+      <div class="doc-date">{date}</div>
     </td>
   </tr></table>
   <div class="mast-rule"></div>
   <table class="facts"><tr>
-    <td class="f-date"><div class="lab">{t.date}</div><div class="fact-value nowrap">{date}</div>
-      <div class="f-terms"><div class="lab">{t.delivery}</div><div class="fact-value">{slip.order.incoterm}</div></div></td>
+    <td class="f-date"><div class="lab">{t.delivery}</div><div class="fact-value">{slip.order.incoterm}</div></td>
     <td class="f-addr">
       <div class="lab">{t.deliveryAddress}</div>
       {#if slip.customer}
@@ -326,7 +333,7 @@
       {#include $columns /}
     </th></tr></thead>
     <tbody>
-    {#for item in pallet.items}<tr><td class="slot">
+    {#for item in pallet.items}<tr{#if item_even} class="alt"{/if}><td class="slot">
       {#include $line it=item no=item_count /}
     </td></tr>{/for}
     </tbody>
@@ -354,7 +361,7 @@
       {#include $columns /}
     </th></tr></thead>
     <tbody>
-    {#for item in slip.loose}<tr><td class="slot">
+    {#for item in slip.loose}<tr{#if item_even} class="alt"{/if}><td class="slot">
       {#include $line it=item no=item_count /}
     </td></tr>{/for}
     </tbody>
@@ -379,7 +386,7 @@
     {#include $line it=item no=item_count /}
     {#include $closing /}
   </td></tr>
-  {#else}<tr><td class="slot">
+  {#else}<tr{#if item_even} class="alt"{/if}><td class="slot">
     {#include $line it=item no=item_count /}
   </td></tr>{/if}
   {/for}
@@ -402,7 +409,7 @@
     {#include $line it=item no=item_count /}
     {#include $closing /}
   </td></tr>
-  {#else}<tr><td class="slot">
+  {#else}<tr{#if item_even} class="alt"{/if}><td class="slot">
     {#include $line it=item no=item_count /}
   </td></tr>{/if}
   {/for}

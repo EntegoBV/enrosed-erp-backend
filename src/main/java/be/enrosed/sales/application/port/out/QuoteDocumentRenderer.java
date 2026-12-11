@@ -163,7 +163,21 @@ public interface QuoteDocumentRenderer {
                        int totalCartons, int totalPieces,
                        boolean looseCartons,
                        /* "48 bowls"; null when the lines count different units and a sum would lie. */
-                       String totalQuantityText) {
+                       String totalQuantityText,
+                       /* The slip's language when chosen in the ERP (2026-12-11); null = the customer's. */
+                       Language language) {
+        /** Compatibility for callers written before the slip's language could be chosen. */
+        public PackingSlip(SalesOrder order, Customer customer,
+                           List<PackingPallet> pallets, List<PackingItem> loose,
+                           int totalCartons, int totalPieces, boolean looseCartons, String totalQuantityText) {
+            this(order, customer, pallets, loose, totalCartons, totalPieces, looseCartons, totalQuantityText, null);
+        }
+
+        /** The language the slip prints in: the chosen one, else the customer's, else Dutch. */
+        public Language slipLanguage() {
+            return language != null ? language : customer == null ? Language.NL : customer.language();
+        }
+
         /** The omdozen of the loose rest, for the overview of the per-pallet pakbon. */
         public int looseCartonCount() {
             return loose == null ? 0 : loose.stream().mapToInt(PackingItem::cartons).sum();
@@ -173,7 +187,7 @@ public interface QuoteDocumentRenderer {
         public PackingSlip(SalesOrder order, Customer customer,
                            List<PackingPallet> pallets, List<PackingItem> loose,
                            int totalCartons, int totalPieces, boolean looseCartons) {
-            this(order, customer, pallets, loose, totalCartons, totalPieces, looseCartons, null);
+            this(order, customer, pallets, loose, totalCartons, totalPieces, looseCartons, null, null);
         }
     }
 
