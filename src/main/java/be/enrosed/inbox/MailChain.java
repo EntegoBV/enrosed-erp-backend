@@ -8,6 +8,9 @@ import org.jsoup.nodes.TextNode;
 import org.jsoup.select.NodeTraversor;
 import org.jsoup.select.NodeVisitor;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
@@ -55,8 +58,13 @@ public final class MailChain {
      * that is only the plain part's rendering of the HTML's markup no longer keeps the mail whole (Rendered: a
      * picture's "[name]", "*" "_" "~" around words, an address, link or phone number the HTML holds in a link or with
      * other spacing, a line a wrap cut out of a longer one); the pass takes every row again, the kept-whole ones included.
+     * 6 (2026-12-10, the six mails version 5 still kept whole "plain-only"): Rendered also takes out a link target that
+     * is a phone number written without "tel:" ("<+32%2047%20123%2045%2067>", Outlook quoting Gmail) and callto:, sip:,
+     * skype: targets; places a line with a phone number, e-mail or web address word by word and number by number (other
+     * grouping, "+32 (0) 47" as "+32 47"); and knows Outlook's placeholders for a picture it did not send or blocked
+     * ("[Afbeelding verwijderd door afzender.]"). The pass takes every row again.
      */
-    public static final int VERSION = 5;
+    public static final int VERSION = 6;
 
     public enum Kind { REPLY, FORWARD }
 
@@ -1796,6 +1804,14 @@ public final class MailChain {
      *
      * Everything else stays strict: a real word that stands only in the plain part still keeps the mail WHOLE. Pure,
      * built once per check and only when a line needs it.
+     *
+     * Version 6 (2026-12-10; version 5 still kept 6 of 394 mails whole "plain-only"), only for a line version 5 could not
+     * place: also a target that is a phone number written without "tel:" ("Tel + 32 (0) 47 1234567 <+32%2047%20123%2045%2067>",
+     * Outlook quoting a Gmail signature) when its digits are a number of the line or of a link, and callto:, sip:, skype:
+     * targets; Outlook's placeholder for a picture it did not send or blocked ("[Afbeelding verwijderd door afzender.]");
+     * and a line with a phone number, e-mail or web address is placed word by word and number by number (every number one
+     * of the HTML by its digits, also "+32 (0) 47" as "+32 47"; every word of 2+ letters one of the HTML's text, alt or
+     * title). A line without such a number or address keeps the strict rule.
      */
     private static final class Rendered {
         private final Html model;
@@ -1813,6 +1829,13 @@ public final class MailChain {
         private final Set<String> have = new HashSet<>();
         private String corpus;
         private String corpusBare;
+        /* Version 6 (prepareV6, built only when a line needs it). */
+        private boolean readyV6;
+        /** The letter-and-digit runs of the HTML's text and of every alt and title, lower case. */
+        private final Set<String> htmlWords = new HashSet<>();
+        /** The numbers of the HTML's text and of its links' targets; and of the links' targets alone. */
+        private final Numbers htmlNumbers = new Numbers();
+        private final Numbers hrefNumbers = new Numbers();
 
         Rendered(Html model, String[] texts) {
             this.model = model;
@@ -1832,8 +1855,25 @@ public final class MailChain {
             int after = joinable(lines, index, 1);
             if (before >= 0 && coversText(lines.get(before).text + line.text)) return true;
             if (after >= 0 && coversText(line.text + lines.get(after).text)) return true;
-            return before >= 0 && after >= 0 && coversText(lines.get(before).text + line.text + lines.get(after).text);
+            if (before >= 0 && after >= 0 && coversText(lines.get(before).text + line.text + lines.get(after).text)) return true;
+            /* Version 6, only for what version 5 could not place: the same line, alone and joined the same way; word by
+               word only when the line itself writes a phone number or an address (never through its neighbour's). At
+               most LINES_V6 lines a check: a plain part of thousands of them stays whole, as before, and the check stays
+               as cheap as version 5's. */
+            if (placedV6 >= LINES_V6) return false;
+            if (!readyV6) prepareV6();
+            boolean loose = holdsContact(line.text);
+            boolean placed = coversV6(line.text, loose)
+                    || (before >= 0 && coversV6(lines.get(before).text + line.text, loose))
+                    || (after >= 0 && coversV6(line.text + lines.get(after).text, loose))
+                    || (before >= 0 && after >= 0 && coversV6(lines.get(before).text + line.text + lines.get(after).text, loose));
+            if (placed) placedV6++;
+            return placed;
         }
+
+        /** The most plain lines one check places by version 6's rules. */
+        private static final int LINES_V6 = 200;
+        private int placedV6;
 
         /** The line next to index (step -1 or 1) when it has text and stands at the same depth, else -1. */
         private static int joinable(List<Line> lines, int index, int step) {
@@ -2009,6 +2049,297 @@ public final class MailChain {
             value = value.substring(value.lastIndexOf('/') + 1);
             return value.replace("%20", " ").strip();
         }
+
+        /* -------------------------------------------------------------- version 6 */
+
+        private boolean coversV6(String raw, boolean loose) {
+            int used = altlessUsed;
+            if (standsV6(raw, loose)) return true;
+            altlessUsed = used;
+            return false;
+        }
+
+        /**
+         * Version 6: the line with also taken out a link target with callto:, sip: or skype:; a target that is a phone
+         * number written without "tel:" ("<+32%2047%20123%2045%2067>": Outlook so writes a link whose address is a bare
+         * number) whose digits are a number of the line or of a link of the HTML; and Outlook's place of a picture it did
+         * not send or blocked (PLACEHOLDERS). What is left stands as version 5 compares, or (loose: the line writes a phone
+         * number, an e-mail address or a web address) word by word and number by number (wordsAndNumbers).
+         */
+        private boolean standsV6(String raw, boolean loose) {
+            String text = TARGETS_V5.matcher(raw).replaceAll(" ");
+            text = TARGETS_V6.matcher(text).replaceAll(" ");
+            text = withoutPhoneTargets(text);
+            text = withoutPlaceholders(text);
+            if (!hasWords(text)) return true;
+            int used = altlessUsed;
+            if (piecesStand(text)) return true;
+            altlessUsed = used;
+            return loose && wordsAndNumbers(text);
+        }
+
+        /** Whether a line itself writes a phone number (7 digits or more), an e-mail address or a web address. */
+        private static boolean holdsContact(String text) {
+            String value = TARGETS_V6.matcher(TARGETS_V5.matcher(text).replaceAll(" ")).replaceAll(" ");
+            if (ADDRESS.matcher(value).find()) return true;
+            for (Num number : numbers(value)) if (number.digits() >= 7) return true;
+            return false;
+        }
+
+        /** text without every target "<…>"/"[…]" that is a phone number whose digits are a number of the line or of a link. */
+        private String withoutPhoneTargets(String text) {
+            if (text.indexOf('<') < 0 && text.indexOf('[') < 0) return text;
+            List<int[]> spans = new ArrayList<>();
+            List<Num> targets = new ArrayList<>();
+            Matcher target = BRACKETED.matcher(text);
+            while (target.find()) {
+                Num number = phoneTarget(target.group(1) != null ? target.group(1) : target.group(2));
+                if (number == null) continue;
+                spans.add(new int[] {target.start(), target.end()});
+                targets.add(number);
+            }
+            if (spans.isEmpty()) return text;
+            Numbers own = new Numbers();
+            for (Num number : numbers(blanked(text, spans))) own.add(number);
+            List<int[]> drop = new ArrayList<>();
+            for (int index = 0; index < spans.size(); index++) {
+                if (own.holds(targets.get(index)) || hrefNumbers.holds(targets.get(index))) drop.add(spans.get(index));
+            }
+            return drop.isEmpty() ? text : blanked(text, drop);
+        }
+
+        /**
+         * A line with a phone number (7 digits or more), an e-mail address or a web address, word by word: every address
+         * one the HTML holds (held, as version 5 compares), every number one of the HTML's text or links' targets (stands:
+         * other grouping, "+32 (0) 47" as "+32 47"), and every other word of two letters or more, or with a digit, a word
+         * of the HTML's text or of an alt or title. "*", "_", "~" at a word's edge and a picture's place (version 5) are no
+         * words; a word of one letter ("T", "M") passes. A line without such a number or address: no (the strict rule).
+         */
+        private boolean wordsAndNumbers(String text) {
+            String value = EDGE_MARKS.matcher(text).replaceAll(" ");
+            List<int[]> spans = new ArrayList<>();
+            Matcher place = PLACE.matcher(value);
+            while (place.find()) if (picture(place.group(1))) spans.add(new int[] {place.start(), place.end()});
+            if (!spans.isEmpty()) value = blanked(value, spans);
+            boolean contact = false;
+            spans = new ArrayList<>();
+            Matcher address = ADDRESS.matcher(value);
+            while (address.find()) {
+                if (!held(address.group())) return false;
+                spans.add(new int[] {address.start(), address.end()});
+                contact = true;
+            }
+            if (!spans.isEmpty()) value = blanked(value, spans);
+            spans = new ArrayList<>();
+            Matcher number = NUMBER.matcher(value);
+            while (number.find()) {
+                for (Num part : Num.of(number.group(1) != null, number.group(2))) {
+                    if (!htmlNumbers.holds(part)) return false;
+                    if (part.digits() >= 7) contact = true;
+                }
+                spans.add(new int[] {number.start(), number.end()});
+            }
+            if (!contact) return false;
+            if (!spans.isEmpty()) value = blanked(value, spans);
+            for (String run : runs(value)) {
+                int letters = 0;
+                boolean digit = false;
+                for (int index = 0; index < run.length(); ) {
+                    int point = run.codePointAt(index);
+                    index += Character.charCount(point);
+                    if (Character.isLetter(point)) letters++;
+                    else digit = true;
+                }
+                if (letters == 0) return false;
+                if ((letters >= 2 || digit) && !htmlWords.contains(run)) return false;
+            }
+            return true;
+        }
+
+        private void prepareV6() {
+            readyV6 = true;
+            htmlWords.addAll(List.of(words));
+            for (Element element : model.document.getAllElements()) {
+                for (String attribute : new String[] {"alt", "title"}) {
+                    String value = element.attr(attribute);
+                    if (!value.isBlank()) htmlWords.addAll(List.of(runs(value)));
+                }
+            }
+            StringBuilder visible = new StringBuilder();
+            for (Line line : model.lines) visible.append(line.text).append('\n');
+            for (Num number : numbers(visible.toString())) htmlNumbers.add(number);
+            for (Element link : model.document.select("a[href]")) {
+                String href = link.attr("href").strip();
+                String decoded = percentDecoded(href);
+                List<Num> found = numbers(withoutScheme(decoded == null ? href : decoded));
+                for (Num number : found) {
+                    hrefNumbers.add(number);
+                    htmlNumbers.add(number);
+                }
+            }
+        }
+
+        /** The numbers text writes (NUMBER; "/" or "-" with spaces around parts two numbers). */
+        private static List<Num> numbers(String text) {
+            List<Num> out = new ArrayList<>();
+            Matcher number = NUMBER.matcher(text);
+            while (number.find()) out.addAll(Num.of(number.group(1) != null, number.group(2)));
+            return out;
+        }
+
+        /** The number a link target's inside writes ("+32%2047%20123%2045%2067", "tel:+32 47 ..."), decoded, or null. */
+        private static Num phoneTarget(String inside) {
+            String value = percentDecoded(inside.strip());
+            if (value == null) return null;
+            value = PHONE_SCHEME.matcher(value).replaceFirst("").strip();
+            if (!PHONE_ONLY.matcher(value).matches()) return null;
+            int plus = value.indexOf('+');
+            if (plus >= 0 && (plus != value.lastIndexOf('+') || value.substring(0, plus).chars().anyMatch(Character::isDigit))) return null;
+            List<Num> found = numbers(value);
+            return found.size() == 1 && found.get(0).digits() >= 7 ? found.get(0) : null;
+        }
+    }
+
+    /** A number as a text writes it: its groups of digits, and (after "+" and a country code) without the trunk 0. */
+    private record Num(String[] groups, String[] trunkless) {
+        /** The numbers of one NUMBER match; plus: a "+" stood in front of it. */
+        static List<Num> of(boolean plus, String span) {
+            List<Num> out = new ArrayList<>();
+            boolean first = true;
+            for (String piece : BETWEEN_NUMBERS.split(span)) {
+                List<String> groups = new ArrayList<>();
+                Matcher digits = DIGITS.matcher(piece);
+                while (digits.find()) groups.add(digits.group());
+                if (groups.isEmpty()) continue;
+                String[] trunkless = null;
+                /* "+32 (0) 47 …", "+32 0476 …": the 0 a number takes inside its country, not after its code. */
+                if (first && plus && groups.size() >= 2 && groups.get(0).length() <= 3 && groups.get(1).startsWith("0")) {
+                    List<String> without = new ArrayList<>(groups);
+                    String second = groups.get(1).substring(1);
+                    if (second.isEmpty()) without.remove(1);
+                    else without.set(1, second);
+                    trunkless = without.toArray(new String[0]);
+                }
+                out.add(new Num(groups.toArray(new String[0]), trunkless));
+                first = false;
+            }
+            return out;
+        }
+
+        int digits() {
+            int count = 0;
+            for (String group : groups) count += group.length();
+            return count;
+        }
+
+        List<String> spellings() {
+            return trunkless == null ? List.of(String.join("", groups)) : List.of(String.join("", groups), String.join("", trunkless));
+        }
+
+        List<String[]> groupings() {
+            List<String[]> out = new ArrayList<>(2);
+            out.add(groups);
+            if (trunkless != null) out.add(trunkless);
+            return out;
+        }
+    }
+
+    /**
+     * Numbers to look a number up in, by its digits, with or without the trunk 0 after a country code: as the whole of
+     * one, or, at 7 digits or more, as groups of one in a row from a group's start to a group's end ("+32 470 12 34 56"
+     * in "+32 4701 23456"; never inside a longer number: "0032 470 ..." does not hold "+32 470 ..."). Hashed, so a
+     * look-up costs the same however many numbers the HTML has.
+     */
+    private static final class Numbers {
+        /** The longest run of groups kept for the look-up of a part (a phone number has at most 15 digits). */
+        private static final int RUN_DIGITS = 24;
+        private final Set<String> wholes = new HashSet<>();
+        private final Set<String> runs = new HashSet<>();
+
+        void add(Num number) {
+            for (String[] groups : number.groupings()) {
+                wholes.add(String.join("", groups));
+                for (int start = 0; start < groups.length; start++) {
+                    StringBuilder run = new StringBuilder();
+                    for (int at = start; at < groups.length && run.length() + groups[at].length() <= RUN_DIGITS; at++) {
+                        run.append(groups[at]);
+                        if (run.length() >= 7) runs.add(run.toString());
+                    }
+                }
+            }
+        }
+
+        boolean holds(Num number) {
+            for (String digits : number.spellings()) {
+                if (wholes.contains(digits) || (digits.length() >= 7 && runs.contains(digits))) return true;
+            }
+            return false;
+        }
+    }
+
+    /** text with every span [start, end) (in order, not overlapping) replaced by one space. */
+    private static String blanked(String text, List<int[]> spans) {
+        StringBuilder out = new StringBuilder(text.length());
+        int from = 0;
+        for (int[] span : spans) {
+            out.append(text, from, span[0]).append(' ');
+            from = span[1];
+        }
+        return out.append(text, from, text.length()).toString();
+    }
+
+    /** text without Outlook's places of a picture it did not send or blocked (PLACEHOLDERS), each "[…]" or "<…>" whole. */
+    private static String withoutPlaceholders(String text) {
+        if (text.indexOf('[') < 0 && text.indexOf('<') < 0) return text;
+        List<int[]> spans = new ArrayList<>();
+        Matcher bracket = BRACKETED.matcher(text);
+        while (bracket.find()) {
+            String inside = bracket.group(1) != null ? bracket.group(1) : bracket.group(2);
+            if (PLACEHOLDERS.contains(phraseKey(inside))) spans.add(new int[] {bracket.start(), bracket.end()});
+        }
+        return spans.isEmpty() ? text : blanked(text, spans);
+    }
+
+    /** How a placeholder is compared: lower case, without accents, every run of other characters one space, trimmed. */
+    static String phraseKey(String text) {
+        String value = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD);
+        StringBuilder out = new StringBuilder(value.length());
+        boolean gap = false;
+        for (int index = 0; index < value.length(); ) {
+            int point = value.codePointAt(index);
+            index += Character.charCount(point);
+            if (Character.getType(point) == Character.NON_SPACING_MARK) continue;
+            if (Character.isLetterOrDigit(point)) {
+                if (gap && !out.isEmpty()) out.append(' ');
+                gap = false;
+                out.appendCodePoint(point);
+            } else {
+                gap = true;
+            }
+        }
+        return out.toString();
+    }
+
+    /** text with its %XX escapes decoded as UTF-8 (a "+" stays a plus); null when an escape is broken. */
+    private static String percentDecoded(String text) {
+        if (text.indexOf('%') < 0) return text;
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(text.length());
+        for (int index = 0; index < text.length(); ) {
+            char letter = text.charAt(index);
+            if (letter == '%') {
+                if (index + 2 >= text.length()) return null;
+                int high = Character.digit(text.charAt(index + 1), 16);
+                int low = Character.digit(text.charAt(index + 2), 16);
+                if (high < 0 || low < 0) return null;
+                bytes.write(high * 16 + low);
+                index += 3;
+            } else {
+                int point = text.codePointAt(index);
+                bytes.writeBytes(new String(Character.toChars(point)).getBytes(StandardCharsets.UTF_8));
+                index += Character.charCount(point);
+            }
+        }
+        return bytes.toString(StandardCharsets.UTF_8);
     }
 
     /** A link's target in a plain part, as TARGETS, and also a phone number's ("<tel:+3295554410>"). */
@@ -2031,6 +2362,60 @@ public final class MailChain {
     private static final Pattern SCHEME = Pattern.compile("^(?:mailto:|tel:|callto:|https?://|//)", Pattern.CASE_INSENSITIVE);
     /** "*", "_" or "~" at the edge of a word: a plain part's bold, underline or strike-through. */
     private static final Pattern EDGE_MARKS = Pattern.compile("(?<![\\p{L}\\p{N}])[*_~]+|[*_~]+(?![\\p{L}\\p{N}])");
+
+    /* Version 6. */
+    /** A link's target to a call program: Outlook writes "Bel ons<callto:+32…>", "<sip:…>", "<skype:naam?call>". */
+    private static final Pattern TARGETS_V6 = Pattern.compile(
+            "<(?:callto:|sip:|skype:)[^>\\s]{0,500}>|\\[(?:callto:|sip:|skype:)[^\\]\\s]{0,500}]", Pattern.CASE_INSENSITIVE);
+    /** Something in brackets, "[…]" or "<…>", on one line: a possible link target or placeholder. */
+    private static final Pattern BRACKETED = Pattern.compile("\\[([^\\[\\]\\r\\n]{1,300})]|<([^<>\\r\\n]{1,300})>");
+    /** An e-mail address or a web address (CONTACT without the phone number). */
+    private static final Pattern ADDRESS = Pattern.compile(
+            "(?<![\\p{L}\\p{N}._%+'-])[\\p{L}\\p{N}][\\p{L}\\p{N}._%+'-]*@[\\p{L}\\p{N}-]+(?:\\.[\\p{L}\\p{N}-]+)+"
+                    + "|(?:https?://|www\\.)[^\\s<>\\[\\]\"]+",
+            Pattern.CASE_INSENSITIVE);
+    /**
+     * A number: digits with spaces, brackets, dots, dashes or slashes between them, a "+" (and a space) in front, never
+     * part of a word. Possessive, so linear.
+     */
+    private static final Pattern NUMBER = Pattern.compile("(?<![\\p{L}\\p{N}])(\\+ ?)?(\\d(?:[ ().\\-/]*+\\d)*+)(?![\\p{L}\\p{N}])");
+    /** Between two numbers inside one NUMBER match: "/" or "-" with spaces around ("09 555 44 10 / 0476 12 34 56"). */
+    private static final Pattern BETWEEN_NUMBERS = Pattern.compile(" +/ *| */ +| +- +");
+    private static final Pattern DIGITS = Pattern.compile("\\d+");
+    /** A call program's scheme in front of a number in a link target. */
+    private static final Pattern PHONE_SCHEME = Pattern.compile("^(?:tel|callto|sip):", Pattern.CASE_INSENSITIVE);
+    /** A phone number as a link target writes it: "+", digits, spaces, brackets, dots and dashes only. */
+    private static final Pattern PHONE_ONLY = Pattern.compile("[+\\d ().\\-]+");
+    /**
+     * Outlook's place of a picture it did not send ("Image removed by sender.") or blocked, as its localised builds
+     * write it, compared as phraseKey does (no case, no accents, no punctuation). In the nine languages of the mail app
+     * for the picture taken out; the blocked picture's wording in English only (the other languages' wording is not
+     * known here: such a line keeps the mail whole, as before).
+     */
+    private static final Set<String> PLACEHOLDERS = placeholders(
+            "Afbeelding verwijderd door afzender.",
+            "Image removed by sender.",
+            "Image supprimée par l'expéditeur.",
+            "Bild wurde vom Absender entfernt.",
+            "Resim gönderen tarafından kaldırıldı.",
+            "Imagen quitada por el remitente.",
+            "Imagen eliminada por el remitente.",
+            "Immagine rimossa dal mittente.",
+            "Imagem removida pelo remetente.",
+            "Η εικόνα καταργήθηκε από τον αποστολέα.",
+            "Η εικόνα αφαιρέθηκε από τον αποστολέα.",
+            "To help protect your privacy, Microsoft Office prevented automatic download of this picture from the Internet.",
+            "To help protect your privacy, Outlook prevented automatic download of this picture from the Internet.",
+            "Right-click here to download pictures. To help protect your privacy, Outlook prevented automatic download of"
+                    + " this picture from the Internet.",
+            "Right-click or tap and hold here to download pictures. To help protect your privacy, Outlook prevented"
+                    + " automatic download of this picture from the Internet.");
+
+    private static Set<String> placeholders(String... phrases) {
+        Set<String> out = new HashSet<>();
+        for (String phrase : phrases) out.add(phraseKey(phrase));
+        return Collections.unmodifiableSet(out);
+    }
 
     /** How Rendered compares: angle brackets as spaces, the edge marks and soft hyphens out, spaces collapsed, no list mark. */
     private static String loose(String text) {

@@ -218,6 +218,12 @@ picture, Gmail's "*site <http://...>*" for a bold link, an address or phone numb
 other spacing), a line a wrap cut in two. Those no longer keep a mail whole; a real word that stands only in the plain
 part still does. The pass takes every stored row again (version 5, the kept-whole ones included); the log lines are
 the same as above with "version 5". Mails kept whole for another reason (own, rest, part) are not affected.
+
+**Version 6 (2026-12-10).** Three more plain-part shapes no longer keep a mail whole: a phone link whose target Outlook
+writes as a bare URL-encoded number ("Tel + 32 (0) 47 1234567 <+32%2047%20...>", also callto:, sip:, skype:), a line
+with a phone number, e-mail or web address whose numbers and words all stand in the HTML (in another grouping, "+32 (0)
+47" as "+32 47", a word only in a picture's alt), and Outlook's "[Afbeelding verwijderd door afzender.]" / "[Image
+removed by sender.]" (nine languages). The pass takes every row again; the log lines say "version 6".
 - A mail whose cleaning goes wrong stays as it was: the per-mail line "mail N kept whole (lost ...)" (the check found a
   line that would get lost) is written at DEBUG only since version 4 (the batch line counts it), "mail N kept as it was
   (its split failed: ...)" at WARN: the mail is then shown whole, as before round 9, and is not tried again. "mail N

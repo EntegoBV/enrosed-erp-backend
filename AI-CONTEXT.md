@@ -5764,6 +5764,18 @@ signature phone line, Outlook writing "number<tel:...>").
 - **Version 5** (`MailChain.VERSION`): the clean pass takes every stored row again, the kept-whole ones included.
 - Checks in `work/mail-r9/run/be-v5/RESULT.md`.
 
+## Inbox round 9: cleaner version 6, numbers and placeholders (be-v6, 2026-12-10)
+
+Version 5 left 6 of 394 production mails WHOLE "plain-only": a Gmail signature's phone link whose target Outlook writes
+URL-encoded without `tel:` ("Tel + 32 (0) 47 1234567 <+32%2047%20123%2045%2067>"), a label + phone line, and Outlook's
+"[Afbeelding verwijderd door afzender.]". `MailChain.Rendered` now tries, only for a line version 5 could not place (at
+most 200 a check): a `<…>`/`[…]` target that URL-decodes to a phone number whose digits are a number of the line or of
+an href is markup, so are `callto:`/`sip:`/`skype:` targets and Outlook's picture placeholders (`PLACEHOLDERS`, nine
+languages, compared without case, accents and punctuation); a line that itself writes a phone number (7+ digits), an
+e-mail or a web address passes when every number is one of the HTML's text or hrefs by its digits (other grouping,
+"+32 (0) 47" = "+32 47", `Numbers`) and every word of 2+ letters is a word of the HTML's text, an alt or a title.
+Everything else stays strict. **Version 6**: the pass takes every row again. Checks in `work/mail-r9/run/be-v6/RESULT.md`.
+
 ## Inbox UX round 2: Claude looks into the ERP (r9ux2/be, 2026-12-10)
 
 Emre: "AI mag naar ERP gaan kijken". A draft (REPLY) and every task on the writer's text (IMPROVE, SHORTER, FORMAL,
