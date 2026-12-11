@@ -955,6 +955,40 @@ public class SalesOrderResource {
                 .build();
     }
 
+    /**
+     * The same download with the load plan in 3D (2026-12-11): the body carries the pictures the ERP drew of
+     * the order's pallets ({@link be.enrosed.sales.application.SalesPdfLoadPlans}); the switches stay in the
+     * query, as on the GET. Nothing is stored. Without pictures it answers what the GET answers.
+     */
+    @POST
+    @Path("/{id}/pdf")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces("application/pdf")
+    public Response pdfWithLoadPlan(@PathParam("id") long id,
+                                    @QueryParam("language") String language,
+                                    @QueryParam("includePhotos") @DefaultValue("true") boolean includePhotos,
+                                    @QueryParam("includeProductDetails") @DefaultValue("true")
+                                    boolean includeProductDetails,
+                                    @QueryParam("includeLogistics") @DefaultValue("true")
+                                    boolean includeLogistics,
+                                    @QueryParam("includeTerms") @DefaultValue("true") boolean includeTerms,
+                                    @QueryParam("showOuterCarton") @DefaultValue("false")
+                                    boolean showOuterCarton,
+                                    @QueryParam("showBarcode") @DefaultValue("false")
+                                    boolean showBarcode,
+                                    @QueryParam("includePaymentDetails") @DefaultValue("true")
+                                    boolean includePaymentDetails,
+                                    be.enrosed.sales.application.SalesPdfLoadPlans.PdfRequest request) {
+        QuoteDocumentRenderer.Document document = quotes.document(id,
+                language == null || language.isBlank() ? null : Language.of(language),
+                new SalesPdfOptions(includePhotos, includeProductDetails,
+                        includeLogistics, includeTerms, showOuterCarton, showBarcode,
+                        includePaymentDetails), request);
+        return Response.ok(document.content())
+                .header("Content-Disposition", "attachment; filename=\"" + document.filename() + "\"")
+                .build();
+    }
+
     /** Java-call compatibility for callers predating optional payment details. */
     public Response pdf(long id, String language, boolean includePhotos,
                         boolean includeProductDetails, boolean includeLogistics,
