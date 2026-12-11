@@ -335,7 +335,8 @@ public class QuoteService {
         java.util.List<SlipUnit> planned = plannedUnits(order);
         var record = loadRecords == null || !loadRecords.isResolvable() || order.id() == null
                 ? java.util.Optional.<SalesLoadRecords.View>empty() : loadRecords.get().find(order.id());
-        if (record.isPresent() && !record.get().units().isEmpty() && recordFits(record.get(), planned)) {
+        if (record.isPresent() && !record.get().units().isEmpty()
+                && recordFits(record.get(), planned, order.status() == QuoteStatus.CONCEPT)) {
             /* The record was checked against the lines when it was saved; a product taken off the order since
                then is no longer printed (what the order still charges is, through pick). */
             Set<Long> onOrder = new HashSet<>();
@@ -354,18 +355,39 @@ public class QuoteService {
     }
 
     /**
-     * The laadindeling carries the same omdozen per product as the order's own pallets. Where the order has no
-     * pallets to compare with (nothing priced right now), the laadindeling stands, as before.
+     * The laadindeling carries the same omdozen per product as the order's own pallets. On a concept, still being
+     * planned, it must also stand pallet by pallet as the order's own pallets do (2026-12-11: 3D Bewaren on a concept
+     * makes its pallets the order's hand layout; a layout changed after it, or Automatisch again, wins). Where the
+     * order has no pallets to compare with (nothing priced right now), the laadindeling stands, as before.
      */
-    private static boolean recordFits(SalesLoadRecords.View record, java.util.List<SlipUnit> planned) {
+    private static boolean recordFits(SalesLoadRecords.View record, java.util.List<SlipUnit> planned, boolean concept) {
         if (planned.isEmpty()) return true;
+        if (concept) {
+            var units = record.units().stream().filter(unit -> unit.items().stream().anyMatch(item -> item.cartons() > 0)).toList();
+            var own = planned.stream().filter(unit -> unit.items().stream().anyMatch(item -> item.cartons() > 0)).toList();
+            if (units.size() != own.size()) return false;
+            for (int i = 0; i < units.size(); i++) {
+                if (!recordCartons(units.get(i).items()).equals(plannedCartons(own.get(i).items()))) return false;
+            }
+            return true;
+        }
         java.util.Map<Long, Integer> kept = new java.util.HashMap<>();
-        for (var unit : record.units())
-            for (var item : unit.items()) if (item.cartons() > 0) kept.merge(item.productId(), item.cartons(), Integer::sum);
+        for (var unit : record.units()) recordCartons(unit.items()).forEach((id, n) -> kept.merge(id, n, Integer::sum));
         java.util.Map<Long, Integer> wanted = new java.util.HashMap<>();
-        for (var unit : planned)
-            for (var item : unit.items()) if (item.cartons() > 0) wanted.merge(item.productId(), item.cartons(), Integer::sum);
+        for (var unit : planned) plannedCartons(unit.items()).forEach((id, n) -> wanted.merge(id, n, Integer::sum));
         return kept.equals(wanted);
+    }
+
+    private static java.util.Map<Long, Integer> recordCartons(java.util.List<SalesLoadRecords.Item> items) {
+        java.util.Map<Long, Integer> cartons = new java.util.HashMap<>();
+        for (var item : items) if (item.cartons() > 0) cartons.merge(item.productId(), item.cartons(), Integer::sum);
+        return cartons;
+    }
+
+    private static java.util.Map<Long, Integer> plannedCartons(java.util.List<OrderPallet.Item> items) {
+        java.util.Map<Long, Integer> cartons = new java.util.HashMap<>();
+        for (var item : items) if (item.cartons() > 0) cartons.merge(item.productId(), item.cartons(), Integer::sum);
+        return cartons;
     }
 
     /** The order's own pallets for the pakbon: its hand pallets, else the server's automatic ones. */

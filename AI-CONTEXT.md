@@ -6009,3 +6009,6 @@ and pictures: `work/mail-r9/run/sq/RESULT.md`. No migration; additive only.
   web calls the existing `POST /api/customer-logins` ("Login geven") after the quote left, when `login-new` is ticked.
 - Never: a status change other than the existing send, a reopen, a change to a sent document, a cost/margin/purchase
   figure, the customer's name or e-mail to Claude. An accepted quote: facts carry the blocker, message and send 409.
+On a CONCEPT (2026-12-11) the laadindeling must also match the order's own pallets one by one (3D Bewaren there makes
+its pallets the hand layout, so a later layout change or Automatisch wins); other statuses keep the totals rule.
+
