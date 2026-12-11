@@ -83,9 +83,12 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     /** Advance invoices and the slotfactuur of regular quotes. */
     @Inject
     Instance<be.enrosed.sales.application.SalesAdvanceBillingService> advanceBilling;
-    /** Family names for the load plan, where a product's own name is only its colour. */
+    /** Family names for the load plan, where a product's own name is only its colour; the ranges' places. */
     @Inject
     Instance<be.enrosed.catalog.application.port.out.CatalogFamilyReader> families;
+    /** The categories' places: product lines print grouped as the ERP's screens show them. */
+    @Inject
+    Instance<be.enrosed.catalog.application.CategoryService> categories;
     /** The documents, to name and date the invoice a credit note corrects. */
     @Inject
     Instance<be.enrosed.sales.application.port.out.SalesRepositories.Orders> orders;
@@ -623,6 +626,11 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                     line.quantity(), line.cartons(), DocumentFormat.cbm(line.cbm()), line.unavailable(), requested,
                     units));
         }
+        /* Grouped as the ERP's screens show them (Emre, 2026-12-11: "gegroepeerd op category op product en op
+           kleur"), not in the order the lines were typed in. A stable sort: what has no place keeps its order last. */
+        Map<Long, Integer> ranks = catalogueRanks(priced.lines().stream().map(PricedOrder.Line::productId).toList());
+        result.sort(java.util.Comparator.comparingInt(view -> view.commercial() == null || view.commercial().productId() == null
+                ? Integer.MAX_VALUE : ranks.getOrDefault(view.commercial().productId(), Integer.MAX_VALUE)));
         return List.copyOf(result);
     }
 
@@ -894,7 +902,8 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
      * One picture: its head ("Pallet 2 van 4", "Pallet 3 – 17 van 33" for a run loaded alike, an own name with
      * "2 van 4"), {@code countText} "15 ×" for a run, the facts (height, omdozen) and what stands on it.
      */
-    public record LoadCardView(String image, String heading, String countText, String facts, List<String> contents) {}
+    public record LoadCardView(String image, String heading, String countText, String fillText, String facts,
+                               List<String> contents) {}
 
     /** Null without a plan: the template prints no page then. */
     private LoadPlanView loadPlanView(SalesOrder order, PricedOrder priced, LoadPlan plan, Language language,
@@ -904,9 +913,11 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         Map<Long, String> names = new LinkedHashMap<>();
         Map<Long, Integer> lineOrder = new LinkedHashMap<>();
         Map<Long, String> familyNames = colourNamedFamilies(priced, language, internalNames);
+        /* Each pallet's list in the order the document's lines print: category, range, colour. */
+        Map<Long, Integer> ranks = catalogueRanks(priced.lines().stream().map(PricedOrder.Line::productId).toList());
         for (PricedOrder.Line line : priced.lines()) {
             if (line.productId() == null || names.containsKey(line.productId())) continue;
-            lineOrder.put(line.productId(), lineOrder.size());
+            lineOrder.put(line.productId(), ranks.getOrDefault(line.productId(), Integer.MAX_VALUE - 1));
             Product product = product(line.productId());
             String fallback = cleanFallbackTitle(line.customerDescription());
             String title = product == null ? fallback : internalNames
@@ -951,8 +962,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                     .sorted(java.util.Comparator.comparingInt(item -> lineOrder.getOrDefault(item.productId(), Integer.MAX_VALUE)))
                     .map(item -> item.cartons() + " × " + names.getOrDefault(item.productId(), "-"))
                     .toList();
+            String fill = unit.fillPct() == null ? null : text.get("loadPlanFill").formatted(unit.fillPct());
             cards.add(new LoadCardView(unit.image(), heading, positions.size() > 1 ? positions.size() + " ×" : null,
-                    String.join(" · ", facts), contents));
+                    fill, String.join(" · ", facts), contents));
         }
         List<String> summary = new ArrayList<>();
         summary.add(loadUnits(order, text) + ": " + total);
@@ -991,6 +1003,79 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
             /* the load plan then prints the products' own names */
         }
         return found;
+    }
+
+    /**
+     * Each product's place as the ERP's screens group a document's lines (sales-product-line-groups.ts through
+     * product-picker-family-groups.ts): the category in its place (position, then name; none last), the product
+     * range (the family's place, then its name; a product without a family after the ranges, by its name), then the
+     * colour or size within the range (variant position, colour key, size, SKU). Products not found get no place.
+     */
+    private Map<Long, Integer> catalogueRanks(List<Long> productIds) {
+        List<Product> found = new ArrayList<>();
+        for (Long id : new java.util.LinkedHashSet<>(productIds)) {
+            Product product = id == null ? null : product(id);
+            if (product != null && product.id() != null) found.add(product);
+        }
+        if (found.isEmpty()) return Map.of();
+        Map<Long, Integer> categoryRank = new java.util.HashMap<>();
+        if (categories != null && categories.isResolvable()) {
+            try {
+                int index = 0;
+                for (var category : categories.get().list()) if (category.id() != null) categoryRank.put(category.id(), index++);
+            } catch (RuntimeException unreadable) {
+                /* without the categories' places the ranges still group */
+            }
+        }
+        Map<Long, be.enrosed.catalog.application.port.out.CatalogFamilyReader.Family> familyById = new java.util.HashMap<>();
+        java.util.Set<Long> familyIds = new java.util.HashSet<>();
+        for (Product product : found) if (product.familyId() != null) familyIds.add(product.familyId());
+        if (!familyIds.isEmpty() && families != null && families.isResolvable()) {
+            try {
+                for (var family : families.get().findByIds(familyIds)) if (family.id() != null) familyById.put(family.id(), family);
+            } catch (RuntimeException unreadable) {
+                /* the products then group by their own names */
+            }
+        }
+        java.text.Collator collator = java.text.Collator.getInstance(java.util.Locale.forLanguageTag("nl"));
+        collator.setStrength(java.text.Collator.SECONDARY);
+        java.util.Comparator<String> text = (left, right) -> collator.compare(left == null ? "" : left.strip(), right == null ? "" : right.strip());
+        java.util.Comparator<String> emptyLast = (left, right) -> {
+            boolean leftEmpty = left == null || left.isBlank();
+            boolean rightEmpty = right == null || right.isBlank();
+            if (leftEmpty != rightEmpty) return leftEmpty ? 1 : -1;
+            return text.compare(left, right);
+        };
+        java.util.function.Function<Product, be.enrosed.catalog.application.port.out.CatalogFamilyReader.Family> family =
+                product -> product.familyId() == null ? null : familyById.get(product.familyId());
+        java.util.Comparator<Product> order = java.util.Comparator
+                .comparingInt((Product product) -> {
+                    var range = family.apply(product);
+                    Long category = range != null && range.categoryId() != null ? range.categoryId() : product.categoryId();
+                    return category == null ? Integer.MAX_VALUE : categoryRank.getOrDefault(category, Integer.MAX_VALUE);
+                })
+                .thenComparingInt(product -> family.apply(product) == null ? Integer.MAX_VALUE : family.apply(product).productPosition())
+                .thenComparing(product -> family.apply(product) == null ? product.name() : family.apply(product).name(), text)
+                /* Two ranges of the same name stay apart. */
+                .thenComparingLong(product -> family.apply(product) == null ? -product.id() : family.apply(product).id())
+                .thenComparingInt(Product::variantPosition)
+                .thenComparing(PdfQuoteRenderer::variantKey, emptyLast)
+                .thenComparing(Product::variantSize, emptyLast)
+                .thenComparing(Product::sku, emptyLast);
+        found.sort(order);
+        Map<Long, Integer> ranks = new java.util.HashMap<>();
+        for (Product product : found) ranks.putIfAbsent(product.id(), ranks.size());
+        return ranks;
+    }
+
+    /** The colour within a range as the screens sort it: the canonical variant key without the family's, else the colour. */
+    private static String variantKey(Product product) {
+        String canonical = product.canonicalVariantKey() == null ? "" : product.canonicalVariantKey().strip();
+        if (!canonical.isEmpty()) {
+            String familyKey = product.familyKey() == null ? "" : product.familyKey().strip();
+            return !familyKey.isEmpty() && canonical.startsWith(familyKey + "-") ? canonical.substring(familyKey.length() + 1) : canonical;
+        }
+        return product.colour() == null ? null : product.colour().strip();
     }
 
     /** 3, 4, 5, 9 → "3 – 5, 9". */

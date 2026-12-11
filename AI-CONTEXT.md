@@ -5881,3 +5881,14 @@ Emre: "Wanneer ik offerte of factuur pdf doe wil ik optie om de pallet vulling o
   is only its colour ("Rood", most French names) prints its family's name (`CatalogFamilyReader`), else the colour once.
   The note `loadPlanNote` under the figures line (at the bottom it fell alone onto a new page). New text rows (9 languages): `loadPlanTitle`, `loadPlanNote`, `loadPlanCarton`.
 - Release order: backend first (an older backend answers the POST with 405, the screen then shows the error).
+- **Fill label + line order (same day, Emre: "Voeg ook als label toe hoeveel % gevuld naast die pallet ... de volgorde
+  van producten op pdf is ... niet gegroepeerd aub gegroepeerd op category op product en op kleur")**: a unit may carry
+  `fillPct` (0..100, a fraction rounds half up; the ERP sends Palletberekening's measure: loaded height or weight,
+  whichever is nearer its limit); the card prints it as a badge right of the head (`loadPlanFill`, "99 % gevuld", the
+  `%` doubled in the CSV because the row goes through `formatted`). **Every** quote, invoice and credit-note PDF (the
+  GET, the mail, the portal, the account copy; not a partner advance's container lines) now prints its product lines
+  in the ERP screen's order (`PdfQuoteRenderer.catalogueRanks`, a copy of product-picker-family-groups.ts): category
+  by position then name (none last), range by family `productPosition` then name (a product without family after the
+  ranges), then `variantPosition`, colour key (canonical variant key minus the family key, else the colour), size,
+  SKU; a stable sort, so what has no place keeps its order last. The load plan's lists follow the same order. Checked
+  on ENR-2026-0031: the 22 SKUs in exactly the screen's order.

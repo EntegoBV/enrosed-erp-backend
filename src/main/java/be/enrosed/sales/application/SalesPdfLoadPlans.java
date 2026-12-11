@@ -61,7 +61,7 @@ public final class SalesPdfLoadPlans {
     public record ItemInput(BigDecimal productId, BigDecimal cartons) {}
 
     public record UnitInput(String image, List<BigDecimal> positions, List<String> labels,
-                            BigDecimal heightCm, List<ItemInput> items) {}
+                            BigDecimal heightCm, List<ItemInput> items, BigDecimal fillPct) {}
 
     public record LoadPlanInput(Boolean kar, BigDecimal total, BigDecimal lengthCm, BigDecimal widthCm,
                                 List<UnitInput> units) {}
@@ -109,11 +109,13 @@ public final class SalesPdfLoadPlans {
             }
             Integer height = unit.heightCm() == null ? null
                     : whole(unit.heightCm().setScale(0, RoundingMode.CEILING), 1, MAX_HEIGHT_CM, "Hoogte");
+            Integer fill = unit.fillPct() == null ? null
+                    : whole(unit.fillPct().setScale(0, RoundingMode.HALF_UP), 0, 100, "Vulling");
             byte[] image = image(unit.image());
             bytes += image.length;
             if (bytes > MAX_TOTAL_BYTES) throw badRequest("Het laadplan is te groot");
             units.add(new QuoteDocumentRenderer.LoadPlanUnit(dataUri(unit.image(), image), positions, labels, height,
-                    items(unit.items(), onOrder)));
+                    items(unit.items(), onOrder), fill));
         }
         return new QuoteDocumentRenderer.LoadPlan(Boolean.TRUE.equals(input.kar()), total, length, width, units);
     }
