@@ -1971,6 +1971,41 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   when the search's read is still cached. Nothing stored, no AI here (the
   browser sends one file to the invoice reading). Logs: counts, ms, mailbox
   id and Google's status word only. No migration, no property.
+- **AI in de ERP** (2026-12-11, package `be.enrosed.assistant`, admin, under
+  `/api/erp-ai`; spec `work/invoice-ai/SPEC4-erp-ai.md`): `GET /status` =
+  `{available}`. `POST /question` `{question (<= 300), today, customers
+  (<= 600), products ("SKU · name", <= 400), families, suppliers (<= 100
+  each), costCategories (codes)}`: only those go out; back a query (metric,
+  groupBy, from/to, customers, products as SKU, families, channels,
+  countries, costCategories, compare, sort, limit 1-50) that the browser
+  computes with its own Analyses functions; names only as sent
+  (case-insensitive exact), an unknown metric = `understood: false`
+  (title only, lists empty, rest null). `POST /explain` `{screen
+  OVERVIEW|SALES|RESULT|CASH|CUSTOMER, title (<= 120), period, facts (JSON
+  object <= 30 KB, else 413)}`: 1-5 bullets `{tone GOOD|WARN|INFO, text
+  <= 160}` + suggestion (<= 200 or null); `ErpAiChecks.Figures` drops a
+  bullet or suggestion holding a number that is not in the facts (rounded
+  as written, a year, a count <= 12 or <= 31 days/weeks/months allowed);
+  none left = 409. `POST /order-lines` multipart `text` (<= 20,000) and/or
+  `file` (PDF/JPEG/PNG/WEBP/GIF via `MediaUploadPolicy`, <= 20 MB else
+  413): the service reads the active, non-demo catalogue itself (JPQL
+  columns only in `QuarkusTransaction.requiringNew()`: id, SKU, name,
+  colour, Maat, family name, sales unit + piece word + display pieces,
+  known carton content, short other-language names) and Claude answers
+  lines `{text, productId, sku, quantity, unit
+  PIECE|CARTON|DISPLAY|PACKAGE|UNKNOWN, confidence, note}` (<= 80): a
+  product only from that catalogue (SKU is the catalogue's own), quantity
+  a whole 1-100,000, else null; no product, a rejected quantity or unit =
+  LOW. `ErpAiClient` is the only Anthropic class (`claude-opus-5-5`,
+  effort low, structured output, 60 s / order-lines 90 s, one retry, no
+  fallbacks); refusal or max_tokens = the calm 409 "De AI kon dit niet
+  verwerken.". Errors `{status, message, timestamp}`: 400 / 409 / 413 /
+  429 (`per-hour` 120, `per-day` 600 for the three together, in memory).
+  Keys `enrosed.ai.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
+  `model`, `effort`, `base-url` Anthropic or this machine only). Nothing
+  stored, sent or booked; the quote is the screen's own concept. No
+  migration. Log line `ERP AI: <kind> by <model> in <ms> ms, <in> in,
+  <out> out, stop <reason>`, never content.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 
