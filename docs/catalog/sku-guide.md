@@ -2,6 +2,8 @@
 
 Sinds 22 september 2026 hebben bestaande artikelen een korte SKU: **model-formaat/verpakking-kleur**. De product-ID blijft de vaste technische identiteit; een SKU kan in het ERP onder **Basisgegevens** worden aangepast. Productlinks en barcodes veranderen daardoor niet.
 
+Bij een SKU-wijziging blijft de vorige code gekoppeld aan dezelfde product-ID. TICA/Beeyond en de ERP-imports voor artikelgegevens en vertalingen herkennen de originele schrijfwijze. Nieuwe exports tonen de huidige SKU.
+
 ## Voorbeelden
 
 | SKU | Betekenis |
@@ -23,7 +25,7 @@ Sinds 22 september 2026 hebben bestaande artikelen een korte SKU: **model-formaa
 | BOWL-M / BOWL-XL | Bowl M / XL |
 | DOM | Rozenstolp; maat is diameter × hoogte in cm |
 | STEM-SLV / STEM-BOX | Steelroos in hoes / transparante box, met display |
-| MIR / ACR / CUBE | Enkele roos op spiegelbasis / acrylbox / Elegance Flower Cube |
+| MIR / ACR / CUBE | Enkele roos op spiegelbasis / acrylbox / Rose in Acrylic Cube 12x20 |
 | HRT13 / FRAME13 | Hartvormige spiegeldoos met 13 rozen / vierkant frame met een hart van 13 rozen |
 | BOX9 / BOX16 | Flowerbox met 9 / 16 rozen |
 | SOAP-WIN / SOAP-LED / SOAP-BOX | Zeeproos in vensterdoos / met LED / in box |
@@ -39,6 +41,8 @@ Sinds 22 september 2026 hebben bestaande artikelen een korte SKU: **model-formaa
 | Code | Kleur |
 | --- | --- |
 | RD | Rood |
+| BR | Bordeaux |
+| BK | Zwart |
 | PK | Roze |
 | CP | Kersenroze |
 | NV | Marineblauw |

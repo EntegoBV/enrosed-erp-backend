@@ -21,7 +21,19 @@ public final class InboxDtos {
 
     public record ThreadPage(List<ThreadRow> items, String nextCursor) {}
 
-    public record Attachment(long id, String fileName, String mimeType, long sizeBytes, boolean inline) {}
+    /**
+     * Round 9 (be-fast, be-contract.md 6.1): width and height of a picture in pixels (as it stands upright; a PDF: its
+     * first page at 72 dpi), known once its first thumbnail was made, else null; thumb: a thumbnail can be asked
+     * (GET /attachments/{id}/thumb): png, jpeg, gif, webp up to 14 MB or pdf up to 10 MB, and no earlier try failed.
+     */
+    public record Attachment(long id, String fileName, String mimeType, long sizeBytes, boolean inline, Integer width,
+                             Integer height, boolean thumb) {
+        /** An attachment row as the shapes show it. */
+        static Attachment of(InboxAttachmentEntity row) {
+            return new Attachment(row.id, row.fileName, row.mimeType, row.sizeBytes, row.inlinePart, row.width, row.height,
+                    MailThumbs.offered(row.mimeType, row.sizeBytes, row.thumbState));
+        }
+    }
 
     /** erpDocumentId/erpDocumentNumber: the sales document the ERP sent with this mail (MailboxRoute), else null. */
     public record Message(long id, String direction, Address from, List<Address> to, List<Address> cc, Instant sentAt,
@@ -79,13 +91,20 @@ public final class InboxDtos {
 
     /**
      * tasksDue: my follow-up tasks of today and earlier that are not done. unreadChats, toAnswer: the chats with people
-     * (round 7, ChatDtos) that hold unread mail from the other side, and the ones that wait on us.
+     * (round 7, ChatDtos) that hold unread mail from the other side, and the ones that wait on us; unreadChats is the
+     * one mail number every screen shows. unreadNotices (round 8): the Meldingen chats (automatic and internal mail)
+     * that hold unread mail, counted the same way, for the Meldingen row.
      */
     public record Summary(long open, long waiting, long openMine, long waitingMine, long mailboxes, long needsReconnect,
                           boolean demoOnly, Instant lastSyncAt, String changeToken, List<Staff> staff, long tasksDue,
-                          long unreadChats, long toAnswer,
+                          long unreadChats, long toAnswer, long unreadNotices,
                           /* The server has a key for Claude: concept answers, translations and summaries are offered. */
-                          boolean aiAvailable) {}
+                          boolean aiAvailable,
+                          /* Round 9 (be-contract.md 2): the sorted words of the Capability beans that are on; the
+                             outbox part (be-send) and the counts part (be-fast) stand flat beside them. */
+                          List<String> capabilities,
+                          @com.fasterxml.jackson.annotation.JsonUnwrapped OutboxDtos.SummarySend send,
+                          @com.fasterxml.jackson.annotation.JsonUnwrapped ChatFastDtos.SummaryFast fast) {}
 
     /**
      * erpSender: the ERP's customer mail (quotes, invoices, ...) leaves through this mailbox (MailboxRoute).

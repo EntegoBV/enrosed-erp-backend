@@ -5,6 +5,7 @@ import be.enrosed.inbox.InboxConfig;
 import be.enrosed.inbox.InboxMailboxEntity;
 import be.enrosed.inbox.InboxThreadEntity;
 import be.enrosed.inbox.MailAddresses;
+import be.enrosed.inbox.MailCharset;
 import be.enrosed.inbox.MailProvider;
 import be.enrosed.inbox.RemoteMail;
 import be.enrosed.inbox.SyncBackoff;
@@ -15,7 +16,6 @@ import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
 import java.math.BigInteger;
-import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -31,9 +31,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Gmail over its REST API. A sync tick reads the history since the last one (or, for a new mailbox, one page of the
@@ -61,7 +61,6 @@ public class GmailProvider implements MailProvider {
             + "&metadataHeaders=Subject&metadataHeaders=Date&metadataHeaders=Message-ID&metadataHeaders=References"
             + "&metadataHeaders=In-Reply-To&metadataHeaders=List-Unsubscribe&metadataHeaders=List-Id"
             + "&metadataHeaders=Precedence&metadataHeaders=Auto-Submitted";
-    private static final Pattern CHARSET = Pattern.compile("charset\\s*=\\s*\"?([^\";\\s]+)", Pattern.CASE_INSENSITIVE);
 
     private final GmailClient client;
     private final ThreadStore store;
@@ -392,11 +391,8 @@ public class GmailProvider implements MailProvider {
             remote = fetchThread(mailbox, threadId, full, GmailClient.Caller.TICK);
         } catch (GmailException failure) {
             if (failure.code() != GmailException.Code.NOT_FOUND) throw failure;
-            QuarkusTransaction.requiringNew().run(() -> {
-                InboxThreadEntity local = InboxThreadEntity.find("mailboxId = ?1 and remoteId = ?2", mailbox.id, threadId)
-                        .firstResult();
-                if (local != null) ThreadStore.deleteThread(local.id);
-            });
+            /* Round 9 (be-legs): with every row it has here (one per correspondent when it was filed so). */
+            QuarkusTransaction.requiringNew().run(() -> ThreadStore.deleteConversation(mailbox.id, threadId));
             return;
         }
         store.storeInNewTransaction(mailbox, remote, origin);
@@ -431,15 +427,7 @@ public class GmailProvider implements MailProvider {
         for (JsonNode label : node.path("labelIds")) labels.add(label.asText());
         JsonNode payload = node.path("payload");
         Map<String, String> headers = headers(payload);
-        Instant sentAt = null;
-        String internal = node.path("internalDate").asText(null);
-        if (internal != null) {
-            try {
-                sentAt = Instant.ofEpochMilli(Long.parseLong(internal));
-            } catch (NumberFormatException ignored) {
-                sentAt = null;
-            }
-        }
+        Instant sentAt = internalDate(node);
         RemoteMail.Body body = null;
         if (full) {
             BodyWalk walk = new BodyWalk();
@@ -449,6 +437,17 @@ public class GmailProvider implements MailProvider {
         boolean likely = "multipart/mixed".equalsIgnoreCase(payload.path("mimeType").asText(""));
         return new RemoteMail.Message(node.path("id").asText(), labels, node.path("snippet").asText(""), sentAt,
                 headers, body, likely);
+    }
+
+    /** When Gmail received the message (internalDate, epoch milliseconds), or null. */
+    private static Instant internalDate(JsonNode message) {
+        String internal = message.path("internalDate").asText(null);
+        if (internal == null) return null;
+        try {
+            return Instant.ofEpochMilli(Long.parseLong(internal));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static Map<String, String> headers(JsonNode part) {
@@ -469,6 +468,16 @@ public class GmailProvider implements MailProvider {
         String text;
         String html;
         final List<RemoteMail.Part> parts = new ArrayList<>();
+        /** Only the files are wanted (a cached file list, a search): the text parts are not decoded. */
+        private final boolean filesOnly;
+
+        BodyWalk() {
+            this(false);
+        }
+
+        BodyWalk(boolean filesOnly) {
+            this.filesOnly = filesOnly;
+        }
 
         void visit(JsonNode part, boolean top) {
             String mime = part.path("mimeType").asText("").toLowerCase(Locale.ROOT);
@@ -493,32 +502,27 @@ public class GmailProvider implements MailProvider {
                         contentId != null && !disposition.startsWith("attachment")));
                 return;
             }
+            if (filesOnly) return;
             String data = part.path("body").path("data").asText(null);
             if (data == null) return;
-            if ("text/plain".equals(mime) && text == null) text = decode(data, headers.get("content-type"));
-            else if ("text/html".equals(mime) && html == null) html = decode(data, headers.get("content-type"));
+            if ("text/plain".equals(mime) && text == null) text = decode(data, headers.get("content-type"), false);
+            else if ("text/html".equals(mime) && html == null) html = decode(data, headers.get("content-type"), true);
         }
     }
 
-    static String decode(String base64url, String contentType) {
+    /**
+     * A text part's words (version 4, 2026-12-10): MailCharset reads bytes that are UTF-8 as UTF-8 also where the part
+     * declares an old single-byte charset (Outlook with a Gmail account, Turkish Windows), and repairs text that was
+     * double-encoded before it was sent. html: the part is text/html.
+     */
+    static String decode(String base64url, String contentType, boolean html) {
         byte[] bytes;
         try {
             bytes = Base64.getUrlDecoder().decode(base64url.strip());
         } catch (IllegalArgumentException damaged) {
             return null;
         }
-        Charset charset = StandardCharsets.UTF_8;
-        if (contentType != null) {
-            Matcher matcher = CHARSET.matcher(contentType);
-            if (matcher.find()) {
-                try {
-                    charset = Charset.forName(matcher.group(1).strip());
-                } catch (RuntimeException unknown) {
-                    charset = StandardCharsets.UTF_8;
-                }
-            }
-        }
-        return new String(bytes, charset);
+        return MailCharset.decode(bytes, contentType, html);
     }
 
     /* ------------------------------------------------------- other operations */
@@ -530,6 +534,30 @@ public class GmailProvider implements MailProvider {
      */
     @Override
     public byte[] attachment(InboxMailboxEntity mailbox, String messageRemoteId, InboxAttachmentEntity attachment) {
+        return partBytes(mailbox, messageRemoteId, attachment.partId, null);
+    }
+
+    /**
+     * Mail invoices (2026-12-10): one file of a message that is not stored here, by Gmail's part id, when the message
+     * lists it (now, or in a read of up to a minute ago) as a file that `allowed` accepts; NOT_FOUND otherwise. A file
+     * that searchAttachments just listed costs one call: the read of the search is still in the minute's memory.
+     */
+    public FoundFile foundFile(InboxMailboxEntity mailbox, String messageRemoteId, String partId,
+                               Predicate<RemoteMail.Part> allowed) {
+        RemoteMail.Part[] file = new RemoteMail.Part[1];
+        byte[] bytes = partBytes(mailbox, messageRemoteId, partId, parts -> {
+            file[0] = parts.file(partId);
+            if (file[0] == null || !allowed.test(file[0])) throw new GmailException(GmailException.Code.NOT_FOUND);
+        });
+        return new FoundFile(file[0], bytes);
+    }
+
+    /** A file a search found: how the message lists it, and its bytes. */
+    public record FoundFile(RemoteMail.Part part, byte[] bytes) {}
+
+    /** check: looks at the message's file list before any byte is read, and throws to refuse; null for none. */
+    private byte[] partBytes(InboxMailboxEntity mailbox, String messageRemoteId, String partId,
+                             Consumer<GmailMessageCache.Parts> check) {
         /* The message as this very call read it, when it did: null while the minute's memory answered. */
         JsonNode[] readNow = new JsonNode[1];
         Supplier<GmailMessageCache.Parts> read = () -> {
@@ -537,8 +565,9 @@ public class GmailProvider implements MailProvider {
             return partsOf(readNow[0]);
         };
         GmailMessageCache.Parts parts = messages.get(mailbox.id, messageRemoteId, read);
-        GmailMessageCache.Part part = parts.part(attachment.partId);
-        if (part == null) return unkept(mailbox, messageRemoteId, attachment.partId, readNow[0]);
+        if (check != null) check.accept(parts);
+        GmailMessageCache.Part part = parts.part(partId);
+        if (part == null) return unkept(mailbox, messageRemoteId, partId, readNow[0]);
         if (part.data() != null) return decoded(part.data());
         try {
             return decoded(attachmentData(mailbox, messageRemoteId, part.attachmentId()));
@@ -546,10 +575,46 @@ public class GmailProvider implements MailProvider {
             /* An id from a read of up to a minute ago that Gmail no longer honours: read the message again, once.
                A limit, Google being down or a lost grant are not about the id, and neither is an id just handed out. */
             if (readNow[0] != null || failure.stopsTick()) throw failure;
-            GmailMessageCache.Part again = messages.again(mailbox.id, messageRemoteId, parts, read).part(attachment.partId);
-            if (again == null) return unkept(mailbox, messageRemoteId, attachment.partId, readNow[0]);
+            GmailMessageCache.Parts fresh = messages.again(mailbox.id, messageRemoteId, parts, read);
+            if (check != null) check.accept(fresh);
+            GmailMessageCache.Part again = fresh.part(partId);
+            if (again == null) return unkept(mailbox, messageRemoteId, partId, readNow[0]);
             return decoded(again.data() != null ? again.data() : attachmentData(mailbox, messageRemoteId, again.attachmentId()));
         }
+    }
+
+    /** One mail a search found: Gmail's id, when it came, From and subject as the mail has them, its Message-ID, its files. */
+    public record FoundMail(String messageId, Instant sentAt, String from, String subject, String rfcMessageId,
+                            List<RemoteMail.Part> files) {}
+
+    /**
+     * Mail invoices (2026-12-10): the mails of this mailbox that match a Gmail search (users.messages.list, at most max,
+     * in Gmail's order), each read whole with a person's patience for its headers and its file list (BodyWalk's rules,
+     * no text decoded). What each read lists is kept for a minute (GmailMessageCache), so fetching a found file right
+     * after costs one call. A mail that is gone, or that Google refuses on its own, between the list and its read is
+     * left out; any other failure (the grant, a limit, Google down) ends the search of this mailbox (GmailException).
+     */
+    public List<FoundMail> searchAttachments(InboxMailboxEntity mailbox, String query, int max) {
+        JsonNode list = client.get(mailbox, "/gmail/v1/users/me/messages?q=" + GmailClient.enc(query) + "&maxResults="
+                + Math.max(1, Math.min(max, 50)), GmailClient.Caller.PERSON);
+        List<FoundMail> found = new ArrayList<>();
+        for (JsonNode listed : list.path("messages")) {
+            String messageId = listed.path("id").asText("");
+            if (messageId.isEmpty()) continue;
+            JsonNode message;
+            try {
+                message = fullMessage(mailbox, messageId);
+            } catch (GmailException failure) {
+                if (failure.code() == GmailException.Code.NOT_FOUND || failure.code() == GmailException.Code.DENIED) continue;
+                throw failure;
+            }
+            GmailMessageCache.Parts parts = partsOf(message);
+            if (!parts.isEmpty()) messages.keep(mailbox.id, messageId, parts);
+            Map<String, String> headers = headers(message.path("payload"));
+            found.add(new FoundMail(messageId, internalDate(message), headers.get("from"), headers.get("subject"),
+                    headers.get("message-id"), parts.files()));
+        }
+        return found;
     }
 
     private JsonNode fullMessage(InboxMailboxEntity mailbox, String messageRemoteId) {
@@ -591,7 +656,14 @@ public class GmailProvider implements MailProvider {
     private static GmailMessageCache.Parts partsOf(JsonNode message) {
         Map<String, GmailMessageCache.Part> parts = new HashMap<>();
         collectParts(message.path("payload"), parts);
-        return new GmailMessageCache.Parts(parts);
+        return new GmailMessageCache.Parts(parts, filesOf(message));
+    }
+
+    /** The message's files by BodyWalk's rules (named, attachment or inline non-text parts), without decoding any text. */
+    private static List<RemoteMail.Part> filesOf(JsonNode message) {
+        BodyWalk walk = new BodyWalk(true);
+        walk.visit(message.path("payload"), true);
+        return walk.parts;
     }
 
     private static void collectParts(JsonNode part, Map<String, GmailMessageCache.Part> into) {

@@ -45,6 +45,7 @@ public class SalesOrderResource {
     @jakarta.inject.Inject be.enrosed.sales.application.WebOrderMails webOrderMails;
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerService customers;
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerAddressTakeover addressTakeover;
+    @jakarta.inject.Inject be.enrosed.sales.application.SalesLoadRecords loadRecords;
 
     public SalesOrderResource(SalesOrderService salesOrders, QuoteService quotes) {
         this.salesOrders = salesOrders;
@@ -53,8 +54,16 @@ public class SalesOrderResource {
 
     public record CreateRequest(long customerId, String countryCode, String incoterm,
                                 DocumentType docType) {}
-    /** {@code belowMinimumAccepted}: staff answered "Toch versturen" to an invoice under the minimum order. */
-    public record SendRequest(String message, Boolean belowMinimumAccepted) {}
+    /**
+     * {@code belowMinimumAccepted}: staff answered "Toch versturen" to an invoice under the minimum order.
+     * {@code extraMessage} ("Versturen met AI", a quote only): the extra words staff kept, printed after the mail's
+     * opening sentence; absent, as from an older screen, the mail is the one it always was.
+     */
+    public record SendRequest(String message, Boolean belowMinimumAccepted, String extraMessage) {
+        public SendRequest(String message, Boolean belowMinimumAccepted) {
+            this(message, belowMinimumAccepted, null);
+        }
+    }
     /** An invoice issued or marked sent; {@code belowMinimumAccepted} as with {@link SendRequest}. */
     public record InvoiceLeaveRequest(Boolean belowMinimumAccepted) {}
     public record RevisionDecision(String handledBy, String message) {}
@@ -831,7 +840,8 @@ public class SalesOrderResource {
     @Path("/{id}/send")
     public OrderView send(@PathParam("id") long id, SendRequest request) {
         SalesOrder sent = quotes.send(id, request == null ? null : request.message(),
-                request != null && Boolean.TRUE.equals(request.belowMinimumAccepted()));
+                request != null && Boolean.TRUE.equals(request.belowMinimumAccepted()),
+                request == null ? null : request.extraMessage());
         return view(sent);
     }
 
@@ -862,7 +872,11 @@ public class SalesOrderResource {
         return view(reopened);
     }
 
-    /** The packing slip: pallets when laid out, plain lines otherwise; {@code design=v2} prints its second design. */
+    /**
+     * The packing slip: the laadindeling, else the hand pallets, else the automatic pallets, plain lines when
+     * nothing goes on pallets; {@code design=v2} prints its second design, {@code layout=per-pallet} an overview
+     * and then a page per pallet (any other value: one grouped pakbon).
+     */
     @GET
     @Path("/{id}/packing-slip")
     @Produces("application/pdf")
@@ -871,17 +885,54 @@ public class SalesOrderResource {
                                 boolean showOuterCarton,
                                 @QueryParam("showBarcode") @DefaultValue("false")
                                 boolean showBarcode,
-                                @QueryParam("design") String design) {
+                                @QueryParam("design") String design,
+                                @QueryParam("layout") String layout,
+                                @QueryParam("language") String language) {
         QuoteDocumentRenderer.Document document = quotes.packingSlip(id,
-                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design)));
+                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design),
+                        "per-pallet".equalsIgnoreCase(layout == null ? null : layout.strip())),
+                language == null || language.isBlank() ? null : Language.of(language));
         return Response.ok(document.content())
                 .header("Content-Disposition", "inline; filename=" + document.filename())
                 .build();
     }
 
+    /** Java-call compatibility for callers predating the chosen language. */
+    public Response packingSlip(long id, boolean showOuterCarton, boolean showBarcode, String design, String layout) {
+        return packingSlip(id, showOuterCarton, showBarcode, design, layout, null);
+    }
+
+    /** Java-call compatibility for callers predating the per-pallet layout. */
+    public Response packingSlip(long id, boolean showOuterCarton, boolean showBarcode, String design) {
+        return packingSlip(id, showOuterCarton, showBarcode, design, null, null);
+    }
+
     /** Java-call compatibility for callers predating packing-slip options. */
     public Response packingSlip(long id) {
-        return packingSlip(id, false, false, null);
+        return packingSlip(id, false, false, null, null, null);
+    }
+
+    /* ---- laadindeling (load record): what was really loaded; never changes the order ---------------- */
+
+    /** 200 with the laadindeling, 204 when none. */
+    @GET @Path("/{id}/load-record")
+    public Response loadRecord(@PathParam("id") long id) {
+        return loadRecords.get(id).map(view -> Response.ok(view).build())
+                .orElseGet(() -> Response.noContent().build());
+    }
+
+    /** 200 with what was stored; 204 when no pallet with contents was left (the record is wiped then). */
+    @PUT @Path("/{id}/load-record")
+    public Response saveLoadRecord(@PathParam("id") long id,
+                                   be.enrosed.sales.application.SalesLoadRecords.SaveRequest request) {
+        return loadRecords.save(id, request).map(view -> Response.ok(view).build())
+                .orElseGet(() -> Response.noContent().build());
+    }
+
+    @DELETE @Path("/{id}/load-record")
+    public Response clearLoadRecord(@PathParam("id") long id) {
+        loadRecords.delete(id);
+        return Response.noContent().build();
     }
 
     @GET
@@ -906,6 +957,40 @@ public class SalesOrderResource {
                 new SalesPdfOptions(includePhotos, includeProductDetails,
                         includeLogistics, includeTerms, showOuterCarton, showBarcode,
                         includePaymentDetails));
+        return Response.ok(document.content())
+                .header("Content-Disposition", "attachment; filename=\"" + document.filename() + "\"")
+                .build();
+    }
+
+    /**
+     * The same download with the load plan in 3D (2026-12-11): the body carries the pictures the ERP drew of
+     * the order's pallets ({@link be.enrosed.sales.application.SalesPdfLoadPlans}); the switches stay in the
+     * query, as on the GET. Nothing is stored. Without pictures it answers what the GET answers.
+     */
+    @POST
+    @Path("/{id}/pdf")
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces("application/pdf")
+    public Response pdfWithLoadPlan(@PathParam("id") long id,
+                                    @QueryParam("language") String language,
+                                    @QueryParam("includePhotos") @DefaultValue("true") boolean includePhotos,
+                                    @QueryParam("includeProductDetails") @DefaultValue("true")
+                                    boolean includeProductDetails,
+                                    @QueryParam("includeLogistics") @DefaultValue("true")
+                                    boolean includeLogistics,
+                                    @QueryParam("includeTerms") @DefaultValue("true") boolean includeTerms,
+                                    @QueryParam("showOuterCarton") @DefaultValue("false")
+                                    boolean showOuterCarton,
+                                    @QueryParam("showBarcode") @DefaultValue("false")
+                                    boolean showBarcode,
+                                    @QueryParam("includePaymentDetails") @DefaultValue("true")
+                                    boolean includePaymentDetails,
+                                    be.enrosed.sales.application.SalesPdfLoadPlans.PdfRequest request) {
+        QuoteDocumentRenderer.Document document = quotes.document(id,
+                language == null || language.isBlank() ? null : Language.of(language),
+                new SalesPdfOptions(includePhotos, includeProductDetails,
+                        includeLogistics, includeTerms, showOuterCarton, showBarcode,
+                        includePaymentDetails), request);
         return Response.ok(document.content())
                 .header("Content-Disposition", "attachment; filename=\"" + document.filename() + "\"")
                 .build();

@@ -234,6 +234,25 @@
     .foot-line { margin-top: 2px; }
     .foot a { color: #5d5550; }
 
+    /* -- load plan in 3D (a staff download that asked for it) ---------- */
+    .load-page { page-break-before: always; }
+    .load-sum { margin-top: 7px; color: #5d5550; font-size: 8.4pt; }
+    table.load-grid { width: 100%; margin-top: 8px; border-collapse: collapse; table-layout: fixed; }
+    table.load-grid tr { page-break-inside: avoid; }
+    td.load-card { width: 50%; padding: 0 0 12px; vertical-align: top; }
+    td.load-card--left { padding-right: 6px; }
+    td.load-card--right { padding-left: 6px; }
+    .load-frame { padding: 4px; border: 1px solid #e6ddd3; background: #ffffff; text-align: center; }
+    .load-frame img { width: 76mm; height: auto; }
+    .load-single .load-frame img { width: 124mm; }
+    .load-head { margin-top: 6px; font-size: 9.6pt; font-weight: bold; line-height: 1.3; }
+    .load-count { color: #8f2942; }
+    .load-fill { float: right; margin-left: 6px; padding: 1px 6px; border: 1px solid #e3c9cf; border-radius: 8px;
+      background: #f8e9ed; color: #8f2942; font-size: 8pt; font-weight: bold; }
+    .load-facts { margin-top: 1px; color: #736b65; font-size: 7.8pt; }
+    .load-items { margin-top: 3px; color: #403934; font-size: 7.8pt; line-height: 1.4; }
+    .load-note { margin-top: 1px; color: #736b65; font-size: 7.2pt; }
+
     /* -- frozen terms appendix ---------------------------------------- */
     .terms-page { page-break-before: always; }
     .terms-head { padding-bottom: 8px; border-bottom: 2px solid #c9a45c; }
@@ -627,6 +646,32 @@
   {#if footerText}<div class="foot-line">{footerText}</div>{/if}
   {#if includeTerms}<div class="foot-line"><a href="{termsUrl}">{termsUrl}</a></div>{/if}
 </div>
+
+{#if loadPlan}
+  <div class="load-page">
+    <div class="terms-head">
+      <div class="terms-kicker">{docLabel} {order.number}</div>
+      <div class="terms-title">{t.loadPlanTitle}</div>
+    </div>
+    <div class="load-sum">{loadPlan.summary}</div>
+    <div class="load-note">{t.loadPlanNote}</div>
+    <table class="load-grid{#if loadPlan.single} load-single{/if}">
+      {#for row in loadPlan.rows}
+      <tr>
+        {#for card in row}
+        <td class="load-card {#if card_index == 0}load-card--left{#else}load-card--right{/if}"{#if loadPlan.single} colspan="2"{/if}>
+          <div class="load-frame"><img src="{card.image}" alt=""/></div>
+          <div class="load-head">{#if card.fillText}<span class="load-fill">{card.fillText}</span>{/if}{#if card.countText}<span class="load-count">{card.countText}</span> {/if}{card.heading}</div>
+          {#if card.facts}<div class="load-facts">{card.facts}</div>{/if}
+          {#if card.contents}<div class="load-items">{#for item in card.contents}{item}{#if item_hasNext}<br/>{/if}{/for}</div>{/if}
+        </td>
+        {/for}
+        {#if row.size == 1}{#if !loadPlan.single}<td class="load-card load-card--right"></td>{/if}{/if}
+      </tr>
+      {/for}
+    </table>
+  </div>
+{/if}
 
 {#if termsText}
   <div class="terms-page">

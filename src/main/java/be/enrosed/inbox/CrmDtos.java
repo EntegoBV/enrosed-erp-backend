@@ -118,7 +118,42 @@ public final class CrmDtos {
 
     /* ---- AI ---- */
 
-    public record AiDraftInput(String hint) {}
+    /**
+     * The input of POST /threads/{id}/ai/draft. hint alone is the draft of before the UX round, word for word. UX round
+     * (2026-12-10, be-contract.md 13.2), every field optional: task REPLY|IMPROVE|SHORTER|FORMAL|FRIENDLY|TRANSLATE
+     * (REPLY; an unknown word is REPLY); language MAIL|CUSTOMER|OTHER (MAIL); languageCode two letters from
+     * AiOptions.languages, required with OTHER; formal (true): u / vous / Sie, false the informal form; useHistory,
+     * useErp, useNotes (true): the conversation, the ERP facts, the internal notes in the question; text (at most 20,000
+     * characters): the writer's own text, required for every task except REPLY.
+     */
+    public record AiDraftInput(String hint, String task, String language, String languageCode, Boolean formal,
+                               Boolean useHistory, Boolean useErp, Boolean useNotes, String text) {}
+
+    /** UX round (be-contract.md 13.1): a language the writer can choose, its name in Dutch. */
+    public record AiLanguage(String code, String name) {}
+
+    /**
+     * UX round (be-contract.md 13.1), GET /threads/{id}/ai/options: what the Claude sheet offers for this conversation.
+     * mailLanguage: the language of the newest mail from the other side (null without one, or unknown);
+     * customerLanguage: the language on file for the relation (null when none or no relation); languages: the list for
+     * "Andere…"; hasErpFacts / hasNotes: whether the question would hold ERP facts / internal notes; erpShared (UX round 2,
+     * additive): what the switch "ERP-gegevens" (useErp) shares, in a few Dutch words ("Klantgegevens · Actieve klant",
+     * "2 open offertes", "1 onbetaalde factuur", "Stappen rond dit gesprek"; empty when nothing).
+     */
+    public record AiOptions(String mailLanguage, String customerLanguage, List<AiLanguage> languages,
+                            boolean hasErpFacts, boolean hasNotes, List<String> erpShared) {}
+
+    /** UX round (be-contract.md 13.5): POST /ai/search, a question in plain words (at most 300 characters). */
+    public record AiSearchInput(String question) {}
+
+    /**
+     * UX round (be-contract.md 13.5): the search filters Claude read in a question, each checked by the server; every
+     * field may be null. words: for /chats?q= and /files?q=; files: the question is about files; kind PDF|IMAGE|DOC|
+     * SHEET|OTHER; person: a name; chat: a chat key, only when exactly one chat the caller sees fits person; direction
+     * IN|OUT; after / before: yyyy-mm-dd, after never later than before; note: one Dutch line of at most 80 characters.
+     */
+    public record AiSearch(String words, Boolean files, String kind, String person, String chat, String direction,
+                           String after, String before, String note) {}
 
     /** dutch: the same reply in Dutch, null when the reply is Dutch. truncated: older mails were left out of the question. */
     public record AiDraft(String text, String dutch, String language, boolean truncated) {}

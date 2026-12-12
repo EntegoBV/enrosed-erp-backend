@@ -53,10 +53,12 @@ public class StockService {
     private final CurrentActor actor;
     private final WebsiteRebuildService websiteRebuild;
     private final StockBatchService batches;
+    private final TicaPriceLocations priceLocations;
 
     public StockService(StockDaos.Locations locations, StockDaos.Levels levels,
                         CatalogDaos.Products products, StockLedger ledger, CurrentActor actor,
-                        WebsiteRebuildService websiteRebuild, StockBatchService batches) {
+                        WebsiteRebuildService websiteRebuild, StockBatchService batches,
+                        TicaPriceLocations priceLocations) {
         this.locations = locations;
         this.levels = levels;
         this.products = products;
@@ -64,6 +66,7 @@ public class StockService {
         this.actor = actor;
         this.websiteRebuild = websiteRebuild;
         this.batches = batches;
+        this.priceLocations = priceLocations;
     }
 
     /* ------------------------------------------------------------ locations */
@@ -153,6 +156,7 @@ public class StockService {
         entity.publicPickupPosition = input.publicPickupPosition();
         if (entity.id == null) locations.persist(entity);
         locations.flush();
+        priceLocations.bindLegacyPrices();
         /* A change in "counts for the website" moves the cached figure on every product. */
         recomputeAll();
         return entity.toDomain();
@@ -160,10 +164,15 @@ public class StockService {
 
     @Transactional
     public void deleteLocation(long id) {
-        StockLocationEntity entity = locations.findById(id);
+        StockLocationEntity entity = locations.findById(id, LockModeType.PESSIMISTIC_WRITE);
         if (entity == null) throw new NotFoundException("Voorraadlocatie", id);
         if (StockLocation.MAIN_CODE.equals(entity.code)) {
             throw new BusinessRuleException("Het magazijn kan niet verwijderd worden");
+        }
+        if (!locations.getEntityManager().createQuery(
+                "select p.id from ProductTicaLocationPriceEntity p where p.stockLocationId = :id", Long.class)
+                .setParameter("id", id).setMaxResults(1).getResultList().isEmpty()) {
+            throw new BusinessRuleException("Dit verkooppunt heeft TICA-prijshistorie. Zet de locatie op inactief.");
         }
         if (locations.getEntityManager().createQuery(
                 "select count(l) from TicaStockLocation l where l.stockLocationId = :id", Long.class)

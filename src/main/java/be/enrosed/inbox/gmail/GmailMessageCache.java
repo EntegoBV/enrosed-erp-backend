@@ -1,7 +1,10 @@
 package be.enrosed.inbox.gmail;
 
+import be.enrosed.inbox.RemoteMail;
+
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
@@ -14,7 +17,9 @@ import java.util.function.Supplier;
  * meanwhile waits for that one read, and everyone in the next minute uses it. A conversation that was just read whole
  * (someone opened it, or new mail came in) brings the list of each of its messages along, so then nobody reads at all.
  *
- * Only ids and small inline parts are kept, never a mail's text. In memory, for this server alone.
+ * Only ids and small inline parts are kept, never a mail's text; since the mail invoices (2026-12-10) also each file's
+ * name, type and size as the read listed them, so a file a search found can be checked and fetched with one call. In
+ * memory, for this server alone.
  */
 final class GmailMessageCache {
     private static final long KEEP_NANOS = TimeUnit.SECONDS.toNanos(60);
@@ -27,17 +32,35 @@ final class GmailMessageCache {
     /** One part's bytes: in the answer itself (base64url), or behind an attachment id. */
     record Part(String data, String attachmentId) {}
 
-    /** The parts of one message by Gmail's part id, as one format=full answer listed them. */
+    /**
+     * The parts of one message by Gmail's part id, as one format=full answer listed them; files: the message's files as
+     * the provider's walk of the MIME tree lists them (name, type, size; no bytes).
+     */
     static final class Parts {
         private final Map<String, Part> byPartId;
+        private final List<RemoteMail.Part> files;
 
-        Parts(Map<String, Part> byPartId) {
+        Parts(Map<String, Part> byPartId, List<RemoteMail.Part> files) {
             this.byPartId = Map.copyOf(byPartId);
+            this.files = List.copyOf(files);
         }
 
         /** Null for a part that was not kept (not a file, or too large): the caller reads the message itself. */
         Part part(String partId) {
             return partId == null ? null : byPartId.get(partId);
+        }
+
+        List<RemoteMail.Part> files() {
+            return files;
+        }
+
+        /** The file with this part id as the read listed it, or null. */
+        RemoteMail.Part file(String partId) {
+            if (partId == null) return null;
+            for (RemoteMail.Part file : files) {
+                if (partId.equals(file.partId())) return file;
+            }
+            return null;
         }
 
         boolean isEmpty() {

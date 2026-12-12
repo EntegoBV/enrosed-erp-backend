@@ -84,6 +84,8 @@ public class InboxRelations {
     @Inject InboxNotes notes;
     @Inject AdminIdentityProvider names;
     @Inject EntityManager em;
+    /* Round 9 (be-legs): the conversion files the customer's conversations that were filed per correspondent again. */
+    @Inject ThreadStore store;
     @Inject Instance<SalesOrderService> sales;
 
     private record Mail(int threads, int open, Instant last) {}
@@ -195,7 +197,7 @@ public class InboxRelations {
         for (Object[] row : (List<Object[]>) em.createQuery("select t.partyType, t.partyId, count(t), "
                         + "sum(case when t.state = 'OPEN' or (t.state = 'WAITING' and t.followUpOn <= :today) then 1 else 0 end), "
                         + "max(t.lastMessageAt) from InboxThreadEntity t where t.mailboxId in :ids and t.partyId is not null "
-                        + "and t.kind = 'CONVERSATION' group by t.partyType, t.partyId")
+                        + "and t.kind = 'CONVERSATION' and " + InboxThreadEntity.SHOWN + " group by t.partyType, t.partyId")
                 .setParameter("ids", boxes).setParameter("today", today).getResultList()) {
             found.put(new InboxDirectory.PartyKey((String) row[0], ((Number) row[1]).longValue()),
                     new Mail(((Number) row[2]).intValue(), row[3] == null ? 0 : ((Number) row[3]).intValue(), (Instant) row[4]));
@@ -308,7 +310,8 @@ public class InboxRelations {
             /* Who wrote to us in this relation's conversations: the contact persons, collected from the mail itself. */
             for (Object[] row : (List<Object[]>) em.createQuery("select m.fromEmail, max(m.fromName), max(m.sentAt), count(m) "
                             + "from InboxMessageEntity m where m.direction = 'IN' and m.automated = false and m.threadId in "
-                            + "(select t.id from InboxThreadEntity t where t.mailboxId in :ids and t.partyType = :type and t.partyId = :id) "
+                            + "(select t.id from InboxThreadEntity t where t.mailboxId in :ids and t.partyType = :type and t.partyId = :id"
+                            + " and " + InboxThreadEntity.SHOWN + ") "
                             + "group by m.fromEmail order by max(m.sentAt) desc")
                     .setParameter("ids", boxes).setParameter("type", type).setParameter("id", id).setMaxResults(8).getResultList()) {
                 String sender = (String) row[0];
@@ -320,7 +323,7 @@ public class InboxRelations {
             Object[] row = (Object[]) em.createQuery("select count(t), "
                             + "sum(case when t.state = 'OPEN' or (t.state = 'WAITING' and t.followUpOn <= :today) then 1 else 0 end), "
                             + "max(t.lastInboundAt), max(t.lastOutboundAt) from InboxThreadEntity t where t.mailboxId in :ids "
-                            + "and t.partyType = :type and t.partyId = :id and t.kind = 'CONVERSATION'")
+                            + "and t.partyType = :type and t.partyId = :id and t.kind = 'CONVERSATION' and " + InboxThreadEntity.SHOWN)
                     .setParameter("ids", boxes).setParameter("today", today).setParameter("type", type).setParameter("id", id)
                     .getSingleResult();
             threads = ((Number) row[0]).intValue();
@@ -364,7 +367,8 @@ public class InboxRelations {
         if (boxes.isEmpty()) return files;
         for (Object[] row : (List<Object[]>) em.createQuery("select a.id, a.fileName, a.mimeType, a.sizeBytes, m.sentAt, m.direction, t.id, t.subject "
                         + "from InboxAttachmentEntity a, InboxMessageEntity m, InboxThreadEntity t where a.messageId = m.id and m.threadId = t.id "
-                        + "and a.inlinePart = false and t.mailboxId in :ids and t.partyType = :type and t.partyId = :id order by m.sentAt desc, a.id desc")
+                        + "and a.inlinePart = false and t.mailboxId in :ids and t.partyType = :type and t.partyId = :id and "
+                        + InboxThreadEntity.SHOWN + " order by m.sentAt desc, a.id desc")
                 .setParameter("ids", boxes).setParameter("type", type).setParameter("id", id).setMaxResults(80).getResultList()) {
             files.add(new RelationFile(((Number) row[0]).longValue(), (String) row[1], (String) row[2], ((Number) row[3]).longValue(),
                     (Instant) row[4], (String) row[5], ((Number) row[6]).longValue(), (String) row[7]));
@@ -506,6 +510,15 @@ public class InboxRelations {
         em.createNativeQuery("update prospect set status = 'CUSTOMER', updated_at = :now where id = :id").setParameter("now", now)
                 .setParameter("id", prospectId).executeUpdate();
         directory.invalidate();
+        /* Round 9 (be-legs, 9.1 L3): with filing per correspondent on, a Gmail conversation filed so whose prospect
+           part is the customer's now is filed again (its parts that now stand in the customer's chat become one). */
+        if (store.legsOn()) {
+            for (Object[] conversation : em.createQuery("select distinct t.mailboxId, t.remoteId from InboxThreadEntity t"
+                    + " where t.partyType = 'CUSTOMER' and t.partyId = :customer and t.leg is not null", Object[].class)
+                    .setParameter("customer", customerId).getResultList()) {
+                store.refile((Long) conversation[0], (String) conversation[1]);
+            }
+        }
         return card(InboxDirectory.CUSTOMER, customerId);
     }
 
@@ -669,7 +682,9 @@ public class InboxRelations {
             threadIds.addAll(em.createQuery("select t.id from InboxThreadEntity t where t.mailboxId in :ids and t.partyType = :type "
                     + "and t.partyId = :id", Long.class).setParameter("ids", ids).setParameter("type", type).setParameter("id", id).getResultList());
             for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>find(
-                    "mailboxId in ?1 and partyType = ?2 and partyId = ?3 and lastMessageAt < ?4 order by lastMessageAt desc, id desc",
+                    /* UX round 3: a conversation moved to Trash or Spam from the chats is left out (its notes stay). */
+                    "mailboxId in ?1 and partyType = ?2 and partyId = ?3 and lastMessageAt < ?4 and removedAs is null"
+                            + " order by lastMessageAt desc, id desc",
                     ids, type, id, cursor).page(0, size + 1).list()) {
                 items.add(new TimelineItem("t" + thread.id, "THREAD", thread.lastMessageAt, inbox.row(thread, boxes.get(thread.mailboxId)),
                         null, null, null, null));

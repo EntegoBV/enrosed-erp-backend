@@ -1,10 +1,12 @@
 package be.enrosed.tica;
 
+import be.enrosed.catalog.adapter.out.persistence.ProductSkuCode;
 import be.enrosed.catalog.adapter.out.persistence.ProductEntity;
 import be.enrosed.catalog.adapter.out.persistence.StockLocationEntity;
 import be.enrosed.catalog.adapter.out.persistence.StockMovementEntity;
 import be.enrosed.catalog.application.StockService;
 import be.enrosed.catalog.application.ProductChannelPriceService;
+import be.enrosed.catalog.application.TicaPriceLocations;
 import be.enrosed.catalog.domain.StockLocation;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.NotFoundException;
@@ -30,9 +32,12 @@ public class TicaStockService {
     private final StockService stock;
     private final ObjectMapper json;
     private final ProductChannelPriceService channelPrices;
+    private final TicaPriceLocations priceLocations;
 
-    public TicaStockService(EntityManager entities, StockService stock, ObjectMapper json, ProductChannelPriceService channelPrices) {
+    public TicaStockService(EntityManager entities, StockService stock, ObjectMapper json,
+                            ProductChannelPriceService channelPrices, TicaPriceLocations priceLocations) {
         this.entities = entities; this.stock = stock; this.json = json; this.channelPrices = channelPrices;
+        this.priceLocations = priceLocations;
     }
 
     public record LocationDto(String sourceLocation, Long stockLocationId, String stockLocationName, boolean locked) {}
@@ -135,6 +140,7 @@ public class TicaStockService {
         settings.stockEnabled = request.enabled(); settings.stockFromDate = request.fromDate();
         settings.syncRequested = true;
         entities.flush();
+        priceLocations.bindLegacyPrices();
         channelPrices.refreshTicaPrices();
         return settings();
     }
@@ -154,9 +160,7 @@ public class TicaStockService {
         for (Sale sale : Sale.<Sale>list("active = true order by id")) {
             if (sale.sku == null || sale.sku.isBlank()) continue;
             if (!found.containsKey(sale.sku)) {
-                List<Long> matches = entities.createQuery("select p.id from ProductEntity p where p.sku = :sku", Long.class)
-                        .setParameter("sku", sale.sku).setMaxResults(2).getResultList();
-                found.put(sale.sku, matches.size() == 1 ? matches.getFirst() : null);
+                found.put(sale.sku, ProductSkuCode.resolve(entities, sale.sku));
             }
             Long id = found.get(sale.sku);
             if (!Objects.equals(sale.productId, id)) { sale.productId = id; sale.updatedAt = now; }
@@ -226,7 +230,7 @@ public class TicaStockService {
         if (settings.stockFromDate == null || sale.soldAt.toLocalDate().isBefore(settings.stockFromDate))
             return empty("BEFORE_START");
         ProductEntity product = sale.productId == null ? null : products.get(sale.productId);
-        if (product == null || !Objects.equals(product.sku, sale.sku)) return blocked("PRODUCT_UNMATCHED", sale);
+        if (product == null || !ProductSkuCode.matches(entities, product, sale.sku)) return blocked("PRODUCT_UNMATCHED", sale);
         String unit = sourceUnit(product);
         if (unit == null) return blocked("UNIT_MISMATCH", sale);
         int factor = product.packaging().soldAsDisplay() ? product.packaging().unitPieces() : 1;

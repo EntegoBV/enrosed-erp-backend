@@ -163,7 +163,7 @@ public class InboxMoments {
     /** Whether no other conversation with this party had mail after this one's newest. */
     private boolean newest(InboxThreadEntity thread) {
         Long later = em.createQuery("select count(t) from InboxThreadEntity t where t.partyType = :type and t.partyId = :id"
-                        + " and t.kind = 'CONVERSATION' and t.id <> :self and t.lastMessageAt > :at", Long.class)
+                        + " and t.kind = 'CONVERSATION' and t.id <> :self and t.lastMessageAt > :at and " + InboxThreadEntity.SHOWN, Long.class)
                 .setParameter("type", thread.partyType).setParameter("id", thread.partyId)
                 .setParameter("self", thread.id).setParameter("at", thread.lastMessageAt).getSingleResult();
         return later == 0;

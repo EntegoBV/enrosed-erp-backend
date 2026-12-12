@@ -8,7 +8,11 @@
        a warm hairline, Jost for every figure, code and name, Cormorant Garamond only for wordy titles, gold labels, a
        tick box per line, the totals in the masthead. Every visible word comes from the translated map t or from the
        data; the rest are numbers, codes and units. Version 1 (packing-slip.html) stays as it is.
-       Per line: the name in the slip's language and one calm spec line of values without labels (size, the colour
+       2026-12-11, v1 + v2 combined (Emre: "combineer v1 design met v2 design"): v1's frame - the burgundy number
+       block with the gold rule, the burgundy column bar, compact ruled rows in one box, the cream pallet band and
+       the gold-ruled total band - around v2's lines: tick, number, photo, name apart from size and colour.
+       Per line: a small photo (the product's sales photo, as on the quote; a soft EN tile without one), the name in
+       the slip's language and one calm spec line of values without labels (size, the colour
        when the name does not already say it, the Maat, and the EAN when asked), the outer-carton facts under it.
        Printed in a warehouse on a mono laser: the delivery address in ink at reading size, the colour in 600 so that
        same-name lines stand apart, the cartons right-aligned so the column adds up, a tick box and a Totaal frame in
@@ -46,7 +50,10 @@
     .logo { display: block; width: auto; height: 8mm; max-width: 56mm; }
     .wordmark { color: #4b1024; font-size: 22pt; font-weight: 600; letter-spacing: 1.5px; line-height: 1.2; }
     .company { margin-top: 1.6mm; color: #806c70; font-size: 7.5pt; line-height: 1.38; }
-    .mast-doc { width: 84mm; text-align: right; }
+    .mast-doc { width: 62mm; padding: 2.6mm 3.4mm 2.4mm; text-align: right; vertical-align: top !important; background: #7a2036; border-top: .8mm solid #c9a45c; }
+    .mast-doc .eyebrow { color: #ffffff; font-size: 7.2pt; font-weight: 600; letter-spacing: 1.6px; }
+    .mast-doc .docno { color: #f4dfac; font-size: 16pt; font-weight: 600; }
+    .doc-date { margin-top: .8mm; color: #ddd4ca; font-size: 7.8pt; line-height: 1.2; }
     .eyebrow { color: #85683a; font-size: 6.6pt; font-weight: 500; letter-spacing: 1.2px; text-transform: uppercase; line-height: 1.3; }
     .docno { margin-top: 1.1mm; color: #4b1024; font-size: 19pt; font-weight: 500; letter-spacing: .3px; line-height: 1.08; white-space: nowrap; }
     .mast-rule { margin: 2.4mm 0 2.1mm; border-top: .25mm solid #d9c39a; }
@@ -78,30 +85,35 @@
     table.sec thead, table.sec tbody { -fs-page-break-min-height: 0; }
     table.sec thead { display: table-header-group; }
     table.sec tr { page-break-inside: avoid; }
-    table.sec th { padding: 0 0 1.2mm; }
-    table.sec td.slot { padding: 0 0 1.2mm; }
-    .sec-head { padding: 0 1.8mm 1.1mm; }
+    table.sec th { padding: 0; }
+    table.sec td.slot { padding: 0; }
+    .sec-head { padding: 1.6mm 2.6mm 1.5mm; background: #f7f1e8; border-top: .55mm solid #c9a45c; border-left: .2mm solid #ddd3c8; border-right: .2mm solid #ddd3c8; }
     .sec-title { color: #4b1024; font-size: 15.5pt; font-weight: 600; line-height: 1.1; }
-    .sec-name { color: #4b1024; font-size: 13pt; font-weight: 500; line-height: 1.2; }
+    .sec-name { color: #181411; font-size: 11pt; font-weight: 600; line-height: 1.2; }
     .sec-meta { color: #725e64; font-size: 8.5pt; line-height: 1.2; }
 
-    .cols-wrap { padding: 1.3mm 3.2mm 1.1mm 2.6mm; background: #fbf7f2; border-radius: 1.8mm; }
+    .cols-wrap { padding: 1.3mm 3mm 1.1mm 2.4mm; background: #7a2036; }
     .cols { table-layout: fixed; }
-    .cols td { vertical-align: bottom; color: #725e64; font-size: 6.6pt; font-weight: 500; letter-spacing: .6px; text-transform: uppercase; line-height: 1.25; }
+    .cols td { vertical-align: bottom; color: #ffffff; font-size: 6.6pt; font-weight: 500; letter-spacing: .6px; text-transform: uppercase; line-height: 1.25; }
     .c-lead { width: 10.5mm; }
     .c-ctn { width: 12.5mm; padding-right: 5.5mm; text-align: right; }
     .c-qty { width: 34mm; }
     .no-head { display: inline-block; width: 5.1mm; }
+    /* The photo column: a square of 11 mm (the encoder pads every photo to a white square), 2.6 mm before the name. */
+    .c-photo { width: 11mm; padding-right: 2.6mm; }
     .c-what { padding-right: 4mm; }
 
     /* One card per line: tick box and line number, the name with one calm spec line, the figures on the right. */
-    .line { padding: 1.6mm 3mm 1.7mm 2.4mm; }
-    .line + .line { margin-top: 1.2mm; }
+    .card.line { padding: 1.4mm 3mm 1.4mm 2.4mm; border-radius: 0; border-width: 0 .2mm .2mm; border-color: #ddd3c8; border-bottom-color: #ebe4dc; }
+    tr.alt .card.line { background: #fbf8f4; }
     .lgrid { table-layout: fixed; }
     .lgrid td { vertical-align: baseline; }
+    .lgrid td.c-photo { vertical-align: top; line-height: 0; }
+    .ph { display: block; width: 11mm; height: 11mm; }
+    .ph-empty { display: block; width: 11mm; height: 11mm; padding-top: 3.5mm; border-radius: 1.4mm; background: #fbf7f2; border: .2mm solid #ede4d8; color: #ad8952; font-size: 8.5pt; font-weight: 600; letter-spacing: 1px; text-align: center; line-height: 1; }
     .tick { display: inline-block; width: 3.4mm; height: 3.4mm; margin-right: 1.7mm; border: .3mm solid #85683a; border-radius: .8mm; vertical-align: -.55mm; }
     .pos { display: inline-block; min-width: 4.6mm; color: #85683a; font-size: 8pt; font-weight: 500; }
-    .pname { color: #4b1024; font-size: 9.8pt; font-weight: 500; line-height: 1.3; }
+    .pname { color: #181411; font-size: 9.8pt; font-weight: 600; line-height: 1.3; }
     .pspec { margin-top: .4mm; color: #30242a; font-size: 8.5pt; line-height: 1.3; }
     .pdet { margin-top: .3mm; color: #725e64; font-size: 7.5pt; line-height: 1.32; }
     .sp { display: inline-block; }
@@ -116,7 +128,8 @@
 
     /* The end of the list: the last two lines, the totals and the signatures share one row, so they travel together
        and a last page never holds the signatures alone. */
-    .tcard { margin-top: 1.2mm; padding: 2mm 2.9mm 2mm 2.3mm; background: #fbf7f2; border: .3mm solid #85683a; }
+    .tcard { margin-top: 2.6mm; padding: 2.2mm 3mm 2.2mm 2.4mm; background: #f7f1e8; border: 0; border-top: .8mm solid #c9a45c; border-radius: 0; }
+    .tcard .fig { color: #7a2036; }
     .tcard .fig { font-size: 12pt; }
     .tcard .fig--main { font-size: 13.5pt; }
     .tlabel { color: #4b1024; font-size: 15.5pt; font-weight: 600; line-height: 1.1; }
@@ -130,6 +143,30 @@
     .sigs td.sig-gap { width: 12mm; }
     .sig-line { height: 15mm; border-bottom: .25mm solid #806c70; }
     .sig-label { margin-top: 1.4mm; color: #725e64; font-size: 7.5pt; line-height: 1.3; }
+
+    /* "Per pallet een blad" (2026-12-10): the overview on the first page (one card, a row per pallet, then the
+       totals and the signatures), then every pallet on a page of its own, stuck on the pallet: its head reads from a
+       few metres away, the order number and the customer under it; the loose rest on its own last page. */
+    .ov-title { margin-top: 3mm; padding: 0 1.8mm 1.1mm; color: #4b1024; font-size: 15.5pt; font-weight: 600; line-height: 1.1; }
+    .ov { padding: 2mm 3.2mm 2mm 2.6mm; }
+    .ov table { table-layout: auto; }
+    .ov th { padding: 0 3mm 1.4mm 0; color: #725e64; font-size: 6.6pt; font-weight: 500; letter-spacing: .6px; text-transform: uppercase; line-height: 1.25; white-space: nowrap; }
+    .ov td { padding: 1.4mm 3mm 1.4mm 0; border-top: .2mm solid #eadcc2; color: #30242a; font-size: 9.5pt; line-height: 1.3; }
+    .ov th.r, .ov td.r { text-align: right; padding-right: 0; padding-left: 3mm; }
+    .ov td.ov-name { color: #4b1024; font-size: 10.5pt; font-weight: 600; }
+    .ov tr { page-break-inside: avoid; }
+    .unit-page { page-break-before: always; }
+    .card.unit-head { padding: 4mm 5mm 4.4mm; page-break-inside: avoid; background: #7a2036; border: 0; border-top: 1.1mm solid #c9a45c; border-radius: 0; }
+    .unit-big { color: #ffffff; font-size: 40pt; font-weight: 600; line-height: 1.1; }
+    .unit-pos { margin-top: 1.2mm; color: #f4dfac; font-size: 26pt; font-weight: 600; line-height: 1.1; }
+    .unit-facts { margin-top: 2.4mm; padding: 3mm 4.6mm; page-break-inside: avoid; }
+    .unit-facts table { table-layout: fixed; }
+    .unit-facts td.uf-right { text-align: right; }
+    .unit-order { margin-top: .6mm; color: #4b1024; font-size: 22pt; font-weight: 500; line-height: 1.1; white-space: nowrap; }
+    .unit-customer { margin-top: 1mm; color: #30242a; font-size: 14pt; font-weight: 500; line-height: 1.25; }
+    .unit-load { margin-top: .6mm; color: #30242a; font-size: 15pt; font-weight: 600; line-height: 1.25; }
+    .unit-meta { margin-top: .8mm; color: #30242a; font-size: 10.5pt; line-height: 1.3; }
+    .unit-foot { margin-top: 3mm; padding: 2.4mm 4mm; border: .4mm solid #85683a; border-radius: 2mm; color: #4b1024; font-size: 12pt; font-weight: 600; text-align: center; page-break-inside: avoid; }
 
     /* Turkish and Greek: no CSS capitals (the engine uppercases without the language rules: Turkish i becomes I,
        Greek keeps its accents); the labels keep their own case, a little larger. */
@@ -156,12 +193,18 @@
        stays regular through .colour:after). */
     .lang-el .pname, .lang-el .sec-name, .lang-el .fig, .lang-el .fact-value, .lang-el .party-name, .lang-el .tot-fig, .lang-el .pos, .lang-el .lab, .lang-el .eyebrow, .lang-el .cols td, .lang-el .slip-footer .f-right { font-weight: 400; }
     .lang-el .fig--main, .lang-el .tot-fig--main, .lang-el .colour { font-weight: 700; }
+    .lang-tr .ov th, .lang-el .ov th { text-transform: none; letter-spacing: .2px; font-size: 7pt; }
+    .lang-el .ov-title, .lang-el .unit-big, .lang-el .unit-pos, .lang-el .unit-load, .lang-el .unit-foot, .lang-el .ov td.ov-name { font-weight: 700; }
+    .lang-el .unit-order { font-family: "Jost", "DejaVu Sans", sans-serif; }
+    .lang-el .unit-big { font-size: 34pt; }
+    .lang-el .unit-customer { font-weight: 400; }
   </style>
 </head>
 <body class="lang-{lang}">
 {#fragment id=columns rendered=false}
     <div class="cols-wrap"><table class="cols"><tr>
       <td class="c-lead"><span class="no-head"></span>#</td>
+      <td class="c-photo"></td>
       <td class="c-what">{t.description}</td>
       <td class="c-ctn">{t.cartons}</td>
       <td class="c-qty">{t.quantity}</td>
@@ -170,6 +213,7 @@
 {#fragment id=line rendered=false}
     <div class="card line"><table class="lgrid"><tr>
       <td class="c-lead"><span class="tick"></span><span class="pos">{no}</span></td>
+      <td class="c-photo">{#if photos.get(it.productId)}<img class="ph" src="{photos.get(it.productId)}" alt=""/>{#else}<span class="ph-empty serif">EN</span>{/if}</td>
       <td class="c-what">
         <div class="pname">{it.name}</div>
         {#if it.size || (it.colour && !it.colourInName) || it.variantSize || (showBarcode && it.barcode)}<div class="pspec">{#if it.size}<span class="sp nowrap">{it.size}</span> {/if}{#if it.colour && !it.colourInName}<span class="sp colour">{it.colour}</span> {/if}{#if it.variantSize}<span class="sp">{it.variantSize}</span> {/if}{#if showBarcode && it.barcode}<span class="sp code">EAN {it.barcode}</span>{/if}</div>{/if}
@@ -182,6 +226,7 @@
 {#fragment id=closing rendered=false}
     <div class="card tcard"><table class="lgrid"><tr>
       <td class="c-lead"></td>
+      <td class="c-photo"></td>
       <td class="c-what"><span class="tlabel serif">{t.total}</span>{#if slip.pallets}<span class="tpal"><span class="lab">{loadUnits}</span>&#160;<span class="fig">{slip.pallets.size}</span></span>{/if}</td>
       <td class="c-ctn"><span class="fig fig--main">{slip.totalCartons}</span></td>
       <td class="c-qty">{#if slip.totalQuantityText}<span class="fig">{slip.totalQuantityText}</span>{/if}</td>
@@ -213,12 +258,12 @@
     <td class="mast-doc">
       <div class="eyebrow">{t.packingSlip}</div>
       <div class="docno">{slip.order.number}</div>
+      <div class="doc-date">{date}</div>
     </td>
   </tr></table>
   <div class="mast-rule"></div>
   <table class="facts"><tr>
-    <td class="f-date"><div class="lab">{t.date}</div><div class="fact-value nowrap">{date}</div>
-      <div class="f-terms"><div class="lab">{t.delivery}</div><div class="fact-value">{slip.order.incoterm}</div></div></td>
+    <td class="f-date"><div class="lab">{t.delivery}</div><div class="fact-value">{slip.order.incoterm}</div></td>
     <td class="f-addr">
       <div class="lab">{t.deliveryAddress}</div>
       {#if slip.customer}
@@ -238,10 +283,96 @@
   </tr></table>
 </div>
 
+{#if perPallet}
+<div class="ov-title">{t.overview}</div>
+<div class="card ov"><table>
+  <tr><th>{loadUnits}</th><th>{t.loadType}</th><th class="r">{t.loadHeight}</th><th class="r">{t.cartons}</th><th class="r">{t.productCount}</th></tr>
+  {#for pallet in slip.pallets}
+  <tr>
+    <td class="ov-name">{pallet.heading}</td>
+    <td>{#if pallet.type}{pallet.type}{#else}-{/if}</td>
+    <td class="r nowrap">{#if pallet.heightCm}{pallet.heightCm} cm{#else}-{/if}</td>
+    <td class="r"><span class="fig fig--main">{pallet.cartons}</span></td>
+    <td class="r">{pallet.items.size}</td>
+  </tr>
+  {/for}
+  {#if slip.loose}
+  <tr>
+    <td class="ov-name">{notOnLoad}</td>
+    <td>-</td>
+    <td class="r">-</td>
+    <td class="r"><span class="fig fig--main">{slip.looseCartonCount}</span></td>
+    <td class="r">{slip.loose.size}</td>
+  </tr>
+  {/if}
+</table></div>
+<div class="lone-end">{#include $closing /}</div>
+
+{#for pallet in slip.pallets}
+<div class="unit-page">
+  <div class="card unit-head">
+    {#if pallet.ownName}<div class="unit-big">{pallet.ownName}</div><div class="unit-pos">{pallet.position}</div>
+    {#else}<div class="unit-big">{pallet.heading}</div>{/if}
+  </div>
+  <div class="card unit-facts"><table><tr>
+    <td>
+      <div class="lab">{t.packingSlip}</div>
+      <div class="unit-order">{slip.order.number}</div>
+      {#if slip.customer}<div class="unit-customer">{slip.customer.company}</div>
+      <div class="unit-meta">{#if slip.customer.contact}{slip.customer.contact}<br/>{/if}{#if slip.customer.city}{slip.customer.postalCode} {slip.customer.city}{/if}{#if slip.customer.countryCode} ({slip.customer.countryCode}){/if}</div>{/if}
+    </td>
+    <td class="uf-right">
+      <div class="lab">{t.contents}</div>
+      <div class="unit-load">{pallet.cartons} {t.cartons}{#if pallet.quantityText}<br/>{pallet.quantityText}{/if}</div>
+      <div class="unit-meta">{#if pallet.type}{pallet.type}{/if}{#if pallet.type && pallet.heightCm} · {/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</div>
+    </td>
+  </tr></table></div>
+  <table class="sec">
+    <thead><tr><th>
+      <div class="sec-head"><span class="sec-name">{pallet.heading}</span>&#160;&#160;<span class="sec-meta">{slip.order.number}</span></div>
+      {#include $columns /}
+    </th></tr></thead>
+    <tbody>
+    {#for item in pallet.items}<tr{#if item_even} class="alt"{/if}><td class="slot">
+      {#include $line it=item no=item_count /}
+    </td></tr>{/for}
+    </tbody>
+  </table>
+  <div class="unit-foot">{onlyThisUnit}</div>
+</div>
+{/for}
+
+{#if slip.loose}
+<div class="unit-page">
+  <div class="card unit-head"><div class="unit-big">{notOnLoad}</div></div>
+  <div class="card unit-facts"><table><tr>
+    <td>
+      <div class="lab">{t.packingSlip}</div>
+      <div class="unit-order">{slip.order.number}</div>
+      {#if slip.customer}<div class="unit-customer">{slip.customer.company}</div>{/if}
+    </td>
+    <td class="uf-right">
+      <div class="lab">{t.contents}</div>
+      <div class="unit-load">{slip.looseCartonCount} {t.cartons}</div>
+    </td>
+  </tr></table></div>
+  <table class="sec">
+    <thead><tr><th>
+      {#include $columns /}
+    </th></tr></thead>
+    <tbody>
+    {#for item in slip.loose}<tr{#if item_even} class="alt"{/if}><td class="slot">
+      {#include $line it=item no=item_count /}
+    </td></tr>{/for}
+    </tbody>
+  </table>
+</div>
+{/if}
+{#else}
 {#for pallet in slip.pallets}
 <table class="sec{#if !pallet_hasNext && !slip.loose && pallet.items.size <= 2} sec--end-first{/if}">
   <thead><tr><th>
-    <div class="sec-head"><span class="sec-name">{pallet.label}</span>&#160;&#160;<span class="sec-meta">{#if pallet.type}{pallet.type}{#if pallet.heightCm} · {/if}{/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</span></div>
+    <div class="sec-head"><span class="sec-name">{pallet.heading}</span>&#160;&#160;<span class="sec-meta">{#if pallet.type}{pallet.type}{#if pallet.heightCm} · {/if}{/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</span></div>
     {#include $columns /}
   </th></tr></thead>
   <tbody>
@@ -255,7 +386,7 @@
     {#include $line it=item no=item_count /}
     {#include $closing /}
   </td></tr>
-  {#else}<tr><td class="slot">
+  {#else}<tr{#if item_even} class="alt"{/if}><td class="slot">
     {#include $line it=item no=item_count /}
   </td></tr>{/if}
   {/for}
@@ -278,7 +409,7 @@
     {#include $line it=item no=item_count /}
     {#include $closing /}
   </td></tr>
-  {#else}<tr><td class="slot">
+  {#else}<tr{#if item_even} class="alt"{/if}><td class="slot">
     {#include $line it=item no=item_count /}
   </td></tr>{/if}
   {/for}
@@ -287,6 +418,8 @@
 {/if}
 
 {#if !slip.pallets && !slip.loose}<div class="lone-end">{#include $closing /}</div>{/if}
+
+{/if}
 
 </body>
 </html>

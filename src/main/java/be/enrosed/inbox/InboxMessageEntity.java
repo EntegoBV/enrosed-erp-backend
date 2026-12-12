@@ -52,4 +52,33 @@ public class InboxMessageEntity extends PanacheEntityBase {
     /** One Dutch line about what this mail says (the automatic reading); aiAt is set even when it found nothing. */
     @Column(name = "ai_summary", length = 300) public String aiSummary;
     @Column(name = "ai_at") public Instant aiAt;
+
+    /* Round 9, clean (docs/migrations/2026-12-10/inbox-round9-clean-postgresql.sql): what the cleaner made of the body.
+       Null until the cleaner ran over the row; body_text, quoted_text and has_quote keep their meaning beside them. */
+    /** The In-Reply-To header as received, on one line. */
+    @Column(name = "in_reply_to", length = 998) public String inReplyTo;
+    /** The writer's own words: no earlier mail, no signature block, no legal footer. */
+    @Column(name = "own_text", columnDefinition = "text") public String ownText;
+    @Column(name = "signature_text", columnDefinition = "text") public String signatureText;
+    @Column(name = "footer_text", columnDefinition = "text") public String footerText;
+    /** The earlier mails this mail carries, with what each was matched to (JSON). */
+    @Column(name = "chain_json", columnDefinition = "text") public String chainJson;
+    /** NONE, SPLIT, INTERLEAVED or WHOLE. */
+    @Column(name = "chain_state", length = 16) public String chainState;
+    /** The cleaner's version that wrote these columns: a later one can redo the row from what is stored. */
+    @Column(name = "chain_v") public Integer chainV;
+    @Column(name = "chain_at") public Instant chainAt;
+    /** An earlier mail inside this one is in no mailbox here. */
+    @Column(name = "chain_loose") public Boolean chainLoose;
+    /** The own part does not survive as text (a table, pictures, buttons). */
+    @Column(name = "own_rich") public Boolean ownRich;
+    /* Round 9, send (inbox-round9-send-postgresql.sql). */
+    /** The blind copies of a mail sent through the outbox: a JSON array of {name, email}; null for all other mail. */
+    @Column(name = "bcc_json", columnDefinition = "text") public String bccJson;
+    /* Round 9, legs (inbox-round9-legs-postgresql.sql). */
+    /**
+     * Who this mail is with, lower case: its writer (incoming), else the person it answers or was written to (outgoing);
+     * "" when there is nobody outside. Null: not filed per correspondent yet (the refile pass looks for those).
+     */
+    @Column(name = "peer_email", length = 254) public String peerEmail;
 }

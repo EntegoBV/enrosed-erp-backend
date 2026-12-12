@@ -23,8 +23,22 @@ public record SalesPdfOptions(
         boolean includePaymentDetails,
         boolean includeReceipts,
         /* The pakbon in its second design (the purchase order's family); only the packing slip reads it. */
-        boolean packingSlipV2
+        boolean packingSlipV2,
+        /* The pakbon as "Per pallet een blad": an overview page, then every pallet (or kar) on a page of its own
+           to stick on it, the loose rest on its own last page. Only the packing slip reads it; without any
+           pallet the slip prints as always. */
+        boolean packingSlipPerPallet
 ) {
+    /** Every caller from before the per-pallet pakbon prints the grouped one. */
+    public SalesPdfOptions(boolean includePhotos, boolean includeProductDetails,
+                           boolean includeLogistics, boolean includeTerms,
+                           boolean showOuterCarton, boolean showBarcode,
+                           boolean includePaymentDetails, boolean includeReceipts,
+                           boolean packingSlipV2) {
+        this(includePhotos, includeProductDetails, includeLogistics, includeTerms,
+                showOuterCarton, showBarcode, includePaymentDetails, includeReceipts, packingSlipV2, false);
+    }
+
     /** Every caller from before the second pakbon design prints the first one. */
     public SalesPdfOptions(boolean includePhotos, boolean includeProductDetails,
                            boolean includeLogistics, boolean includeTerms,
@@ -76,7 +90,13 @@ public record SalesPdfOptions(
     /** The packing slip in its first (v1) or second (v2) design, with the same two switches. */
     public static SalesPdfOptions forPackingSlip(boolean showOuterCarton,
                                                   boolean showBarcode, boolean v2) {
+        return forPackingSlip(showOuterCarton, showBarcode, v2, false);
+    }
+
+    /** The same, as one grouped pakbon ({@code perPallet} false) or with a page per pallet. */
+    public static SalesPdfOptions forPackingSlip(boolean showOuterCarton,
+                                                  boolean showBarcode, boolean v2, boolean perPallet) {
         return new SalesPdfOptions(false, false, false, false,
-                showOuterCarton, showBarcode, true, true, v2);
+                showOuterCarton, showBarcode, true, true, v2, perPallet);
     }
 }

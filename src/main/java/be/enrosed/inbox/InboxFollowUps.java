@@ -112,7 +112,8 @@ public class InboxFollowUps {
         /* The customer's newest mail to us, in any mailbox: an answer by mail is an answer. */
         Map<Long, Instant> lastMail = new HashMap<>();
         for (Object[] row : (List<Object[]>) em.createQuery("select t.partyId, max(t.lastInboundAt) from InboxThreadEntity t "
-                + "where t.partyType = 'CUSTOMER' and t.lastInboundAt is not null group by t.partyId").getResultList()) {
+                + "where t.partyType = 'CUSTOMER' and t.lastInboundAt is not null and " + InboxThreadEntity.SHOWN + " group by t.partyId")
+                .getResultList()) {
             lastMail.put(((Number) row[0]).longValue(), (Instant) row[1]);
         }
         List<Long> boxes = inbox.visibleMailboxes(me).stream().map(box -> box.id).toList();
@@ -157,7 +158,8 @@ public class InboxFollowUps {
         /* A task that hangs on the conversation says someone has it in hand. */
         Set<Long> withTask = new HashSet<>(em.createQuery("select t.threadId from InboxTaskEntity t where t.doneAt is null and t.threadId is not null", Long.class)
                 .getResultList());
-        for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>find("mailboxId in ?1 and kind = 'CONVERSATION' and lastDirection = 'IN' "
+        /* UX round 3: never a conversation moved to Trash or Spam from the chats (removedAs). */
+        for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>find("mailboxId in ?1 and kind = 'CONVERSATION' and lastDirection = 'IN' and removedAs is null "
                         + "and (state = 'OPEN' or (state = 'WAITING' and followUpOn <= ?2)) and lastInboundAt < ?3 and lastInboundAt > ?4 order by lastInboundAt",
                 boxes, today, now.minus(Duration.ofDays(WAITING_DAYS)), now.minus(Duration.ofDays(30))).page(0, 40).list()) {
             if (found.size() >= 10) break;
@@ -189,7 +191,7 @@ public class InboxFollowUps {
             talking.add(((Number) value).longValue());
         }
         for (Object[] row : (List<Object[]>) em.createQuery("select t.partyId, max(t.lastMessageAt) from InboxThreadEntity t "
-                + "where t.partyType = 'CUSTOMER' group by t.partyId").getResultList()) {
+                + "where t.partyType = 'CUSTOMER' and " + InboxThreadEntity.SHOWN + " group by t.partyId").getResultList()) {
             if (((Instant) row[1]).isAfter(now.minus(Duration.ofDays(14)))) talking.add(((Number) row[0]).longValue());
         }
         Set<Long> withTask = new HashSet<>(em.createQuery("select t.partyId from InboxTaskEntity t where t.doneAt is null and t.partyType = 'CUSTOMER' "

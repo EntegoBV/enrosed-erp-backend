@@ -12,11 +12,16 @@ import java.time.LocalDate;
 @Entity
 /* Only changed columns are written: a sync tick that did not touch the state cannot write an old one over a click. */
 @org.hibernate.annotations.DynamicUpdate
+/* Round 9, legs (docs/migrations/2026-12-10/inbox-round9-legs-postgresql.sql): one Gmail conversation can have one row
+   per correspondent, so (mailbox_id, remote_id) is no longer unique. The database keeps it unique per leg with the
+   index ux_inbox_thread_remote_leg on (mailbox_id, remote_id, coalesce(leg, '')); the entity names a plain index only,
+   so a schema "update" can never put the old unique constraint back. */
 @Table(name = "inbox_thread", indexes = {
         @Index(name = "idx_inbox_thread_mailbox_last", columnList = "mailbox_id,last_message_at"),
         @Index(name = "idx_inbox_thread_state_last", columnList = "state,last_message_at"),
-        @Index(name = "idx_inbox_thread_party_last", columnList = "party_type,party_id,last_message_at")
-}, uniqueConstraints = @UniqueConstraint(name = "uk_inbox_thread_remote", columnNames = {"mailbox_id", "remote_id"}))
+        @Index(name = "idx_inbox_thread_party_last", columnList = "party_type,party_id,last_message_at"),
+        @Index(name = "idx_inbox_thread_remote", columnList = "mailbox_id,remote_id")
+})
 public class InboxThreadEntity extends PanacheEntityBase {
     public static final String OPEN = "OPEN";
     public static final String WAITING = "WAITING";
@@ -73,4 +78,25 @@ public class InboxThreadEntity extends PanacheEntityBase {
     @Column(name = "ai_at") public Instant aiAt;
     @Column(name = "created_at", nullable = false) public Instant createdAt;
     @Column(name = "updated_at", nullable = false) public Instant updatedAt;
+    /* Round 9, clean (docs/migrations/2026-12-10/inbox-round9-clean-postgresql.sql): the row's words of the newest
+       mail and their kind (TEXT, SUMMARY, FILES, SUBJECT, EMPTY); null until a store or the cleaner's pass wrote them. */
+    @Column(name = "preview", length = 240) public String preview;
+    @Column(name = "preview_kind", length = 8) public String previewKind;
+    /* Round 9, legs (inbox-round9-legs-postgresql.sql): null for a Gmail conversation that is one row (nearly all);
+       else the chat key of this row's correspondent, on every row of that Gmail conversation (ThreadStore). */
+    @Column(name = "leg", length = 300) public String leg;
+    /* UX round 3 (docs/migrations/2026-12-11/inbox-chat-bulk-postgresql.sql, ChatBulk): set when someone moved this
+       conversation to Gmail's Trash (TRASH) or Spam (SPAM) from the chats. The row and its mails stay, so "Ongedaan
+       maken" brings back exactly what was there; every list, count and search leaves the row out (SHOWN / SHOWN_SQL).
+       The mark goes when a mail of the conversation is in Gmail's inbox again (ThreadStore: restored in Gmail, or a new
+       mail came in) and on undo. removedBatch: the bulk call that set it (its undo touches only its own rows). */
+    @Column(name = "removed_as", length = 8) public String removedAs;
+    @Column(name = "removed_at") public Instant removedAt;
+    @Column(name = "removed_by", length = 100) public String removedBy;
+    @Column(name = "removed_batch", length = 32) public String removedBatch;
+
+    /** HQL (alias t): the conversation is shown (not moved to Trash or Spam from the chats). */
+    public static final String SHOWN = "t.removedAs is null";
+    /** Native SQL (alias t over inbox_thread): the same. */
+    public static final String SHOWN_SQL = "t.removed_as is null";
 }

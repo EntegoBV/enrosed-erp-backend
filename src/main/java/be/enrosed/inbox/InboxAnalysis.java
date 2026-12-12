@@ -97,6 +97,8 @@ public class InboxAnalysis {
     @Inject InboxConfig config;
     @Inject InboxDirectory directory;
     @Inject EntityManager em;
+    /* Round 9 (be-legs): a link of the reading files a conversation filed per correspondent again (link()). */
+    @Inject ThreadStore store;
     @Inject Instance<ActivityLogService> activity;
 
     @ConfigProperty(name = "enrosed.inbox.ai.auto", defaultValue = "true") boolean allowed;
@@ -196,7 +198,7 @@ public class InboxAnalysis {
         Instant since = Instant.now().minus(Duration.ofDays(Math.max(1, days)));
         List<Object[]> rows = em.createQuery(
                         "select t.id, m.id from InboxThreadEntity t, InboxMessageEntity m"
-                                + " where m.threadId = t.id and t.kind = :kind and t.mailboxId in :boxes"
+                                + " where m.threadId = t.id and t.kind = :kind and t.mailboxId in :boxes and " + InboxThreadEntity.SHOWN
                                 + " and t.lastMessageAt >= :since and t.lastInboundAt >= :since"
                                 + " and m.direction = :inbound and m.sentAt = t.lastInboundAt and m.automated = false"
                                 + " and m.bodyFetchedAt is not null and m.aiAt is null and (t.aiMessageId is null or t.aiMessageId <> m.id)"
@@ -289,9 +291,12 @@ public class InboxAnalysis {
         return true;
     }
 
-    /** The mail's own words (never the quoted mail under them); the snippet when there are none; null without either. */
+    /**
+     * The mail's own words (never the quoted mail under them); the snippet when there are none; null without either.
+     * Round 9 (be-clean C8): the cleaner's own text (ChatClean.readable).
+     */
     private static String ownWords(InboxMessageEntity mail) {
-        String text = mail.bodyText == null || mail.bodyText.isBlank() ? mail.snippet : mail.bodyText;
+        String text = ChatClean.readable(mail);
         return text == null || text.isBlank() ? null : text;
     }
 
@@ -340,7 +345,7 @@ public class InboxAnalysis {
         InboxDirectory.Match domain = directory.lookupDomain(address);
         InboxDirectory.Party owner = domain == null ? null : directory.party(domain.party().type(), domain.party().id());
         if (owner != null) found.putIfAbsent(owner.key(), new Offer(owner, "the sender's mail domain is theirs alone", null));
-        for (InboxDirectory.Hit hit : directory.similar(mail.fromName, address, mail.bodyText, MAX_CANDIDATES)) {
+        for (InboxDirectory.Hit hit : directory.similar(mail.fromName, address, ChatClean.withSignature(mail), MAX_CANDIDATES)) {
             found.putIfAbsent(hit.party().key(),
                     new Offer(hit.party(), WHY.getOrDefault(hit.reason(), "they resemble the sender"), null));
         }
@@ -458,6 +463,18 @@ public class InboxAnalysis {
         who.put("thread", threadId);
         who.put("address", asked.address());
 
+        /* Round 9 (be-legs, 9.1 L3): with filing per correspondent on, the Gmail conversations filed so that this links
+           a part of are filed again afterwards (two of their parts that now stand in one chat become one). */
+        List<Object[]> legged = List.of();
+        if (store.legsOn()) {
+            jakarta.persistence.Query parts = em.createQuery("select distinct t.mailboxId, t.remoteId from InboxThreadEntity t"
+                    + " where t.leg is not null and" + theirs);
+            who.forEach(parts::setParameter);
+            @SuppressWarnings("unchecked")
+            List<Object[]> found = parts.getResultList();
+            legged = found;
+        }
+
         Map<String, Object> kind = new HashMap<>(who);
         kind.put("conversation", InboxThreadEntity.CONVERSATION);
         kind.put("notification", InboxThreadEntity.NOTIFICATION);
@@ -470,6 +487,10 @@ public class InboxAnalysis {
         linked.put("now", now);
         int count = update("update InboxThreadEntity t set t.partyType = :type, t.partyId = :party, t.linkSource = :ai, t.updatedAt = :now"
                 + " where" + theirs, linked);
+        if (!legged.isEmpty()) {
+            em.clear();
+            for (Object[] conversation : legged) store.refile((Long) conversation[0], (String) conversation[1]);
+        }
         if (count > 0) {
             LOG.infof("Inbox AI: the reading of mail %d linked %d conversation(s) to %s %d", asked.ask().messageId(), count,
                     party.type().toLowerCase(Locale.ROOT), party.id());

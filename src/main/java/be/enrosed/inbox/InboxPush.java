@@ -77,7 +77,9 @@ public class InboxPush {
         boolean known = party != null;
         String who = known ? party.name() : thread.counterpartName;
         String subject = message.subject == null || message.subject.isBlank() ? thread.subject : message.subject.strip();
-        String words = message.snippet == null ? "" : message.snippet.strip();
+        /* Round 9 (be-clean C6): the mail's own words, as its row says them (no earlier mail, no lone greeting). */
+        String words = MailChain.preview(message.ownText != null ? ChatClean.rowText(message) : message.snippet,
+                ChatClean.mayHoldEarlier(message));
         String body = cut(words.isEmpty() ? subject : subject + " — " + words, 180);
         boolean team = InboxMailboxEntity.TEAM.equals(mailbox.visibility);
         String owner = mailbox.ownerUsername;
@@ -149,7 +151,8 @@ public class InboxPush {
                     String user = entry.getKey();
                     List<Long> boxes = inbox.visibleMailboxes(user).stream().map(box -> box.id).toList();
                     long open = boxes.isEmpty() ? 0 : em.createQuery("select count(t) from InboxThreadEntity t where t.mailboxId in :ids "
-                                    + "and t.kind = 'CONVERSATION' and (t.state = 'OPEN' or (t.state = 'WAITING' and t.followUpOn <= :today)) "
+                                    + "and t.kind = 'CONVERSATION' and " + InboxThreadEntity.SHOWN
+                                    + " and (t.state = 'OPEN' or (t.state = 'WAITING' and t.followUpOn <= :today)) "
                                     + "and (t.assignee = :me or t.assignee is null)", Long.class)
                             .setParameter("ids", boxes).setParameter("today", today).setParameter("me", user).getSingleResult();
                     long due = tasks.dueCount(user);

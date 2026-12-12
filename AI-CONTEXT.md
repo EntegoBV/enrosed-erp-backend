@@ -558,6 +558,11 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
     parentheses (2026-11-27): without them Qute read it as `!slip.loose && !item_hasNext`, so the last
     line of EVERY pallet printed the Totaal card and the signatures, and a pallet before the last with
     two or more products left its row unopened: HTTP 500 (hand layouts without loose omdozen).
+  - **Small photo per line (2026-11-30, Emre: "pakbon v2 ... kleine foto product toevoegen")**: an 11 mm
+    square between the tick and the name, the product's sales photo (`photoForSalesDocument`, the quote's
+    photo, 240 px on white); a product without one gets a soft "EN" tile. `PackingItem.productId` carries
+    the product; `PdfQuoteRenderer.packingPhotos` builds the `photos` map for v2 only (version 1 gets an
+    empty map and stays pixel-identical). The partner portal's container pakbon already had its 15 mm photo.
 - Container payments carry an optional **bank euro amount** (2026-09-25):
   `PaymentRequest.amountEur` on POST/PUT `/purchase-orders/{id}/payments`.
   Absent, the order's frozen rates convert as before (and a PUT that
@@ -888,12 +893,16 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
     The migration ran twice by hand on a copy without the columns. Not run: the partner portal's own
     endpoints (no partner login locally), H2, an older studio against this backend.
 - **Photo export (ZIP)**: `POST /api/products/photo-export` (admin) takes
-  `{scope: ACTIVE|WEBSITE|ALL, photos: ALL|WEBSITE, language}` and returns a
+  `{scope: ACTIVE|WEBSITE|ALL|SELECTED, photos: ALL|WEBSITE|CATALOGUE, language}`.
+  SELECTED also takes a nonempty `productIds` array of non-demo SKU IDs. It returns a
   15-minute `downloadUrl`; `GET /api/products/photo-export/{token}` is
   PermitAll (the 256-bit token is the authorization) so the browser
   downloads natively. One folder per SKU (`SKU - name - colour[ - size]`,
   Windows/macOS-safe), `01-hoofdfoto` = `Product.mainPhoto()`,
-  then website photos, then the rest; always the stored original bytes
+  then website photos, then the rest. In CATALOGUE mode the folder starts with the
+  catalogue lead, then eligible series detail/overview choices and remaining published
+  catalogue photos for this SKU or its entire family. Distinct original storage keys
+  are preserved even at identical pixel and byte sizes. The ZIP holds the stored original bytes
   (family photos: the `large` object, never `small`), STORED entries, one
   blob in memory at a time. LEESMIJ.txt/README.txt is written last, texts
   from `i18n/photo-export-text.csv`, and carries no prices, costs,
@@ -1903,6 +1912,105 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   `per-day` (300), counted in memory; one question at a time server-wide.
   Migration `docs/migrations/2026-12-08/bank-ai-match-postgresql.sql`, in the
   Dockerfile and the runner.
+- **Factuur lezen met Claude** (2026-12-10, package
+  `be.enrosed.finance.reading`): `POST /api/invoice-reading` (admin,
+  multipart part `file`) sends one dropped PDF/JPEG/PNG/WEBP/GIF (sniffed via
+  `MediaUploadPolicy`, at most 20 MB) to Claude (`claude-opus-5-5`, effort
+  low, 4,096 tokens, 60 s, one retry, beta messages with a document or image
+  block and structured output `InvoiceReadingPrompt.Reading`) and returns the
+  printed fields (kind, supplier, number, dates, currency, totals, VAT rate
+  and regime, payment reference, references, description, category, paid,
+  confidence, notes), re-checked: amounts 2 decimals, enums outside their
+  list dropped (kind OTHER, confidence LOW), strings clamped, ISO dates and
+  codes only. `GET /api/invoice-reading/status` = `{available}`. Nothing is
+  stored, linked or booked: matching to Aan wie / container / bank line is
+  in the browser, saving is the popup's own button. Errors: 400 bad file,
+  409 not read (also when off), 429 above `per-hour` (60) / `per-day` (300),
+  counted in memory apart from the bank AI. Keys
+  `enrosed.finance.reading.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
+  `model`, `effort`, `base-url` Anthropic or this machine only). The log
+  line names kind, model, time and tokens, never content. No migration.
+- **Extra AI op Bank en Transacties** (2026-12-10, package
+  `be.enrosed.finance.assist`, admin, under `/api/bank-assist`): `GET
+  /status` = `{available}`. `POST /proposals` `{lineIds (1-25), parties
+  [{name, category, vatRegime}] (<= 400)}`: the service reads the lines
+  itself (columns only, short `QuarkusTransaction.requiringNew()`, unknown
+  ids skipped) and Claude gets per line the id, direction, booking day and
+  counterparty + bank text both through `BankAiPrompt.mask` (counterparty
+  cut to 120), plus the Aan wie names with category/regime; never an amount,
+  account or card number. Back per line: merchant, party (only a name sent,
+  else null), category, description (80), explanation (160, "Wat is dit?"),
+  country (ISO), vatRegime, expenseType, bankFee, personal, confidence; an
+  enum outside its list is null and makes confidence LOW. `POST /question`
+  `{question (<= 300), today, parties [names]}`: only those go out; back a
+  filter (direction, from/to, words, parties, categories, min/max, status,
+  show, limit 1-50) that the screen runs over its own data; `understood:
+  false` carries only a title. `BankAssistClient` is the only Anthropic
+  class (`claude-opus-5-5`, effort low, structured output, 30 s + 3 s per
+  proposal line up to 2 min, one retry, no fallbacks); refusal or max_tokens
+  is the calm 409. Errors 400 / 409 / 429 (`per-hour` 120, `per-day` 600 for
+  both endpoints together, in memory). Keys `enrosed.finance.assist.*`
+  (`api-key` = `ANTHROPIC_API_KEY`, `enabled`, `model`, `effort`,
+  `base-url` Anthropic or this machine only). Nothing stored, linked or
+  booked; no migration. Log line `Bank assist: <kind> by <model> in <ms> ms,
+  <in> in, <out> out, stop <reason>`, never content.
+- **Factuur zoeken in je mail** (2026-12-10, `be.enrosed.inbox.MailInvoiceSearch`
+  + `MailInvoiceResource`, admin): `GET /api/mail-invoices/status` =
+  `{available}` (a CONNECTED Gmail mailbox the caller sees, TEAM or his own,
+  and Google configured; no Google call). `GET /api/mail-invoices/search?words=
+  (1-4)&day=&before=(0-120, 60)&after=(0-60, 15)` cleans each word to letters,
+  digits, space and `.&'-` (40 chars) and asks every such mailbox
+  `has:attachment after:<day-before> before:<day+after+1> {"w1" "w2"} -in:chats`
+  (`GmailProvider.searchAttachments`: messages.list maxResults 10, then
+  messages.get format=full per mail, `Caller.PERSON`, the gate; BodyWalk's file
+  list, kept in `GmailMessageCache` with name/type/size for a minute). Offered:
+  PDF, or jpeg/png/webp/gif/heic of >= 15 KB, all <= 20 MB (octet-stream by
+  extension). Answer `{available, hits[<=8], skipped}`; rank invoice word in
+  file name or subject +3, a word in the sender +2, then closest to the day;
+  the same Message-ID in two mailboxes once. A RATE_LIMITED (or otherwise
+  failing) mailbox is skipped; none searched = 429 (all rate limited) or 502;
+  a lost grant goes through `InboxProviders.failed`. `GET /api/mail-invoices/
+  file?mailboxId&messageId&partId` = the bytes of a part the search would
+  offer (visibility, GMAIL + CONNECTED, else 404), type sniffed else as the
+  inbox download, attachment disposition, nosniff, no-store; one Gmail call
+  when the search's read is still cached. Nothing stored, no AI here (the
+  browser sends one file to the invoice reading). Logs: counts, ms, mailbox
+  id and Google's status word only. No migration, no property.
+- **AI in de ERP** (2026-12-11, package `be.enrosed.assistant`, admin, under
+  `/api/erp-ai`; spec `work/invoice-ai/SPEC4-erp-ai.md`): `GET /status` =
+  `{available}`. `POST /question` `{question (<= 300), today, customers
+  (<= 600), products ("SKU · name", <= 400), families, suppliers (<= 100
+  each), costCategories (codes)}`: only those go out; back a query (metric,
+  groupBy, from/to, customers, products as SKU, families, channels,
+  countries, costCategories, compare, sort, limit 1-50) that the browser
+  computes with its own Analyses functions; names only as sent
+  (case-insensitive exact), an unknown metric = `understood: false`
+  (title only, lists empty, rest null). `POST /explain` `{screen
+  OVERVIEW|SALES|RESULT|CASH|CUSTOMER, title (<= 120), period, facts (JSON
+  object <= 30 KB, else 413)}`: 1-5 bullets `{tone GOOD|WARN|INFO, text
+  <= 160}` + suggestion (<= 200 or null); `ErpAiChecks.Figures` drops a
+  bullet or suggestion holding a number that is not in the facts (rounded
+  as written, a year, a count <= 12 or <= 31 days/weeks/months allowed);
+  none left = 409. `POST /order-lines` multipart `text` (<= 20,000) and/or
+  `file` (PDF/JPEG/PNG/WEBP/GIF via `MediaUploadPolicy`, <= 20 MB else
+  413): the service reads the active, non-demo catalogue itself (JPQL
+  columns only in `QuarkusTransaction.requiringNew()`: id, SKU, name,
+  colour, Maat, family name, sales unit + piece word + display pieces,
+  known carton content, short other-language names) and Claude answers
+  lines `{text, productId, sku, quantity, unit
+  PIECE|CARTON|DISPLAY|PACKAGE|UNKNOWN, confidence, note}` (<= 80): a
+  product only from that catalogue (SKU is the catalogue's own), quantity
+  a whole 1-100,000, else null; no product, a rejected quantity or unit =
+  LOW. `ErpAiClient` is the only Anthropic class (`claude-opus-5-5`,
+  effort low, structured output, 60 s / order-lines 90 s, one retry, no
+  fallbacks); refusal or max_tokens = the calm 409 "De AI kon dit niet
+  verwerken.". Errors `{status, message, timestamp}`: 400 / 409 / 413 /
+  429 (`per-hour` 120, `per-day` 600 for the three together, in memory).
+  Keys `enrosed.ai.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
+  `model`, `effort`, `base-url` Anthropic or this machine only). Nothing
+  stored, sent or booked; the quote is the screen's own concept. No
+  migration. Log line `ERP AI: <kind> by <model> in <ms> ms, <in> in,
+  <out> out, stop <reason>`, never content.
 
 ## Bank account registry and Odoo authority (2026-10-13)
 
@@ -4726,6 +4834,27 @@ what one conversation does):
 - `GET /threads/{id}/chat` → `{key, messageId}`: where an old `/mail/<id>` link lands; the `/threads` endpoints keep
   their behaviour (`?filter=` takes CONTACT). `unreadChats` (archived chats too) and `toAnswer` come from
   `InboxChats.counts` in a transaction of their own (a failure reads 0).
+- **Round 8 (2026-12-09; Emre could not find a newsletter; additive, read by the web and the native Enrosed Mail
+  app)**: `GET /chats?scope=people&q=…&withNotices=true` also answers `notices` on its first page: up to 10 Meldingen
+  chats holding the words (same `kind` and mailbox, Afgehandeld too, whatever `filter` says), and `hits` from both
+  scopes merged newest first (20 at most); `notices` is `[]` in every other case. `ChatRow` adds `scope`
+  (people | notifications: its list's; one chat alone is people when it has a CONVERSATION; since be-fix a chat with a
+  CONVERSATION has kind CONVERSATION and its person's name in every list, its Meldingen row keeping scope notifications),
+  `preview` (the web row's
+  second line: the reading's line when kept, else subject · the snippet after it (`afterSubject` = the web's
+  `snippetAfterSubject`, matching as its `'iu'` RegExp: İ and ı only themselves); one line, 160 characters),
+  `initials` and `hue` (the web's `initials()` and `identityStyle()` on `name`, so both draw the same mark; `hue`
+  lower-cases as the browser's ICU does, Final_Sigma included); `ChatHit.scope` follows its conversation's kind (since
+  be-fix: people when its chat has a conversation with people, the chat the hit opens).
+  `summary.unreadNotices` counts the Meldingen chats with unread mail like `unreadChats` (a second statement in
+  `counts()`; `unreadChats` stays the one mail number). A reading's line that only restates the subject
+  (`restates()`: lower case, re:/fw:/aw:/antw:/tr:/wg: and punctuation gone, also the part after a lead of at most 6
+  words and ": "; equal, or both 8+ characters within 12 where the line is part of the subject or ends with it, a lead
+  in front) is null on rows and mails; a line that goes on after the subject ("Bestelling 4521 geannuleerd") stays.
+  The local stand-in writes such lines, production's prompt seldom does. An automatic sender (NOTIFICATION, no party,
+  not one of our own addresses: `ThreadStore.own()`) whose person is only the bare address is named by `brand()` on
+  rows and hits (`nieuws@bloemenvakblad.nl` → Bloemenvakblad, `noreply@notifications.dhl.com` → DHL, `xn--` labels
+  decoded, else the address); INTERNAL chats and `counterpartName/Email` keep the address.
 
 **Contacts** (`be.enrosed.contact`, beside the website's contact form, hence the names `BusinessContact*`; table
 `business_contact`): the accountant, a carrier, a bank.
@@ -5018,3 +5147,873 @@ backend's part is one route.
   omdoos of 800 kg and a size of 8712345678901 cm (NO_FIT, no overflow); and 4,500 baskets against a full Belgian
   delivery document on the same carrier (country tariff, on a kar Vast bedrag, tiers, VAT, the document's stored
   height and spill): the same count, carriers, items, heights and floor in all, on both carriers.
+
+## Laadindeling + pakbon per pallet (2026-12-10)
+
+Emre: the pakbon must follow the automatic or the order's own pallet layout, say what is on THAT pallet, and what was
+really loaded must be markable on the pakbon screen or saved from the 3D - without ever changing price, freight or the
+pallet count. Design: work/laadindeling/DESIGN.md (EnrosedProgram).
+- **Storage**: side table `sales_load_record` (order_id PK + FK to sales_order on delete cascade, payload text JSON,
+  saved_at timestamptz, saved_by varchar(200)); `SalesLoadRecordEntity` (explicit snake_case columns, @MapsId like
+  the VAT choice row), port `SalesLoadRecordStore`, adapter `SalesLoadRecordRepository`, service `SalesLoadRecords`.
+  Migration `docs/migrations/2026-12-10/sales-load-record-postgresql.sql` (create table if not exists; Dockerfile
+  COPY and the last `--file` line of scripts/run-postgresql-schema-migrations.sh). Nothing on sales_order changes:
+  no version bump, no history entry, no document touched; allowed in every status (accepted, invoiced, paid too).
+  A save row-locks sales_order with `select ... for update` only (NOT `lockDocumentForMutation`: that one takes a
+  website order into processing).
+- **API** (class-level staff role of SalesOrderResource): `GET /api/sales-orders/{id}/load-record` 200 View / 204;
+  `PUT` body `{units:[{label,type,heightCm,items:[{productId,cartons}],boxes:[{id,key,x,y,z,up,turned}]|null}],
+  baseSavedAt?}` 200 View, or 204 when no unit with items is left (the record is wiped); `DELETE` 204. View =
+  `{units:[...], savedAt: ISO instant (milliseconds), savedBy}`. `baseSavedAt` omitted = no check; given (null =
+  "there was none") and different from the stored one = 409 `{code: LOAD_RECORD_CHANGED, message: "De laadindeling
+  is intussen gewijzigd. Open ze opnieuw."}`. 400 (JSON `{status, message}`): credit note ("Een creditnota heeft geen
+  pakbon"), > 300 units, productId not on one of the order's lines, cartons not an int 1..100000, a product twice on
+  one unit, label > 80 / type > 60 chars, height outside 1..400 (a fraction is rounded UP first: the 3D's top),
+  boxes > 3000 per unit, box id not an int 0..1e9 or twice, x/y/z missing or |v| > 1000, up not h/w/l, a box key
+  not one of the unit's products, boxes per key != that item's cartons, payload > 2,000,000 chars. Numbers arrive
+  as BigDecimal so 2.5 omdozen is refused, not cut. Units without items are dropped; a blank label becomes
+  "Pallet n" / "Kar n" (n among the kept units). 404 for a missing order.
+- **Pakbon source** (`QuoteService.slipUnits`): LOOSE_CARTONS none; the load record (items of products no longer on
+  the order are skipped); the hand pallets (unchanged); else `price(order).totals().autoPallets()` as "Pallet n" /
+  "Kar n", type = the profile's word (Europallet, Blokpallet 120×100, Halve pallet 80×60; karType on a kar), height
+  = autoPallet height rounded up. No automatic pallets for a partner advance invoice or a document without product
+  lines (regular advance), and none when pricing throws (the slip prints plain lines, as before). Products beyond
+  what the order charges are clipped by `pick`, the rest stays in the loose rest, as always.
+- **Heads**: `QuoteService.numbered` gives every printed unit `heading` "Pallet 2 van 4" (`palletOf`), "Kar 2 van 4"
+  (`karOf`) for an automatic name, else "own name · 2 van 4" (`unitPosition`); n/N = place among the PRINTED units.
+  `PackingPallet` gained heading, ownName, position, cartons, pieces, quantityText (old 4-arg constructor kept: the
+  label is the head). Both templates print `{pallet.heading}` where they printed `{pallet.label}`; with heading ==
+  label the PDF text of a grouped slip is identical to before (checked with pdftotext against the old templates).
+- **layout=per-pallet** (`SalesPdfOptions.packingSlipPerPallet`, false in every older constructor/factory;
+  `forPackingSlip(outer, barcode, v2, perPallet)`): page 1 head + overview table (unit head, type, height, omdozen,
+  products; a "Niet op een pallet" row) + totals + signatures; then per unit a page (page-break-before) with a 40 pt
+  head (own name 40 pt + "2 van 4" 26 pt), order number 22 pt, customer, contents, type/height, its lines, and the
+  footer `onlyThisPallet` / `onlyThisKar`; the loose rest on its own last page. Without any unit the normal slip.
+  Template data `perPallet`, `onlyThisUnit`; `PackingSlip.looseCartonCount()`.
+- document-text.csv rows (9 languages): `palletOf`, `karOf`, `unitPosition` (%s placeholders), `onlyThisPallet`,
+  `onlyThisKar`, `overview`, `loadType`, `loadHeight`, `productCount`.
+- Not run here: PostgreSQL (the migration's first run is production's pre-deploy), a live HTTP round trip. Checked:
+  build, both templates rendered to PDF with hand-made data (NL, FR, EL; grouped and per pallet), validation rules
+  and JSON shapes in memory.
+
+## Inbox round 9: the seams (be-base, 2026-12-09)
+
+Round 9 of the mail app (one mail = only the writer's words, sending with a hold and undo, instant clients, filing per
+correspondent) is built by packages that each write their logic in files of their own. This first step adds only the
+seams, the schema and the switches; the API answers what it answered, plus empty new fields. The design (the client
+contract and the build plan) lives outside this repository, in Emre's round-9 work folder.
+
+- **Parts of the shapes.** `ChatMessage`, `ChatRow` and `Summary` carry one part record per package
+  (`ChatCleanDtos`, `OutboxDtos`, `ChatFastDtos`, `ChatLegsDtos`) marked `@JsonUnwrapped`: its components stand flat
+  in the JSON beside the shape's own (Quarkus REST's build-time serializers write fields alphabetically and unwrap a part
+  through `JacksonMapperUtil.serializeUnwrapped`). A null part writes nothing, so a package that is in must answer a part
+  for every mail, row and summary (the contract says each field is present). Direct new components: `ChatRow.previewKind`,
+  `ChatPage.pinned`/`stamp`, `ChatDetail.outbox`/`stamp`, `Summary.capabilities`.
+- **Helper beans** answer "nothing" until their package fills them: `ChatClean` (`messages`: a part per mail of a page,
+  with the ids whose stored body goes along; `preview`: the row's line and kind, `newest` null for a chat without mail),
+  `ChatSend` (`messages`, `rows(boxes, keys)`: a part per key, `outbox`: asked on a chat's first page only, `summary`,
+  `mark`: added to the change token only when not empty, so the token keeps its value), `SenderRules` (asked by
+  `ThreadStore.newMessage` for an incoming mail before its own "automated" rule). `InboxChats` and
+  `InboxService.summary` catch what a helper throws and leave the part out (logged by class name); the clients then
+  fall back to the older fields, which hide nothing.
+- **`StoreListener`** beans hear `created` (end of `ThreadStore.newMessage`, no id yet) and `stored` (in `store` after
+  the insights, before the push), with unmodifiable lists; a listener that throws is logged and the store goes on.
+- **Trap:** helpers, listeners and sender rules run inside the caller's transaction. A failed SQL statement there
+  aborts that transaction (PostgreSQL refuses the rest; the JPA layer marks it rollback-only) and no catch can undo
+  it: only reads and updates by id in there; work that may fail goes into `QuarkusTransaction.requiringNew()` after.
+- **`Capability`** beans (`word()`, `on()`): `Summary.capabilities` is their sorted words that are on, read on every
+  summary so a word follows its switch.
+- **Refusals with a code**: `InboxRefusal` (a `BusinessRuleException`, 409 or 404, code from `InboxCodes`, optional
+  extra fields) answered by `InboxRefusalMapper` as `{status, code, message, timestamp, ...extra}`; JAX-RS picks the
+  nearest mapper, so the shared `BusinessRuleMapper` is untouched.
+- **Marks in stored HTML**: `MailHtml.REST_ATTRIBUTE`, `PART_ATTRIBUTE`, `SIGNATURE_ATTRIBUTE`, `FOOTER_ATTRIBUTE`
+  beside `QUOTE_ATTRIBUTE`; `MailHtml.withoutMarks` takes all five off (and the cid pictures) and is what
+  `InboxService.quoteHtml` quotes, so no mark of ours leaves in a mail.
+- **Schema** (`docs/migrations/2026-12-10/inbox-round9-{clean,send,fast,legs}-postgresql.sql`, after round 7, in the
+  `Dockerfile` and the migration script; additive, rerunnable; legs is an empty skeleton until its package fills it):
+  clean columns on `inbox_message`/`inbox_thread` and a partial index on `rfc_message_id` (look-ups must repeat
+  `length(rfc_message_id) <= 400` for PostgreSQL to use it); tables `inbox_outbox` (unique per username and client
+  id), `inbox_outbox_file` (bytea; the entity loads `bytes` only when read), `inbox_thumb`, `inbox_sender_rule`;
+  `inbox_message.bcc_json`, `inbox_chat.pinned_at/pinned_by`, `inbox_attachment.width/height/thumb_state`. The four new
+  entities are plain data classes; `InboxChatEntity` became `@DynamicUpdate`.
+- **Switches** (`InboxConfig`; none is in `.railway/railway.ts`, each default is right when absent):
+  `INBOX_CLEAN_ENABLED` (true), `INBOX_CLEAN_BACKFILL` (true since the release, be-rel), `INBOX_CLEAN_BACKFILL_BATCH` (200),
+  `INBOX_OUTBOX_ENABLED` (true), `INBOX_OUTBOX_MAX_LATE_MINUTES` (15), `INBOX_OUTBOX_STALE_SECONDS` (180),
+  `INBOX_THUMBS_ENABLED` (true), `INBOX_LEGS_ENABLED` (false), `INBOX_LEGS_REFILE` (false),
+  `INBOX_LEGS_REFILE_BATCH` (100).
+- `InboxChats.Shell`, `Search` and `mailSql` are package-visible for the packages that read pages and search one chat.
+
+## Inbox round 9: clean (be-clean, 2026-12-09)
+
+One mail, only the writer's words: a bubble shows what this person wrote in this mail; the earlier mails it carries
+come apart, the signature block and a legal footer are taken off. Capability word `clean` (always on).
+
+- **`MailChain.split(html, plain, automated, subject, hasFiles)`** (pure, never throws, linear): reads the sanitised HTML
+  into lines (blocks and br end a line, like `MailHtml.textOf`, plus: whitespace between blocks is no line, Outlook's
+  `<p>&nbsp;</p>` is a blank line, a `<p>` outside Outlook's `Mso` classes stands apart, list items keep "• " or their
+  number, `<pre>` keeps its lines, quoting blockquotes and `>` marks give a depth). One detector for HTML and text: a
+  program's container (`QUOTE_BOXES`: gmail_quote, divRplyFwdMsg, appendonsend, blockquote type=cite, moz-cite-prefix,
+  yahoo_quoted, protonmail_quote, the Outlook mobile containers, also with OWA's `x_` prefix), a header block
+  (`MailWords.LABELS`, three labels, From among the first three, a Sent line with a clock time or a Subject with an
+  address), a separator with "Original Message" or forward words (a bare line of dashes only when a header or an
+  attribution follows), an attribution line (a known verb with an address or a date; right above a quote also an
+  address alone, or a name and the verb with nothing after it, "Enrosed Verkoop schreef:"; the text of Gmail's
+  `gmail_attr` or Thunderbird's `moz-cite-prefix` box when it ends in a colon; wrapped over up to three lines only when
+  its first line holds a date or an address; "Op 12 december schreef ik je over de prijs:" stays the writer's), a `>`
+  block (one that nothing names, with only a sign-off under it, is INTERLEAVED). Automatic mail: containers only. The
+  first boundary cuts; every further one starts the next part (at most 12, 8,000 characters each, 60,000 together).
+- **States.** `SPLIT`; `NONE` (no earlier mail); `INTERLEAVED` (own text under a deeper quote at the writer's level, or
+  own words pointing down, "zie hieronder", in a reply; a sign-off or signature alone under the quote is not an
+  answer, but contact lines right under a quoted question are, and automatic mail never has a signature there);
+  `WHOLE` (automatic mail without a container; nothing left of a reply without files; the "nothing lost" check failed;
+  any exception). INTERLEAVED and WHOLE take nothing off and leave the HTML as it came. "Nothing lost" is checked twice:
+  every input line stands in one of the texts (the earlier mails' parts count since be-fix, contract 3.3; a star or
+  underscore that wraps a word, Gmail's and Thunderbird's plain-part bold, is markup there), and every own line in
+  ownText/signatureText/footerText and every earlier-mail line in its part (what the clients draw).
+- **Old fields keep their meaning.** A reply: `bodyText`/`quotedText` from the plain part cut where the HTML's boundary
+  line stands in it (the underscore line above it included), else from the HTML's text; `hasQuote` exactly when
+  something folds. A forward is content: whole `bodyText`, `quotedText` null, no `data-inbox-quote`.
+- **Stored HTML.** Everything from the boundary on sits in `data-inbox-rest` wrappers, one per ancestor level (a div,
+  a span inside a p or inline element, the attribute on the rows themselves inside table or list structure, so a
+  browser never moves a wrapper); `data-inbox-quote` on them only for a reply (the live web hides exactly that); an `<hr>`
+  right before the boundary goes with it; `data-inbox-part`, `-signature`, `-footer` mark the rest. `MailChain.unmarked`
+  undoes our marks (the clean pass splits from it).
+- **`MailSignature`**: a program's signature block; a `-- ` line; device lines as the very last lines ("Sent from my
+  iPhone", "Get Outlook for iOS": the program's verb first with only "from my" and kin before the product, or the verb
+  last in German and Turkish; never a question); contact lines under the closing (`MailWords.CLOSINGS`, the closing
+  and up to two name lines right under it stay; the block starts with a name or a contact line and holds no sentence:
+  no "PS", no line of three lower-case words with an end mark, so an order typed under "Bedankt!" stays). Legal
+  footer: trailing paragraphs, the first of 120+ characters with two marker phrases of one language (overlapping
+  phrases count once) after a signature or a contact line, three after only a closing. Never when no own words would
+  remain, except for a mail with a file or a forward (be-fix: own text "" then; an unmarked block only when its first
+  line names the sender, see the be-fix section).
+- **`CleanStore`** (a `StoreListener`): keeps `in_reply_to`; on a store with new mail or a new body it matches the parts
+  (`chain_json`: `mid`, `lm` local mail, `fc` oldest carrier of the same unmatched part = `repeat` for later ones; two
+  parts are the same mail only when sender, date as written, subject and every word agree) by Message-ID (In-Reply-To,
+  then References from the newest back; the native look-up repeats `length(...) <= 400`) when the sender or the first
+  words fit, else within the conversation when both fit. The writer answered inside a matched part (a line with a word
+  the stored mail never has, between two of its lines or right under its question; a banner above it or a footer under
+  it does not count; "never has" looks at the stored mail's own part when the carrier split off what that mail carried,
+  else at everything it holds): the carrier turns INTERLEAVED, so an answer typed inside an Outlook quote cannot hide.
+  The test waits for the stored mail's body (`lb` false) and runs when a store brings it.
+- **`ChatClean`**: `MessageClean` for every mail of a page (shell: texts null, chain [], rich false; a body stored before
+  round 9: own text = body text, state null), `ChainPart` with `messageId`/`chatKey` only for visible mailboxes (a
+  loose part's Message-ID is looked up again, sender test included), `startsThread`, `subjectLine`, `inReplyToId`.
+  The row: `thread.preview`/`preview_kind` written in `ThreadStore.aggregate` (TEXT, FILES "name +2", SUBJECT, EMPTY;
+  LONG = TEXT over 400 characters, which may show Claude's line as SUMMARY), cut to 240 bytes (`MailChain.fit`: the local
+  databases are SQL_ASCII and count bytes; a preview that did not fit stopped a store once). A greeting alone on the
+  first line goes ("Dag Emre,"), a greeting in front of the message only itself ("Hi Emre, we nemen 8 dozen." shows
+  "we nemen 8 dozen."); the cut where an earlier mail starts applies to Gmail's first words and to mails kept whole,
+  not to the own words of a split mail. `hasHtml` is be-fast's.
+- **Readers**: Claude reads and translates `ChatClean.readable` (own text; a short note with the forwarded mail);
+  signature finds read `withSignature`; the push banner says the row's words; search looks in `quoted_text` only for
+  mail with an unmatched part (`chain_loose`), the excerpt coming from there when it holds more of the words.
+- **Clean pass** (`InboxCleanBackfill`, `INBOX_CLEAN_BACKFILL`, on by default since the release, be-rel): newest first,
+  `INBOX_CLEAN_BACKFILL_BATCH` rows and 20 MB of HTML a minute, from the stored columns only; with nothing waiting the
+  next look comes after 30 minutes (`IDLE_PAUSE`), back to every minute as soon as a look (or a run by hand) finds
+  work; `POST /api/inbox/maintenance/clean {limit}` by hand; `GET /api/inbox/maintenance/clean?dry=n` numbers only.
+  At every start one line says whether the pass is on and how many bodies wait (on: the first look writes it; off: the
+  dry run of the newest 50 follows). A row the check refuses keeps its columns and becomes WHOLE; a kept translation
+  goes only when the own words differ from the words it was made from (the old own words; a row from before round 9:
+  the old body text) by more than the signature and footer the split took off, never on a mail that went out
+  (`CleanStore.translationStays`, be-final). A round-7 row with `has_quote` and no `quoted_text` gives its `body_text`
+  as the plain part when that holds the start of what the old HTML folded (the whole plain part), else none (an
+  HTML-only mail). `INBOX_CLEAN_ENABLED=false`: new mail is split as before round 9.
+- Checks live outside the repository (the round-9 work folder): the driver over the fixture mails, the walk section
+  `clean`, an HTML check of the marks.
+
+## Inbox round 9: instant clients (be-fast, 2026-12-10)
+
+What a round-9 client (the new web, the native Enrosed Mail app) uses to stay fast. Every flag defaults to the answer of
+before (checked: 206 answers of the round-8 build and of this one equal, apart from the new fields). Capability words
+`fast` (always) and `thumbs` (`INBOX_THUMBS_ENABLED`).
+
+- **GET /chat flags** (`InboxChats.detail`): `bodies` 0..100 (default 12; at most 12 while `html` is on), `html=0`
+  (no `bodyHtml`: the bodies read selects `case when bodyHtml is null` for `ChatMessage.hasHtml`, never the HTML
+  itself), `files=1` (attachments of every mail whose body is stored, shells too), `thread` (one conversation of the
+  chat; another is a 400). `POST /chat/bodies?html=0` the same. `hasHtml` is the `MessageFast` part.
+- **Stamps**: `stamp` on GET /chat and GET /chats (present even without a value: Quarkus REST hands an empty query
+  value over as null, so the resource asks `UriInfo` whether the flag is there). The stamp is the first 8 bytes of the
+  SHA-256 of the answer as the injected `ObjectMapper` writes it; equal to the one sent: 204. It digests the whole
+  answer, so a changed answer is never a 204 (an empty chat always answers 200: its row says "now").
+  `GET /summary?token=`: `InboxService.summary(known)` computes the change token from the cheap reads first and answers
+  null (204) before the four counts, the due tasks and the chats' figures (7 statements instead of 14). The token also
+  holds the server's offer (capabilities, Claude on or off, the staff accounts), so a 204 never hides a change of
+  configuration, and the caller's user name (a 204 keeps per-user figures: due tasks, theirs to answer, their
+  outbox); its value therefore changed once in round 9. **Trap:** a part that fell back (the chats' figures read
+  zero because their statement failed, the outbox part or the outbox's mark not read) gets the token "input|partial"
+  in its answer, which no poll can match while the answer is whole: a fallback is never kept by a 204.
+- **Counts** (`Summary.counts`, `InboxChats.Counts`): the same two grouped statements count every filter of the lists
+  (people all/unread/toAnswer/starred/archived, Meldingen all/unread); each equals the rows GET /chats pages through.
+- **ChatRow** (`RowFast`): `changedAt` (newest `updated_at` of the chat's conversations and of its `inbox_chat` row:
+  `grouped` and `listSql` read them; a list row takes the newest over ALL kinds of the chat's conversations,
+  `changedAcross`, one statement per page; `follow` moves the old key's own row on link and unlink), `pinned`,
+  `scopeRule`. A Meldingen row whose sender's rule sent it there (`scopeRule` notifications) never says `toAnswer`;
+  every other row says what it said in round 8. **Gap:** a conversation that leaves a chat through `deleteThread`,
+  `InboxService.relink`, `InboxRelations.convert`, the "Klopt niet" unlink (`onlyAi`) or a store's new relation does
+  not move the old chat's own row: its `changedAt` can stay (clients refresh an opened chat by its stamp anyway).
+- **Pin** (`POST /chat/pin`, `inbox_chat.pinned_at/pinned_by`): for the team, at most three (`PIN_LIMIT`); the pinned
+  rows are locked before they are counted; when three are taken, pins nobody sees in the list (Afgehandeld, or a gone
+  relation without mail) yield to the new one; `follow` moves a pin with its chat when the key changes.
+  `GET /chats?withPinned=true` (first page, people, ALL, no q/kind/mailboxId) answers the pinned rows, oldest pin
+  first, without the Afgehandeld ones and without chats the caller does not see; a pinned chat without mail is its
+  empty row with the moment of its own `inbox_chat` row (not "now", so the list's stamp can hold); a pin whose
+  relation is gone and holds no mail is taken off there.
+- **reopen** on `POST /chat/reminder` (`on: null`): the conversations that waited for a day become OPEN.
+- **"Naar Meldingen"** (`POST /chat/scope`, `inbox_sender_rule`, `SenderRules`): address chats only (`LINKED`
+  otherwise). The rule flags the sender's incoming mails in conversations WITHOUT a relation (`automated`; taking it
+  away judges them again from the stored labels and the address: header signals such as List-Unsubscribe are not
+  stored, so such a mail then counts as a person's) and judges those conversations again with `ThreadStore.kind`,
+  which since round 9 also makes a conversation without a relation NOTIFICATION when every incoming mail is from a
+  NOTICE sender, also when we wrote in it; the address chat's own row moves every time. A rule never touches a chat of
+  a relation: `ThreadStore.newMessage` (be-base's seam) flags a new mail by the rule before the relation is known, so
+  `SenderRules` (a `StoreListener`) keeps the store's own judgement of every new mail a rule overruled (`created`, a
+  copy of `ThreadStore.automated`: keep the two alike) and `kind` gives it back when the conversation has a relation.
+  `SenderRules` answers from memory (the table read at most every 30 s in its own transaction, never inside a store's;
+  a read that began before a change is not kept: generation counter); the rule being stored is told to it for that
+  thread (`storing`), because the store's judgement runs before the commit.
+- **Search and files of one chat**: `ChatSearch` (`GET /chat/search`: `InboxChats.mailSql` per word, newest first,
+  total up to 500, excerpts from the text, else from the earlier mails), `ChatFiles` (`GET /chat/files`: real files of
+  stored mails, newest first, cursor `sentAt|attachment id`). Their chat condition is `ChatSearch.chatSql/chatHql`, the
+  twin of `InboxChats.of`.
+- **Attachments**: `Attachment` gains `width`, `height`, `thumb` (`MailThumbs.offered`: png, jpeg, gif, webp up to
+  14 MB since be-rel (20 MB before), pdf up to 10 MB, not `thumb_state` NONE). `GET /attachments/{id}?cache=1` (private, a year, immutable, Vary
+  Authorization) and `inline=1` (inline only for the five served types; html, svg and the rest stay attachment and
+  octet-stream). Its 409 carries code `BUSY`.
+- **Thumbnails** (`MailThumbs`, `GET /attachments/{id}/thumb?size=s|m`, `inbox_thumb`): the file is read from the
+  mailbox once, outside a transaction; one decode makes both sizes (320 and 960 px on the long edge, never larger),
+  JPEG 0.8, upright by EXIF, on white. At most two decodes at a time and one WebP or PDF (a WebP or PDF takes its own
+  permit first, before a general one and before the Gmail read: always in that order); 6 s (PDF) and 10 s (pictures)
+  limits, after which the decode is told to stop and does: **trap:** PDFBox's renderer never looks at the interrupt
+  flag, so `MailThumbs.StoppableRenderer` asks it before every content-stream operator; png/jpeg/gif stop through a
+  progress listener that calls `abort()` from the decoding thread (the jpeg decoder refuses another thread). Only the
+  magic bytes of png, jpeg, gif and webp reach a picture decoder (a TIFF named .png gets none); pictures are read
+  from memory (`MemoryCacheImageInputStream`: ImageIO's disk cache is on in this backend). Pictures with source
+  subsampling (about 4 megapixels decoded at most, refused above 40 megapixels). **Trap:**
+  the WebP decoder the backend ships (TwelveMonkeys 3.12) cannot subsample and holds the whole frame (about 30 MB of
+  heap per megapixel of a lossy WebP; 12 megapixels ran out of a 256 MB heap): a WebP above Full HD (2.1 megapixels)
+  gets no thumbnail. PDFs: page 1 with PDFBox, its pictures subsampled while drawn, a 64 MB stream cache. A failure marks
+  the attachment NONE (final: the client shows a tile); BUSY when the mailbox cannot give the file now. Orphans (gone
+  attachments) are deleted once a day; a removed mailbox deletes its thumbnails first. **Production:** the heap is
+  3 GB and the JVM runs with `-XX:+ExitOnOutOfMemoryError` (Dockerfile): an OutOfMemoryError in a decode ends the
+  process (Railway starts it again), it never becomes a NONE. The bounds keep one decode far below that (a Full HD WebP
+  about 160 MB at most, a picture about 50 MB, two at a time); native decode memory adds to the growth the Dockerfile
+  describes.
+- **CORS**: `quarkus.http.cors.access-control-max-age=2H` (a browser keeps a preflight answer two hours). Response
+  compression is not on: it is fixed at build time and waits until someone has seen whether Railway's edge compresses
+  (a page of 40 text bodies is 67 kB, about 3 kB gzipped).
+
+## Inbox round 9: sending with a hold (be-send, 2026-12-10)
+
+Emre wants the mail app to feel like WhatsApp: a sent bubble at once, "Ongedaan maken" for a few seconds, honest states.
+Mail safety comes first: never a mail twice, never lost, never to someone the user did not see, every unknown outcome
+said as such.
+
+- **The outbox** (`InboxOutbox`, `InboxOutboxResource`, tables `inbox_outbox` and `inbox_outbox_file`): `POST
+  /api/inbox/outbox` (multipart: `payload` JSON + `files`) stores the mail with every choice made now (`SendPlan`:
+  mailbox, sender, To, Cc, Bcc, subject, the conversation and the mail answered) and answers at once; a worker of its
+  own (two daemon threads, not the Quarkus scheduler) sends it when the hold is over (default 10 s, 0-30). States
+  HELD, SENDING, SENT, FAILED, MAYBE_SENT, CANCELLED, DISMISSED. `clientId` is unique per user: a repeat answers the
+  first item (`repeated: true`), also when the switch went off since. Cancel is one atomic update from HELD; too late
+  is 409 `TOO_LATE` with the item. Retry only after a clear "no" from Gmail (FAILED and retryable), never after
+  MAYBE_SENT. `GET /outbox`, `/outbox/{id}`, `DELETE /outbox/{id}` (dismiss), `/mails/{id}/reply-defaults`.
+- **The worker's order** (`deliver`): claim (`update … set SENDING where state = HELD and sendAt <= now and sendAt >=
+  now - max-late - 5 s`, one row or nothing; a timer that comes to its turn later than that makes the item FAILED
+  `EXPIRED`), compose in a transaction after checking mailbox, sender identity and conversation again, the one Gmail
+  call outside any transaction, the outcome recorded first in its own transaction, then `afterSend` run as the sender
+  (a request context with a `QuarkusSecurityIdentity`, so the Logboek names the person), linking the stored mail
+  (`sent_message_id`, the mail's `bcc_json` and Dutch `translation_nl`; SENT from SENDING/MAYBE_SENT when the outcome
+  could not be written) and clearing the file bytes. Timers and in-flight marks carry a token each.
+- **Accepting** (`accept`): a repeat of (user, clientId) answers its first item before anything else, and again after
+  any refusal of the request (the first request may have been stored meanwhile: a forward reads its files from Gmail
+  first). The client id lookup, the duplicate guard (addresses, any case or order), the limit of 20 and the insert run
+  in one transaction under a lock per sender (one process); between instances the unique key decides. The answer is
+  read before the timer is set (HELD, also with a hold of 0); its chat row is made on its own and may be null.
+- **Unknown outcomes**: `InboxService.sendFailure` maps a `GmailException` in one place (maybeDelivered: MAYBE_SENT;
+  lost grant: RECONNECT; 429: RATE_LIMITED; 404: THREAD_GONE; else NOT_SENT); any other exception of a send is
+  MAYBE_SENT. Recovery (start, then every 15 s; it catches everything so its schedule never dies): SENDING older than
+  `INBOX_OUTBOX_STALE_SECONDS` (180) becomes MAYBE_SENT, except a call this process is still making (up to stale + 10
+  min); HELD past its time is sent, or FAILED `EXPIRED` when later than `INBOX_OUTBOX_MAX_LATE_MINUTES` (15).
+  Every outbox mail leaves with our own Message-ID (`<r9.uuid@domain>`, `MimeComposer`'s `OwnIdMessage`; the example
+  mailbox keeps it too); `SendStore` (a StoreListener) links a stored outgoing mail to its item by Gmail id or that
+  Message-ID and turns HELD/SENDING/FAILED/MAYBE_SENT/CANCELLED into SENT, with conditional statements only (never a
+  write of a row read earlier, never over DISMISSED, never over another Gmail id). Only a found mail changes a state.
+- **The old endpoints** (`/chat/messages`, `/threads/{id}/reply`, `/messages`) run `planAnswer`/`planStart`, `compose`
+  and the old `send` in one go: the same mail as before round 9 (compared MIME for MIME with a build of r9/be-base).
+  Their refusals keep their sentences and gain a `code` (`InboxRefusal`, `InboxCodes`), also the send failures
+  (`NOT_SENT`, `RATE_LIMITED`, `RECONNECT`, `MAYBE_SENT`, `SENT_NOT_STORED`). Not coded: "Vul een onderwerp in.",
+  "Kies de mailbox om uit te versturen." (the legacy compose) and a relation that is gone in `InboxChats.send` (404).
+- **Options**: `quote: false` (reply headers kept), `signature` FULL (today's), NAME (the From name, left out when the
+  text ends with it), NONE, AUTO (FULL on our first mail of a conversation, else NAME); `bcc` (never filled in by the
+  server; an address already in To or Cc gets none); `replyToMessageId` (answer an older mail: its quote, headers,
+  recipients and its own subject); `dutch` (kept as the sent mail's translation); `forwardOfMessageId` (capability
+  `forward`: a new conversation with the mail whole under the note in Gmail's container, its files read from the
+  mailbox before anything is stored, subject "Fwd: …").
+- **What the chats show** (`ChatSend`, `OutboxView`): `ChatRow.pending` (the chat's newest open item, where it stands
+  now: `OutboxView.place`; an item without a conversation follows its address's link since be-fix), `ChatDetail.outbox`
+  (first page, `now` null), `ChatMessage.clientId`/`bcc`, `Summary.outbox` (the caller's
+  own held/sending/failed/maybeSent), and a part of the change token (count and newest `updated_at` of the mailboxes'
+  items and the caller's own) so a second device sees a held mail at its next poll. A sender always reaches his own
+  items (GET, cancel, retry, dismiss, `GET /outbox`), also in a mailbox he no longer sees. The item's `to`/`cc` carry
+  the names of the usual reply recipients (as reply-defaults); the mail leaves with bare addresses, as before. Texts
+  are cut between whole characters (`OutboxView.clip`/`fit`): a cut emoji would break Swift's JSON decoder.
+  `InboxChats` got three package-visible bridges (`outboxStart`, `outboxRow`, `outboxMessage`) that call its private
+  builders.
+- **Traps**: a field of an injected bean is always null through its client proxy (inject `ThreadStore` itself, never
+  read `inbox.store`). `InboxMailboxService.deleteRows` removes the mailbox's outbox first: a held mail of a removed
+  mailbox never leaves. A forward of a mail whose body was never read is refused (`FORWARD_FILE`): nothing of it would
+  be known. Rows in SENT, CANCELLED and DISMISSED are never deleted: after 30 days their words, addresses and files
+  go and the row stays as a tombstone of its client id (a repeat after a month answers it; the mail keeps its
+  `clientId`). Several servers: sendAt and the claim use each JVM's clock (NTP assumed).
+- **Rollback**: `docs/operations/gmail-inbox.md` section 14 (switch off, no HELD or SENDING row left, then the build).
+
+## Inbox round 9: filing per correspondent, "legs" (be-legs, 2026-12-10)
+
+Emre: "Google wired ook soms mails onderelkaar die moetten ook appart komen." One reading of it: a Gmail conversation in
+which several people wrote stood whole in one chat (the customer's mails moved to the carrier's chat when the carrier
+answered last). Behind `INBOX_LEGS_ENABLED` (off until Emre says so) each mail stands in the chat of who wrote it
+(incoming) or who it was written to (outgoing), and the conversation stays one conversation in Gmail.
+
+- **A leg is an ordinary `inbox_thread` row**: one Gmail conversation can have one row per correspondent. `leg` is null
+  for a conversation of one row (nearly all; exactly the row of before), else the chat key of that row's person on
+  every row of the conversation; `inbox_message.peer_email` is who a mail is with. The unique key is the index
+  `ux_inbox_thread_remote_leg` on `(mailbox_id, remote_id, coalesce(leg, ''))`; the entity names only a plain index (a
+  schema "update" must never put `uk_inbox_thread_remote` back; a dev-only start-up step drops it from H2). Chat keys,
+  `KEY_SQL`, the list, counts and every chat action are unchanged: they already work per row.
+- **The filing** (`LegFiling` decides, `ThreadStore` writes): peer of a mail (incoming its From; outgoing the sender of
+  the mail it answers when that sender is in its To/Cc, else its first To, else its first Cc that is not ours; "" for
+  none); home of a peer (a row someone linked by hand, or the reading while its party exists, keeps its people; else
+  the address's party, the domain's party, else the address chat); adoption (with exactly one relation among the homes,
+  an unknown peer at a public domain or the relation's own stays with it; strangers at another company get their own
+  chat; without a relation every address is a chat); a mail without a peer goes with the mail it answers. One group:
+  one row, leg null, `store` runs as before round 9 (several rows first merge into the oldest: more open state, earlier
+  reminder, assignee, notes, tasks and outbox items kept). Several: each group keeps the row holding most of its mails
+  (a row linked by hand only for its own chat), else a new row; groups whose rows would land in one chat after all (a
+  document number in the subject) are one. Legs that change are parked on `~<id>` first so the unique index never sees
+  two rows on one key. Then per row: aggregate (a leg's counterpart: its newest incoming sender, else its newest
+  outgoing mail's peer), `applyParty` (a leg looks at its counterpart and peers only, never at To/Cc-only addresses),
+  kind, state, insights, the listeners, the push.
+- **State of a part whose mails changed** (a new part, or one that gained or lost mails in this filing; review F4/F5):
+  the most open state of the rows its mails stood in (of two that wait the earlier reminder; an assignee when it has
+  none), so a "Te beantwoorden" that moves along never closes; but OPEN only when the part's newest mail is not ours (a
+  part that holds our answer last waits), unless no part of the conversation would stay open. A part whose mails did
+  not change keeps its own state. A row that receives mails of another part (split, join, merge) takes the Afgehandeld
+  mark off its chat when it is still to do or unread (the mark compares incoming times only, so older mail would hide).
+- **Fails safe** (review F2): with the switch on, a store that fails is tried once more with filing; the last try stores
+  the mails without filing: a conversation of one row as before round 9, one with parts keeps its parts (never merged
+  because something failed; `storeParts`: a new mail goes to the part holding its writer's mail, else the part of the
+  mail it answers, else the oldest; its peer stays null, so the next store files it). A plan that throws does the same
+  (one row: stored as one row, peers ""). The refile pass leaves a conversation it cannot plan as it is and marks its
+  unfiled mails `''`. Filing only ever moves a mail between rows of its own Gmail conversation.
+- **Switching moves no stored mail by itself**: with the switch on a conversation is filed when it is stored (new mail)
+  or by the refile pass; a party change (relink, the rematcher, saved/removed parties, the reading's link, the prospect
+  conversion, a hand link) refiles a conversation only when it has legs or was filed before as one row of two or more
+  people (two or more distinct peers; one person's conversation is looked up as always), and only with the switch on.
+  A refile of a conversation that stays one row looks its party up again (review F1). With the switch off legs merge at
+  their next store or in the pass. `ThreadStore.refiles` says which.
+- **Party changes from the ERP** (`InboxPartyChanges.saved/removed`, inside the ERP's transaction): the look-ups stay in
+  that transaction; the refiles run after its commit (an `AFTER_SUCCESS` observer, off the thread, one transaction per
+  conversation, one retry, failures logged by id), so a sync that changes the same conversation never fails the ERP's
+  save (review F3).
+- **A hand link** (`POST /chat/party`, old `POST /threads/{id}/party`) files the linked parts' conversations again with
+  the switch on, so two parts that now stand in one chat become one at once, also with remember NONE; the old endpoint
+  answers the detail of the row that now holds the linked part's mails when that part was joined into an older one
+  (review F6).
+- **The refile pass** (`InboxLegsRefile`, `INBOX_LEGS_REFILE`, 100 a minute, no Gmail call): switch on, the
+  conversations with two or more outside addresses that were not filed (a mail without `peer_email`); switch off, the
+  conversations with legs. By hand `POST /api/inbox/maintenance/refile {limit}` → `{done, changed, left}`; dry run
+  `GET …/refile?dry=n` (numbers only, run in a transaction that is rolled back); a log line of the dry run's totals at
+  every start while filing is on and the pass is off.
+- **Callers** (be-build.md 9.1 L3 to L5): `afterSend` takes the row the sent mail stands in; a conversation Gmail lost
+  goes with all its rows (`deleteConversation`: sync, chat bodies, the old detail); `readHere` and `asRead` look at every
+  row of the Gmail conversation; a legged row tells Gmail its read and star per mail (`messages/batchModify`), never
+  per conversation, also in the echo's fallback; an answer from a legged row takes `replySubject` of its newest mail's
+  own subject (a leg can start at "Fwd:"); the mailbox's conversation count counts Gmail conversations.
+- **What the clients get** (be-contract.md 7): capability `legs` (follows the switch), `ChatMessage.spansChats` on every
+  mail (`ChatLegs`: one read per page, only when a row has a leg), `GET /api/inbox/threads/{id}/whole` →
+  `{items: [{chatKey, chatName, message}]}` (`InboxLegsResource`, shells, oldest first). An answer from a leg goes to
+  that leg's person with the others of the mail answered in copy, and threads in Gmail as always (the row's
+  `remoteId`, In-Reply-To, References).
+- **Rollback**: `docs/operations/gmail-inbox.md` section 15 (switch off, the pass until nothing is left, then the build;
+  should an older build meet legs, its SQL moves the notes, tasks and outbox items of the rows it emptied to the row of
+  the same Gmail conversation that holds the mails before it removes them, in one transaction that holds new mail back).
+
+## Inbox round 9: the fix round after the web review (be-fix, 2026-12-10)
+
+Faults the web review found against the merged backend, fixed in `r9/be-fix`.
+
+- **Long Outlook chains stayed WHOLE (EE-2, Emre's "Google wired ook soms mails onderelkaar")**. Cause: the "nothing
+  lost" check (D10) compared the HTML's lines with the old texts, which come from the plain part (D5), and a mail
+  program writes its own rendering of the earlier mails there (the quoted signatures and lists left out, a link as
+  `text<address>`, a forwarded mail worded otherwise). Every such mail fell back to WHOLE: greeting, signature, the
+  `Van:/Verzonden:` blocks and every quoted mail in one bubble. Now the earlier mails' parts count as a place (contract
+  3.3: "in one of the earlier mails"), so the split stands and keeps both renderings (the plain part in
+  `bodyText`/`quotedText`, the HTML's in the parts, the HTML whole in `body_html`). When the plain part says less than
+  the HTML outside the parts (a header block written otherwise, a part past the cap), the old texts come from the HTML
+  instead, but only when no word of the plain part goes missing that way (`keepsPlain`; a link target or a `[cid:]`
+  picture place is no word). Else WHOLE as before. The log's reason now says which place missed a line ("lost (own
+  part)", "lost (part 2)", "lost (check)"; never a word of the mail). Also: Portuguese Outlook's "Enviada:" is a header
+  label, and Outlook mobile's device lines in Portuguese, Italian, Polish, Greek and Chinese are signatures.
+- **A split made under another flag** (a sender rule's flag when the mail was stored, given back afterwards by
+  `ThreadStore.kind` because its conversation has a relation, or a rule changed later; be-all's open "cross-package
+  note") is made again by the flag the mail has now (`CleanStore.splitMisfits`: a person's mail kept WHOLE, automatic
+  mail taken apart by the text rules): `CleanStore.splitAgainForFlag` for the new mails of a store,
+  `InboxCleanBackfill.splitAgainNow` for the sender's mails when `POST /chat/scope` changes the rule.
+- **`MailChain.VERSION` is 3** (2 was the first be-fix build, 3 the same day after its reviews): the clean pass splits
+  every stored body again (rows of older versions included); a kept translation stays when the own words did not change
+  or only lost the signature and footer the split took off, and always on a mail that went out (a mail sent with
+  "Vertaal" keeps the writer's Dutch; `CleanStore.translationStays`, be-final). Since be-rel the pass runs by itself
+  after the deploy (`docs/operations/gmail-inbox.md` section 12).
+- **A row's words (EE-6)**: a mail that carries a file or passes a mail on may have no own words (contract 3.1); its
+  signature comes off also when nothing stands above it: a program's block, a `-- ` block, a device line, or an
+  unmarked block (two or more contact lines, nothing above it) **only when its first line names the sender** as the
+  From header does (`MailWords.namesSender`; `MailChain.split` takes the From's display name, the store, the pass and
+  the re-split by flag pass `from_name`). A note above an unmarked signature ("Hierbij de factuur", "Ter info", "Zie
+  bijlage.") is the writer's own words: it stays in `ownText`, and the signature under it stays with it (review F1/R1:
+  the first be-fix build took any short first line for a name and hid such notes). So an answer of only a file from the
+  app reads `FILES` and a forward without a note reads `SUBJECT` (or `FILES`), never "Enrosed · preserved roses …".
+  Own words that are nothing but a signature (an answer written in Gmail of only its signature: D6 keeps it as the
+  bubble's text) give the row and the banner no words either (`ChatClean.rowText`, `MailChain.onlySignature`: a `-- `
+  block, a device line, the sender's unmarked block). A text that **may hold an earlier mail** (Gmail's first words, a
+  mail kept WHOLE or INTERLEAVED, a body from before round 9) and opens with one has no words for the row
+  (`MailChain.opensWithEarlier`, strict since the review F3/R4: a separator with its rule, "-----Original Message-----",
+  "---------- Doorgestuurd bericht ---------", or its words with a colon and a header label after them; or a header
+  block with a From label first, a Sent/Date label later and a To/Cc/Subject label after that). The own words of a
+  mail the cleaner split (SPLIT, NONE) always keep their row words: "Van: Aalsmeer / Naar: Gent / Datum: dinsdag …" and
+  "Doorgestuurd bericht van onze klant: …" are the writer's. `ChatClean.preview` reads stored words again only when
+  they open with such a separator or header block. A greeting in front of the row's words is a greeting word or a name
+  written with capitals ("Emre,", "Anna Peeters,"); "Zie hieronder," and the sentence openers of `MailWords.OPENERS`
+  stay (review R6).
+- **One kind per chat (EE-14)**: a chat with a conversation with people (kind CONVERSATION) has that kind, and its
+  person's name, in every list, as its detail (`row(Key)`) and `canSend` say. Its Meldingen row keeps **scope
+  notifications** (the list that row stands in), so the web's row menu offers "Dit is een persoon" there and a sender
+  rule "Naar Meldingen" still takes `toAnswer` off that row (review R2/R3); its people row says scope people. A search
+  hit in one of its automatic mails says scope people (the chat it opens). The lists learn it in `changedAcross` (the
+  statement that reads the page's conversations anyway); the search hits through `InboxChats.withPeople`. It still
+  stands in Meldingen while it holds automatic mail (the counts are unchanged).
+- **Splitter details after the reviews**: the Turkish "-----Özgün İleti-----" and "İletilen ileti" separators
+  (`MailWords.lower` maps İ to I before lower-casing, as `closing` did), and the stored HTML keeps one line break before
+  the rest when the writer's last line is text in the same paragraph or div (`trimBefore`), so a later version's pass
+  splits the stored columns again the same way.
+- **The outbox follows a link (contract 4.2)**: `OutboxView.newChat`: an item without a conversation (a first mail to an
+  address, held, failed or maybe sent) written in an address chat names the relation that address (else its company
+  domain) belongs to now, by the rule a stored conversation is linked with (`directory.lookup`, `lookupDomain`); back
+  to the address chat when the link is undone. `GET /outbox`, `/outbox/{id}`, the rows' `pending` and the chat's
+  `outbox` all go through `OutboxView.place`.
+- Checks live outside the repository (`work/mail-r9/run/be-fix`): nested chains of every program and language
+  (`chains/make-chains.mjs` + `ChainsProbe`, with notes over unmarked signatures, Gmail's starred plain parts,
+  "Original Message" per language, one-paragraph chains and a split-again check), the stored rows split again
+  (`RowsProbe`), be-clean's offline checks and a fuzz count of lines in no text (`FuzzLost`), the reviews' own judges
+  (`review/`), the walk.
+
+## Inbox round 9: the release changes (be-rel, 2026-12-10)
+
+Two findings of the release check (`work/mail-r9/run/release/VERDICT.md` M2 and M3), on top of `r9/be-fix`.
+
+- **The clean pass is on by default** (`enrosed.inbox.clean.backfill=${INBOX_CLEAN_BACKFILL:true}`): after a deploy it
+  splits every stored body whose `chain_v` is older than `MailChain.VERSION` (production's round-7 rows, and the mail
+  the old instance stores during the switch: `chain_v` null), 200 a minute, newest first, and then looks every 30
+  minutes; `INBOX_CLEAN_BACKFILL=false` stops it where it is. The start line: "Inbox clean pass on
+  (INBOX_CLEAN_BACKFILL): N stored bodies wait to be split again by version 3, up to 200 a minute, newest first"; the
+  pause: "Inbox clean pass: nothing waits for version 3; the next look in 30 minutes".
+- **Kept whole only when the split itself fails.** `splitAgain` keeps the database's part (reading, `em.flush()` of
+  the new columns, the matching's look-ups through `database(...)`) apart from the pass's own part (`computing(...)`:
+  the split, the new columns, the matching, the row's words). A throw of the own part is `SplitFailed`; row by row
+  that row is kept whole (`keepWhole`, only while it still waits) and no pass of this version takes it up again. A
+  failure of the database or the transaction (a lock, a lost connection, a time-out, a refused value, the stop:
+  `ShutdownEvent` sets `stopping`) leaves the row exactly as it was: "mail N waits for the next run (<kind>, SQL state
+  <state>)"; three such rows in a row end the run. **Trap:** a database call made inside the own part must go through
+  `database(...)`, else its failure would count as the split's and keep a row whole for good. The log says a failure's
+  kind and SQL state, never its message (it may quote stored values).
+- **Gmail answers with big files** (`GmailClient.forGmail`): Gmail's answers are read with a copy of the application's
+  `ObjectMapper` whose strings may be 40,000,000 characters (the base64 of a file of about 28 MB); Jackson's default
+  of 20,000,000 refused a file over about 15 MB, so its download, its thumbnail and a forward of its mail failed. The
+  injected mapper (the REST answers) keeps its limits: `ObjectMapper.copy()` gives the copy a factory of its own.
+- **Pictures over 14 MB get no thumbnail** (`MailThumbs.MAX_PICTURE_BYTES`): `Attachment.thumb` false and `/thumb` 404
+  `NO_THUMB`, a tile from the start, never a 409 `BUSY` a client keeps asking (a decode holds about twelve times the
+  file's size). The contract's text (6.1) still says 20 MB; the field's meaning is unchanged.
+- Checks live outside the repository (`work/mail-r9/run/be-rel`): the pass on a copy of the stack "all" (PassProbe,
+  the rows before and after), a split that throws on purpose through a Java agent that replaces `MailChain` in one
+  JVM, a row lock with `lock_timeout` for the database's failure, files of 10 and 16 MB through the Google stand-in.
+
+## Inbox round 9: the final fixes (be-final, 2026-12-10)
+
+The reviews of the final head (`r9/be-final`: be-rel on be-fix, `work/mail-r9/run/be-final`) led to these changes
+(and to one sentence of `docs/operations/gmail-inbox.md` section 13: a forward still takes 25 MB of files in all).
+
+- **A kept translation and the pass** (`CleanStore.translationStays`, used by the pass's `resplit` and by
+  `splitAgainForFlag`): every production row is a round-7 row whose Dutch was made from the whole body text, signature
+  included, and version 3 takes contact blocks, Outlook's `div#Signature`, Gmail's signature and device lines off the
+  own words. The translation now stays when the new own words, alone or with the signature and footer the split took
+  off, are the words it was made from. It goes when the own words gained words or the old text held an earlier mail.
+  A mail that went out keeps it always: there `translation_nl` is the writer's own Dutch (`InboxOutbox.link`,
+  `SendStore`), and after 30 days the outbox keeps no other copy.
+- **The pass's look** (`waiting()`): the batch's 20 MB of HTML is measured with `octet_length(body_html)`, which
+  PostgreSQL reads from the stored value's header. `length()` unpacks every waiting body in a UTF8 database (production)
+  before the sort; the local databases are SQL_ASCII, where both are cheap.
+- **One conversation in memory at a time**: in the pass's own transactions (`splitAgain(ids, true)`) each conversation
+  is flushed after its matching and the persistence context cleared, so a batch never holds all mails of all its
+  conversations at once (the matching loads a conversation whole; production runs `-XX:+ExitOnOutOfMemoryError`).
+  `splitAgainNow` (inside `POST /chat/scope`'s transaction) keeps the caller's entities and does not clear.
+- **The store tries once more after a lock conflict** (`ThreadStore.storeInNewTransaction`, `lockConflict`/`lockState`):
+  with legs off only the unique-key race had a second try. A store refused for a deadlock (40P01), a serialization
+  failure (40001) or a lock not available (55P03) is now stored again in a new transaction (log line "met a lock
+  conflict (SQL state ...); a second try"); before, the sync logged "overgeslagen" and moved its history on, so that
+  change waited for the conversation's next change in Gmail. `lockState` looks in the causes, the suppressed
+  exceptions (Narayana's `RollbackException` at commit) and a JDBC exception's next ones. `tell()` still logs a
+  listener that throws and goes on, except after a lock conflict: the database has aborted the store's transaction
+  then, so the store fails with that failure and gets its second try (a deadlock in `CleanStore.stored`'s look-up,
+  whose native query flushes the conversation row, was swallowed there and the mail skipped).
+- Not changed, with the reasons in `work/mail-r9/run/be-final/RESULT.md`: the 30-minute pause right after a deploy
+  (Railway's health check and teardown end the old instance before the pass's second look), and the pass's write of a
+  conversation's preview racing a store (a window of one conversation's matching, now that each conversation is flushed
+  at once).
+
+## Inbox UX round after round 9: Claude sheet, files, AI search, our greeting (r9ux/be, 2026-12-10)
+
+Emre's six points after using the live round-9 mail (`work/mail-r9/run/ux/PLAN.md` section 7; the contract is
+`work/mail-r9/design/be-contract.md` section 13 with served examples). All additive; no migration (the files query
+uses `idx_inbox_attachment_message`).
+
+- **Capability words** (`AiOptionsCapability`, `AiSearchCapability`: on only with a Claude key; `FilesCapability`:
+  always): `ai-options`, `ai-search`, `files`.
+- **`GET /threads/{id}/ai/options`** (`InboxAi.options`, no-store, visible-thread 404): `mailLanguage` (the newest
+  incoming mail's language by the draft's own rule `languageOf`), `customerLanguage` (the relation's language on file),
+  `languages` (`InboxAi.LANGUAGES`: nl en fr de es it pt pl tr el, Dutch names), `hasErpFacts`, `hasNotes`.
+- **Draft options** (`CrmDtos.AiDraftInput` gained `task, language, languageCode, formal, useHistory, useErp, useNotes,
+  text`; `InboxAi.Ask` checks them). **Trap: `{hint}` alone must stay today's question word for word.** Today's
+  instructions are the constant `DRAFT_SYSTEM`; a choice replaces one exact sentence of it (`MAIL_LANGUAGE_RULE`,
+  `FORMAL_RULE`), so a changed wording there silently stops the replacement: change the constant and the rule
+  together. `Ask.today()` keeps the old answer schema (`Draft`); every other request uses `Version` (same property
+  names, neutral descriptions). REPLY stays on the strong route; IMPROVE, SHORTER, FORMAL, FRIENDLY and TRANSLATE run
+  on the fast route (`rewritePrompt`: the text between its own tags, context blocks per switch, keeps meaning,
+  placeholders, greeting and closing, adds nothing). 400s go through `FileSearchDtos.invalid` (`{status 400, code
+  INVALID, message, timestamp}`): a 400 with a body, unlike the older bodiless 400s.
+- **`GET /files`** (`FileSearch.files`, `FileSearchDtos`): native SQL over attachment, message and conversation in the
+  visible mailboxes; `kind` is one CASE expression (mime type first, the extension only for a generic mime type), so
+  OTHER is exactly "none of the four". The chat name comes from `InboxChats.chatNames` (the rule of a search hit:
+  relation name, else the person, an automatic sender's brand). Cursor and total as `/chat/files` (`ChatFiles.Cursor`).
+- **`/chats?after&before`** (`InboxChats.list` overload): a period limits only the hits; rows, notices and pinned are
+  untouched. (Since the fix round the hits of a period or a direction come from `hitsIn`, see below.)
+- **`POST /ai/search`** (`InboxAi.search`, `searchFilters`): fast route, schema `SearchFilters`, today's date and
+  weekday, at most 25 candidate chats since the fix round (`FileSearch.candidates`, see below; names, and addresses only
+  when the question names one, never mail). Every field is checked after the answer (unknown enum null, days parsed and
+  kept between 2000 and a year ahead, swapped when reversed, person only when the question or a candidate holds it,
+  chat only on one fitting candidate, note ≤ 80).
+- **Our greeting in the row** (`MailChain.preview(text, cutEarlier, keep)`, `ChatClean.words` passes
+  `direction == OUT`): the newest mail is ours, its greeting stays. Stored rows: `InboxCleanBackfill.outPreviews`, a
+  once-per-start pass of the conversations whose `last_direction` is OUT, behind `ENROSED_INBOX_CLEAN_OUT_PREVIEWS`
+  (default false) and only while `INBOX_CLEAN_BACKFILL` runs. **Production only on Emre's go.**
+- Checked on the ux stack (`work/mail-r9/run/ux/be/RESULT.md`) against the Anthropic stand-in: it proves the requests
+  and the checks, not what a real model writes.
+
+### Fix round after the reviews (2026-12-10 night, `work/mail-r9/run/ux/RESULT.md`)
+
+- **`/ai/search` sends fewer names.** `FileSearch.candidates`: words in `NOT_A_NAME` (van, voor, offerte, maand, month
+  names, …; Dutch, English, French) are left out; a name or address must START a word with a question word (SQL
+  `like 'w%' / '% w%'`, addresses `'w%' / '%.w%'`; relations by `startsWord`), so "anna" no longer matches Johanna and
+  "van" no longer brings every "Van den …"; at most `AI_CANDIDATES` = 25 chats. `InboxAi.search` adds a relation's
+  address only when the question itself names an address or a domain (`ADDRESS_LIKE`). `MAX_CANDIDATES` (200) still
+  caps `/files?person`.
+- **`searchFilters`**: a person under 2 characters is dropped (GET /files rejects it); "said in the question" is a whole
+  word, not a substring.
+- **Language codes from the sheet**: `Ask` keeps `languageCode` for MAIL and CUSTOMER too (only a code of `LANGUAGES`;
+  anything else is ignored, no 400). `chosenLanguage` CUSTOMER: the relation's language on file, else the sheet's code;
+  `rewritePrompt` MAIL: the server's reading of the newest mail, else the sheet's code. So "Vertalen · Frans" is French
+  even when the server cannot tell the mail's language. `{hint}` alone is still today's question word for word.
+- **Rewrites read less**: a task on the writer's own text gets only the newest incoming mail as conversation (switch on),
+  not the whole conversation; the sheet now keeps the switches of an answer and of a rework apart (rework defaults: mail
+  on, ERP facts and notes off).
+- **`DRAFT_SYSTEM` guard**: a static block throws at class load when `MAIL_LANGUAGE_RULE` or `FORMAL_RULE` is no longer a
+  sentence of it (the trap above now fails loudly).
+- **`GET /files?mailboxId&chatKind`** (chatKind = `/chats`' kind: UNLINKED, CUSTOMER, …; `InboxChats.kindSql` and
+  `KINDS` are package-visible now): the files group narrows as the list does.
+- **`GET /chats?direction=IN|OUT`** (12-argument `InboxChats.list`): with a period and/or a direction the hits come from
+  `hitsIn`, one query that holds every word (`mailSql`), the period and the direction, newest 20; no longer filtered
+  out of the newest 2,000 scanned (`MailMatch.every`/`Found` are gone). Without them the hits are as before.
+
+## Inbox round 9: broken letters, cleaner version 4 (be-v4, 2026-12-10)
+
+Emre saw "GÃ¶nderen" for "Gönderen", "HakkÄ±nda" for "Hakkında" and "â€“" for "–" in his mails: UTF-8 bytes read as
+windows-1252/1254 or ISO-8859-1 (`work/mail-r9/run/be-v4`). They also broke the splitter: Turkish Outlook's header
+lines were not recognised (the earlier mail's part said "onbekend").
+
+- **`MailCharset`** (new, pure). `decode(bytes, contentType, html)`, used by `GmailProvider.decode`: a part declared
+  us-ascii, iso-8859-*, windows-125* (or a charset Java does not know) whose bytes hold a byte >= 0x80 and decode as
+  strict UTF-8 (`CodingErrorAction.REPORT`) is read as UTF-8; us-ascii text that is no UTF-8 is read as windows-1252;
+  everything else as declared, as before. Then every text part goes through `repair` / `repairHtml`: text that holds
+  UTF-8 written in windows-1252 / ISO-8859-1 characters (plus windows-1254's six Turkish letters) is read back, only
+  when the WHOLE text is such text (every character above ASCII in a complete, valid UTF-8 sequence) and the result
+  holds fewer such sequences (`markers`); up to three rounds (text broken twice). Genuine text never qualifies ("Café",
+  "SÃO PAULO", "Äpfel", "Århus", "Âge", a lone "Ã"). A U+FFFD where the old read lost a byte (windows-1252 has no 81,
+  8D, 8F, 90, 9D; windows-1254 also no 8E, 9E) makes its sequence one U+FFFD, except "â€" + U+FFFD, which becomes ”
+  (E2 80 9D). Inside a sequence a no-break space may stand as "&nbsp;" (the sanitiser's HTML; a repaired one is
+  written "&nbsp;" again) or as a space (a body text the store made from HTML, which also joined it with the next
+  space: "Bien Ã vous" gives "Bien à vous"); such sequences are repaired but never counted as markers, so a genuine
+  "Ã" before a no-break space starts nothing. A letter cut at the very end (Gmail's first words, a capped body) goes.
+  `ThreadStore.newMessage` repairs Gmail's snippet the same way (Gmail makes it from the part as declared).
+- **Version 4** (`MailChain.VERSION`): the clean pass takes every stored row again, the ones kept whole included.
+  `CleanStore.repair(row)` repairs `body_html`, `body_text`, `quoted_text` and `snippet` (Gmail's first words, made by
+  Gmail from the same wrongly read part) before the split; `own_text`, `signature_text`, `footer_text` and `chain_json`
+  are made again from them, and a repaired row keeps the repaired columns also when it stays WHOLE. The thread's
+  `snippet` is repaired in `matchAgain`. `CleanStore.interleave` and `splitAgainForFlag` repair first too (both move a
+  row to the current version). The translation rule decides as before; `before` (the words the Dutch was made from) is
+  compared repaired, so a repair alone takes no translation away.
+- **Turkish Outlook**: "gönderen" is a From label (`MailWords.LABELS`, and `MailChain.EARLIER_IN_LINE`).
+- **Log**: "kept whole" per mail is DEBUG; per batch one INFO line "Inbox clean pass: N split again, M kept whole, R
+  repaired, K waiting", and when it kept mails whole one more with at most five of them: the problem, `Result.missed`
+  (where the first line the check could not place stood: own, rest, part or plain-only, and its `MailChain.shape`:
+  letters a/A, digits 9, a few marks, else ?, at most 40) and `MailChain.clients` (the mail programs' marks the HTML
+  holds: MsoNormal, divRplyFwdMsg, gmail_quote, ...). Never a letter or digit of a mail. The store's own line for a
+  new mail kept whole stays INFO.
+- `MailChain.Result` has a twelfth component `missed` (null except for a "lost" problem); the old eleven-argument
+  constructor stays.
+
+## Laadindeling die niet meer past (2026-12-10)
+
+ENR-2026-0043: a laadindeling saved on 5 pallets, the order then grew to 6; the pakbon printed the 5 and left 22 omdozen
+out. `QuoteService.slipUnits` now prints a laadindeling only while `recordFits`: its omdozen per product equal those
+of the order's own pallets (`plannedUnits`: hand pallets, else the automatic ones; when there are none to compare with,
+e.g. pricing throws, the record stands as before). A record that no longer fits stays stored (the ERP says so and
+offers to keep a new one); the pakbon prints the order's pallets. Save rules unchanged (the ERP refuses incomplete lists).
+
+## Inbox round 9: cleaner version 5, the plain part's markup (be-v5, 2026-12-10)
+
+After version 4, production still kept 62 of 394 mails WHOLE, every one "lost (check)" with the first unplaced line
+only in the plain part (`missed` "plain-only"): `keepsPlain` refused the HTML fallback (the old texts from the HTML when
+the plain part says less than the HTML outside the parts) because of lines that are only the plain part's rendering of
+the HTML's markup. The shapes logged: "[aaaa_aaaaa]" (Outlook desktop's "[alt]" for an inline logo), "*aaaaaaa.aaa
+<aaaa://aaaaaaa.aaa>*" (Gmail's bold link, quoted by new Outlook), "Aaaaaaaaaaaaa@aaaa.aa" (an address alone on a line:
+a wrapped attribution, or one the HTML holds only in a mailto: link), "Aaa aa aaaa aaaaaaaaaaaaaa: +99 999 99 9" (a
+signature phone line, Outlook writing "number<tel:...>").
+
+- **`MailChain.Rendered`** (pure, only in `keepsPlain`, and only for a plain line the D10 comparison could not place):
+  the line still has its place when, with these taken out, every piece of it with a letter or digit stands in the
+  result's texts: a link target `<…>`/`[…]` (now also `tel:`); a picture's place "[name]" (also Gmail's "[image:
+  name]") whose name is the alt, title or file name (with or without extension) of an `<img>` of the HTML, or one word
+  with a letter when the HTML has a picture without alt (at most one per such picture: the sanitiser drops a cid
+  picture's file name); an e-mail address, web address or phone number (7+ digits) the HTML holds in a link's target
+  (mailto:, tel:, http) or in its text, compared by letters and digits only and from a word's start to a word's end
+  (a number never inside a longer one); `*`, `_`, `~` at a word's edge, on both sides; and white space (a piece also
+  stands with all white space taken out of it and of the texts, and a line is also tried joined with the line before or
+  after it at the same depth: a wrap that broke a target or an address). Everything else stays strict: a real word,
+  "[Spoed]" naming no picture, an address or number the HTML does not hold, keeps the mail WHOLE as before.
+- `lossless`, `placed` and the first comparison in `keepsPlain` are unchanged, so every mail version 4 split splits the
+  same; only a mail version 4 kept WHOLE "plain-only" can now split, and then with exactly the columns of the same mail
+  without those plain lines (its texts come from the HTML; `body_html` keeps the pictures and links).
+- **Version 5** (`MailChain.VERSION`): the clean pass takes every stored row again, the kept-whole ones included.
+- Checks in `work/mail-r9/run/be-v5/RESULT.md`.
+
+## Inbox round 9: cleaner version 6, numbers and placeholders (be-v6, 2026-12-10)
+
+Version 5 left 6 of 394 production mails WHOLE "plain-only": a Gmail signature's phone link whose target Outlook writes
+URL-encoded without `tel:` ("Tel + 32 (0) 47 1234567 <+32%2047%20123%2045%2067>"), a label + phone line, and Outlook's
+"[Afbeelding verwijderd door afzender.]". `MailChain.Rendered` now tries, only for a line version 5 could not place (at
+most 200 a check): a `<…>`/`[…]` target that URL-decodes to a phone number whose digits are a number of the line or of
+an href is markup, so are `callto:`/`sip:`/`skype:` targets and Outlook's picture placeholders (`PLACEHOLDERS`, nine
+languages, compared without case, accents and punctuation); a line that itself writes a phone number (7+ digits), an
+e-mail or a web address passes when every number is one of the HTML's text or hrefs by its digits (other grouping,
+"+32 (0) 47" = "+32 47", `Numbers`) and every word of 2+ letters is a word of the HTML's text, an alt or a title.
+Everything else stays strict. **Version 6**: the pass takes every row again. Checks in `work/mail-r9/run/be-v6/RESULT.md`.
+
+**Version 7** (2026-12-11): a placeholder also counts in Gmail's "[image: …]"; checks in `work/mail-r9/run/be-v7/RESULT.md`.
+
+## Inbox UX round 2: Claude looks into the ERP (r9ux2/be, 2026-12-10)
+
+Emre: "AI mag naar ERP gaan kijken". A draft (REPLY) and every task on the writer's text (IMPROVE, SHORTER, FORMAL,
+FRIENDLY, TRANSLATE) for a conversation linked to a relation now carry a compact, read-only **ERP brief** of that
+relation, between `<erp_brief-NNN>` tags, before the existing `<erp_facts-NNN>` (the steps around the conversation).
+Checks: `work/mail-r9/run/ux2/BE.md`. No migration; no new endpoint; the contract stays backward compatible.
+
+- **`InboxErpBrief.of(thread, mentioned)`** (new, `@ApplicationScoped`, reads only): CUSTOMER: name, language, country,
+  CRM status, customer since; open orders (accepted quotes of the last 120 days without a live invoice made from them,
+  issued invoices of the last 120 days whose goods are not marked shipped, partner deals and settlements left out);
+  open quotes (VERZONDEN, BEKEKEN, WIJZIGING_GEVRAAGD, not archived) with total excl./incl. VAT and valid-until; unpaid
+  invoices (issued, not BETAALD, total incl. VAT minus `sales_payment`, due date, "overdue"); the agreed customer prices
+  (`customer_product_price`, still valid) of products whose SKU, name or public name the mentioned words hold as whole
+  words (no case, no accents), one line per name and price with the SKUs grouped. PROSPECT: name, language, country,
+  status, known since. SUPPLIER: name and open purchase orders (BESTELD / ONDERWEG, not archived): number, order day,
+  status, left on, expected arrival. CONTACT or no relation: no brief.
+- **Limits**: one relation only (every query is bound to its id; documents checked again on `customerId`); newest first;
+  per section 6 orders, 6 quotes, 8 unpaid, 12 price lines, 8 purchase orders; the whole brief at most
+  `InboxErpBrief.MAX_CHARS` = 5,200 characters (about 1,500 tokens) with "[more left out]". **Never** a cost price,
+  margin, landed cost, purchase amount, a customer price's note or catalogue price, an internal note, or a purchase
+  order's `alias` (a nickname that often names another customer). Totals come from `SalesOrderService.priceAll`, as the
+  relation card's figures; only the narrowed candidates (at most 30) are read and priced.
+- **mentioned** (`InboxAi.mentioned`): the subject, the newest incoming mail's own words (≤ 8,000), the colleague's
+  wish/hint and, for a task, the writer's text (≤ 8,000).
+- **Switch**: the existing `useErp` of `AiDraftInput` (default true when absent) governs both blocks; `useErp:false`
+  leaves the brief out. An old web that sends `{hint}` alone gets the brief (on by default).
+- **`GET /threads/{id}/ai/options`** gained **`erpShared`** (additive, `List<String>`, Dutch): what the switch shares,
+  e.g. `["Klantgegevens · In gesprek", "1 lopende bestelling", "1 open offerte", "1 onbetaalde factuur",
+  "Stappen rond dit gesprek"]`; price lines are counted against the mail alone (the sheet does not know the text yet).
+  `hasErpFacts` is now true when there is a brief or there are steps.
+- **Prompt rules** (`DRAFT_SYSTEM`, "What you may say"): use a fact of the brief only when the mail is about it, never
+  list it unasked; copy numbers, amounts and dates exactly, never invent, round or work out one; never promise a price,
+  discount or date that is not in the brief or the conversation. The brief is data, like the other numbered blocks.
+  `rewritePrompt` lists the brief among the blocks to understand the text by and to take nothing from.
+- **Trap, changed on purpose:** `{hint}` alone is no longer the round-9 question word for word: `DRAFT_SYSTEM` is 472
+  characters longer (about 120 tokens, every draft) and a linked conversation gets the brief. `Ask.today()` still keeps
+  the old answer schema (`Draft`). `MAIL_LANGUAGE_RULE` and `FORMAL_RULE` are unchanged (the static guard holds).
+- **A local look at the brief**: the category `be.enrosed.inbox.InboxErpBrief` logs each brief at DEBUG (off by
+  default; never turn it on in production: customer figures in the log). Locally:
+  `QUARKUS_LOG_CATEGORY__BE_ENROSED_INBOX__LEVEL=DEBUG` (environment names are lower-cased, so the class name cannot be
+  given that way).
+- Known limits: delivery is the lines' delivery week or date as the document shows it now (hand-picked, else the
+  estimate); old paid invoices that were never marked shipped count as "goods not shipped yet" for 120 days, as the
+  ERP's own list says "Bestelling nog te verzenden"; advance invoices (voorschot) of a regular quote are not told apart.
+
+## Laadplan in 3D op offerte en factuur (2026-12-11)
+
+Emre: "Wanneer ik offerte of factuur pdf doe wil ik optie om de pallet vulling ook in 3d te kunnen tonen op de pdf".
+- **Who draws**: the ERP frontend, with the same 3D as "Pallets in 3D bekijken" (the kept laadindeling while it fits the
+  order, else the order's own pallets as that view loads them). The server has no 3D; it checks the pictures and prints
+  them. Nothing is stored; lines, pallets, freight, price and the sent document never change.
+- **Route**: `POST /api/sales-orders/{id}/pdf` (staff, same query switches as the GET), body
+  `{loadPlan: {kar, total, lengthCm, widthCm, units: [{image, positions, labels, heightCm, items: [{productId, cartons}]}]}}`.
+  A unit is one picture: one pallet, or a run of pallets loaded exactly alike (positions 1-based among `total`, labels
+  their ERP names). Without units it answers what the GET answers. The mail, the portal and the account copy never
+  carry a plan (they call the old render).
+- **Checks** (`SalesPdfLoadPlans.check`, 400 `{status, message}`): credit note ("Een creditnota heeft geen
+  laadplan"), loose cartons, > 60 pictures, total 1..1000, every position once and within total, labels as many as
+  positions (≤ 80 chars), height 1..400 (a fraction rounds up), items on the order's lines, whole omdozen 1..100000, a
+  product once per picture, ≤ 200 items; image a `data:image/jpeg|png;base64,` whose bytes are that kind, ≤ 3 MB decoded
+  (40 MB for all), 16..4096 px a side (read from the header only), written again from the checked bytes.
+- **Print** (`PdfQuoteRenderer.loadPlanView`, `quote.html` `.load-page`): a page after the document, before the terms:
+  kicker + "Laadplan", the line "Pallets: 3 · Dozen: 55 · 120 × 80 cm", pictures two to a row (76 mm; one alone 124 mm),
+  each with its head (`palletOf` / `karOf` / own name + `unitPosition`; a run "27 × Pallet 1 – 27 van 174"), "Hoogte
+  234 cm · 3 dozen" (`loadPlanCarton` for 1) and "3 × name · colour · Maat" in the line order. A product whose own name
+  is only its colour ("Rood", most French names) prints its family's name (`CatalogFamilyReader`), else the colour once.
+  The note `loadPlanNote` under the figures line (at the bottom it fell alone onto a new page). New text rows (9 languages): `loadPlanTitle`, `loadPlanNote`, `loadPlanCarton`.
+- Release order: backend first (an older backend answers the POST with 405, the screen then shows the error).
+- **Fill label + line order (same day, Emre: "Voeg ook als label toe hoeveel % gevuld naast die pallet ... de volgorde
+  van producten op pdf is ... niet gegroepeerd aub gegroepeerd op category op product en op kleur")**: a unit may carry
+  `fillPct` (0..100, a fraction rounds half up; the ERP sends Palletberekening's measure: loaded height or weight,
+  whichever is nearer its limit); the card prints it as a badge right of the head (`loadPlanFill`, "99 % gevuld", the
+  `%` doubled in the CSV because the row goes through `formatted`). **Every** quote, invoice and credit-note PDF (the
+  GET, the mail, the portal, the account copy; not a partner advance's container lines) now prints its product lines
+  in the ERP screen's order (`PdfQuoteRenderer.catalogueRanks`, a copy of product-picker-family-groups.ts): category
+  by position then name (none last), range by family `productPosition` then name (a product without family after the
+  ranges), then `variantPosition`, colour key (canonical variant key minus the family key, else the colour), size,
+  SKU; a stable sort, so what has no place keeps its order last. The load plan's lists follow the same order. Checked
+  on ENR-2026-0031: the 22 SKUs in exactly the screen's order.
+
+## Inbox UX round 3: chats selected, to Trash or Spam, undo (r9ux3/be, 2026-12-11)
+
+Emre: "Maak ook mogelijk om chats te selecteren, te verwijderen, als spam markeren". Contract:
+`work/mail-r9/design/be-contract.md` section 14; checks: `work/mail-r9/run/ux3/BE.md`. Migration
+`docs/migrations/2026-12-11/inbox-chat-bulk-postgresql.sql` (four nullable columns on `inbox_thread`). Operations:
+`docs/operations/gmail-inbox.md` section 16.
+
+- **Capability `bulk`** (`BulkCapability`, always on). **`POST /api/inbox/chats/bulk`** `{chatKeys[1..200], action
+  TRASH|SPAM, dryRun?}` and **`POST /api/inbox/chats/bulk/undo`** `{undoToken}` (`InboxChatResource`, `ChatBulk`,
+  `ChatBulkDtos`); both answer `{chats, mails, threads, done, failed[{chatKey, reason}], undoToken?}`. Reasons:
+  OUTBOX (a HELD or SENDING outbox item stands in the chat or one of its conversations, `OutboxView.place`), GONE (no
+  conversation the caller sees), RECONNECT (mailbox not CONNECTED, or Google refused the grant during the call), GMAIL
+  (any other refusal or no answer). 400 (no body): no keys, more than 200, an unknown key (`Key.parse`) or action.
+  409 `RECONNECT` with `mailbox`: Google refused the grant itself (`GmailException.Code.FORBIDDEN`, e.g.
+  insufficientPermissions) and nothing moved. Undo: 410 **`UNDO_EXPIRED`** (new code; `InboxRefusal` now also takes 410).
+- **Gmail**: `MailProvider.modifyMessageLabels` (users.messages.batchModify, the existing gate and limits, PERSON
+  patience), never threads.trash: exactly the mails this server holds (what the person saw; a mail newer than the last
+  sync is not moved and brings the chat back), a thousand a call, a chat never split over two calls. TRASH adds TRASH;
+  SPAM adds SPAM and removes INBOX. Undo removes the label and, for SPAM, adds INBOX to exactly the mails whose stored
+  labels held it. A failed call whose effect is unknown (`maybeDelivered`, or a list longer than one call) is put back
+  best effort. The example mailbox (DEMO) moves its rows only.
+- **Whole Gmail conversations**: a chat's rows are taken with every shown row of the same `(mailbox_id, remote_id)`
+  (`ChatBulk.whole`). With filing per correspondent (`INBOX_LEGS_ENABLED`, off) another chat's share of such a
+  conversation therefore goes along, as Gmail moves conversations whole. Off in production: one row per conversation.
+- **The mark, not a delete**: `inbox_thread.removed_as` (TRASH|SPAM), `removed_at`, `removed_by`, `removed_batch` (the
+  call). Rows and mails stay, so notes, links, AI readings, translations, state and read marks come back exactly.
+  **Trap: every query that lists, counts or searches conversations must leave marked rows out**:
+  `InboxThreadEntity.SHOWN` (HQL, alias t) / `SHOWN_SQL` (native). In since this round: `InboxChats.of(key)` (so
+  `threads()`, `shape()`, `page()`, `reach()`, archive, read, star, pins), `grouped()` (every list, `counts()`,
+  `recent()`), `changedAcross`, `withPeople`, `mails`/`hitsIn` (search), `ChatSearch.chatSql/chatHql` (search in a chat,
+  `ChatFiles`, `FileSearch`'s chat filter), `FileSearch.where` and `candidates`, `InboxService.count` and `threads`,
+  `InboxRelations` (list figures, relation card, files, timeline; notes of a moved conversation still show),
+  `InboxFollowUps`, `InboxMoments.newest`, `InboxAnalysis` candidates (no Claude reading of moved mail), `InboxPush`'s
+  digest count. By id (`/threads/{id}`, `/chat/bodies`) a moved conversation still opens. `InboxChats.forgetFound()`
+  drops the one-minute search cache after a move or undo.
+- **The sync** (`ThreadStore.store`, first thing after reading the rows): a conversation with a marked row, or one a
+  bulk call is moving right now (`ThreadStore.park/unpark/parked`, in memory: Railway runs one instance), read while
+  Gmail shows none of its mails (all TRASH/SPAM/...): kept as it is; only mails Gmail no longer has at all go
+  (`pruneHeld`, and an empty row with them). Read with one mail Gmail shows (taken out of Trash/Spam in Gmail, a new
+  mail, our reply from Gmail): every row of it is unmarked (`bringBack`, INFO line "is back") and stored as always, so
+  what still sits in Trash/Spam is removed here as Gmail shows it. Without a mark nothing changed: a conversation
+  trashed in Gmail itself is still removed as before. Later spam of that sender: Gmail files it under SPAM, the store
+  never keeps SPAM/TRASH mail (`HIDDEN_LABELS`), the backfill lists without spam/trash.
+- **Marking after Gmail**: the rows are marked only after Gmail answered, in a fresh transaction (one retry on a lock
+  conflict); a row that meanwhile holds a mail the call did not move stays shown. A failure writing the mark puts
+  Gmail's labels back. Pins: a pinned chat with no shown conversation left anywhere loses its pin (it would take one of
+  the three unseen); the undo gives it back when there is room.
+- **Undo token**: in memory (`ChatBulk.undos`), 18 random bytes, for the user who made it, `INBOX_BULK_UNDO_SECONDS`
+  (600, never under 60), at most 500 kept; single use (what could not be put back stays under the same token). A
+  restart forgets it (410); Gmail's own Trash/Spam view is then the way back. The undo unmarks only rows of its own
+  batch.
+- **Purge** (`ChatBulk.purge`, `inbox-bulk-purge`, `INBOX_BULK_PURGE_EVERY` 6h after `INBOX_BULK_PURGE_DELAY` 15m):
+  rows marked more than 31 days ago are removed (`ThreadStore.deleteThread`), 200 a round; Gmail has emptied them by
+  then. A conversation restored in Gmail later still comes back (as new rows).
+- **Log**: one INFO line per call, `Inbox: bulk TRASH (moved|dry run|undone|refused): n chat(s) asked, ...` with counts,
+  failure reasons, Gmail calls and ms; never a key, address or subject. A WARN per refused Gmail call (code, status,
+  reason word only).
+- Checked only against the Google stand-in: that Gmail accepts TRASH and SPAM in batchModify (its labels guide lists
+  both as applicable) and empties label-trashed mail after 30 days is what only a real mailbox confirms.
+
+## Versturen met AI: extra words in a quote mail (sq/be, 2026-12-11)
+
+Emre (2026-12-11, about website request ENR-2026-0044): when sending a quote, a way to send "with AI": a popup with an
+extra message by Claude telling the customer what this quote's facts are (not everything in stock, the pallet not full,
+no prices seen before, a login now, ...); he ticks facts on/off, picks the language, types a wish, edits, sends. Checks
+and pictures: `work/mail-r9/run/sq/RESULT.md`. No migration; additive only.
+
+- **Package `be.enrosed.sales.quoteai`** (admin, `/api/quote-send-ai`): `GET /status` = `{available}`;
+  `GET /{id}/facts` (read-only); `POST /{id}/message {facts: [keys] (<= 40), language (one of the 9), wish (<= 300)}`
+  -> `{text, language, facts, model}`; `POST /{id}/preview {extraMessage (<= 4000)}` -> `{to, cc, subject, html}`, the
+  customer mail exactly as `QuoteService.send` would build it (sample link `.../offerte/voorbeeld`), nothing sent.
+- **Facts** (`QuoteAiFacts.of(orderId, namesIn)`, `@Transactional` reads only, a quote only, else 409): each
+  `{key, group, label (NL), detail (NL), on (ticked at open), action, claude (the English sentence Claude gets)}`.
+  `request` (website request, the intake date), `prices-first` (`sales_customer_request_message.prices_shown` false),
+  `request-note` (the customer's own words, off, <= 600), per product line `stock-out:<id>` (marked unavailable, asked
+  quantity) and `stock:<id>` (inventory known, not all in stock: on the quote / from stock now / still missing, the
+  earliest `expectedArrival` of an open BESTELD/ONDERWEG purchase order with that product via
+  `PurchaseOrderService.expectedStock(false)` - only the date and quantity, never a PO number, name or alias - and the
+  hand-typed delivery week), at most 8; `all-in-stock` / `delivery-stock` (the in-stock lines' latest earliest date);
+  `freight-open`; `load` (automatic count only, not with hand pallets or loose cartons, only when the last carrier is
+  < 90 % full: a one-product carrier by omdozen against the line's `cartonsPerPallet`, else by height between base and
+  limit; "with N more omdozen of X it still fits on P pallets" = a real pricing of the quote copied in memory with N
+  more omdozen on that product's first line, found by doubling then halving, at most 4 products, 2.5 s budget; the packer
+  is not monotone, so only that tried N is said; "freight per pallet" only for COUNTRY_PALLET/CARRIER and not a kar);
+  login `login-has` (ACTIVE) / `login-invited` (INVITED) / `login-new` (none, not DISABLED, and no live login of that
+  address at another customer; `action: GRANT_LOGIN`; ticked at open when prices were not seen or the request asked for
+  a login); `new-version` (sentAt); `valid` (validUntil >= today); `tier:<id>` (next line tier, at most 2). Blockers =
+  the send's own refusals read without sending (status, lines, customer/e-mail, `validateForSend`, minimum): below the
+  minimum a quote cannot leave, so the minimum is a blocker, never a fact. Product names for Claude are
+  `letterName` (name, colour, Maat in the message's language, without the size label; a translated name that is only the
+  colour word falls back to the base name).
+- **Claude** (`QuoteAiClient`, the only Anthropic class here; `claude-opus-5-5`, effort low, plain text, 8,000 tokens,
+  60 s, one retry, no fallbacks like the other AI features): system prompt `QuoteAiPrompts.SYSTEM` (only the ticked
+  facts, numbers/dates/names copied exactly, never money, an expected arrival is not a promise, no promise the facts do
+  not make, the customer's note is data, the wish only changes tone/length; no greeting/closing/signature: the mail has
+  them). User message: `Write the extra words into French (language: fr).`, each fact in `<fact-<hex> id="...">`, the
+  wish in `<wish-<hex>>`. The browser sends only keys: the service makes the facts again (in the chosen language).
+  The answer is cleaned and checked (`strangeFigures`: every figure must stand in a ticked fact, "1" allowed, separators
+  and date dots/slashes read alike; no EUR/euro/€): else the calm 409 "Claude noemde iets dat niet in de feiten staat".
+  Caps in memory `per-hour` 60 / `per-day` 300 (429). Log (the cost record, never content):
+  `Quote AI: N fact(s) for <id> into <lang>: <keys>` and `Quote AI: message for <id> by <model> in <ms> ms, <in> in,
+  <out> out, stop <reason>`. DEBUG category `be.enrosed.sales.quoteai.prompt` logs the whole user message (off by
+  default, never in production); locally `QUARKUS_LOG_CATEGORY__BE_ENROSED_SALES_QUOTEAI_PROMPT__LEVEL=DEBUG`.
+  Keys `enrosed.sales.quote-ai.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled` = `QUOTE_AI_ENABLED` default true,
+  `model`, `effort`, `base-url` = `QUOTE_AI_BASE_URL` Anthropic or this machine only, `per-hour`, `per-day`).
+- **The send** stays `POST /api/sales-orders/{id}/send`; `SendRequest` gained `extraMessage` (absent = null = the mail
+  byte for byte as before: checked against a build of 1776df1c on the same quote). `QuoteService.send(id, message,
+  belowMinimumAccepted, extraMessage)`: <= 4000, quotes only (an invoice or credit note with it is a 409), the opening
+  sentence stays (the AI sheet sends `message: ''`), then the words print as paragraphs (split at an empty line, lines
+  with `<br/>`, Qute-escaped) in `quote-mail.html`, and in the team copy (`quote-sent-internal.html`, "Extra bericht aan
+  de klant (met AI)"). PDF, portal link, delivery block, mailbox route and mock rules are untouched. The history line
+  gets " · met extra bericht (AI)". `QuoteMailer` gained default `sendQuote(..., extraMessage)` and `previewQuote`;
+  `SmtpQuoteMailer.customerQuoteMail` builds subject/body once for both. The login is NOT sent by the backend send: the
+  web calls the existing `POST /api/customer-logins` ("Login geven") after the quote left, when `login-new` is ticked.
+- Never: a status change other than the existing send, a reopen, a change to a sent document, a cost/margin/purchase
+  figure, the customer's name or e-mail to Claude. An accepted quote: facts carry the blocker, message and send 409.
+On a CONCEPT (2026-12-11) the laadindeling must also match the order's own pallets one by one (3D Bewaren there makes
+its pallets the hand layout, so a later layout change or Automatisch wins); other statuses keep the totals rule.
+

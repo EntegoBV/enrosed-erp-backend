@@ -29,6 +29,19 @@ public final class MailHtml {
 
     public static final String QUOTE_ATTRIBUTE = "data-inbox-quote";
     public static final String CID_ATTRIBUTE = "data-inbox-cid";
+    /*
+     * Round 9: the marks the cleaner (MailChain) puts in a stored body. REST wraps everything after the writer's own
+     * part, one wrapper per ancestor level; PART marks the root of an earlier mail ("<index>"); SIGNATURE and FOOTER the
+     * signature block and the legal footer of the own part. The sanitiser's allow-list has no data- attributes, so a
+     * mark in a stored body is always ours. None of them may leave the ERP: withoutMarks() takes them off.
+     */
+    public static final String REST_ATTRIBUTE = "data-inbox-rest";
+    public static final String PART_ATTRIBUTE = "data-inbox-part";
+    public static final String SIGNATURE_ATTRIBUTE = "data-inbox-signature";
+    public static final String FOOTER_ATTRIBUTE = "data-inbox-footer";
+    /** Every mark of ours on an element (the cid pictures are not among them: withoutMarks() drops those whole). */
+    private static final List<String> MARKS = List.of(QUOTE_ATTRIBUTE, REST_ATTRIBUTE, PART_ATTRIBUTE,
+            SIGNATURE_ATTRIBUTE, FOOTER_ATTRIBUTE);
     private static final int MAX_STYLE_CHARS = 100_000;
     private static final int MAX_HTML_CHARS = 2_000_000;
     private static final String QUOTE_SELECTORS = "blockquote.gmail_quote, div.gmail_quote, blockquote[type=cite], "
@@ -65,6 +78,14 @@ public final class MailHtml {
      * our attachment id, or null when the mail does not carry that part (the picture is dropped then).
      */
     public static Clean sanitise(String rawHtml, Function<String, Long> cidToAttachmentId) {
+        return sanitise(rawHtml, cidToAttachmentId, true);
+    }
+
+    /**
+     * Round 9 (be-build.md 6.3 C4): markQuote false leaves the quote unmarked, for the cleaner (MailChain), which marks
+     * the whole rest itself; true is the round-7 behaviour (one data-inbox-quote wrapper around the first marker).
+     */
+    public static Clean sanitise(String rawHtml, Function<String, Long> cidToAttachmentId, boolean markQuote) {
         if (rawHtml == null || rawHtml.isBlank()) return null;
         String raw = rawHtml.length() > MAX_HTML_CHARS ? rawHtml.substring(0, MAX_HTML_CHARS) : rawHtml;
         Document dirty = Jsoup.parse(raw);
@@ -107,9 +128,23 @@ public final class MailHtml {
                 image.remove();
             }
         }
-        boolean quoted = markQuote(clean.body());
+        boolean quoted = markQuote && markQuote(clean.body());
         String html = clean.body().html();
         return new Clean(html, quoted, textOf(clean.body(), true));
+    }
+
+    /**
+     * A stored body as it may leave the ERP (quoted under an answer, forwarded): our five marks taken off (the elements
+     * that carry them stay, so nothing of the text moves) and the pictures we point at by attachment id left out (they
+     * mean nothing outside the ERP). Null and blank come back as they are. For a body with only the quote mark of
+     * before round 9 this answers exactly what InboxService.quoteHtml made of it then.
+     */
+    public static String withoutMarks(String html) {
+        if (html == null || html.isBlank()) return html;
+        Document document = Jsoup.parseBodyFragment(html);
+        document.select("img[" + CID_ATTRIBUTE + "]").remove();
+        for (String mark : MARKS) document.select("[" + mark + "]").removeAttr(mark);
+        return document.body().html();
     }
 
     /** @import could load remote styles; the old IE expression() and behavior ran script. */

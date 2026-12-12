@@ -74,8 +74,9 @@ public class InboxMailboxService {
     private Map<Long, Long> threadCounts(List<Long> ids) {
         Map<Long, Long> counts = new HashMap<>();
         if (ids.isEmpty()) return counts;
+        /* Round 9 (be-legs): Gmail conversations, not rows (one filed per correspondent has a row per person). */
         for (Object[] row : (List<Object[]>) em.createQuery(
-                "select t.mailboxId, count(t) from InboxThreadEntity t where t.mailboxId in :ids group by t.mailboxId")
+                "select t.mailboxId, count(distinct t.remoteId) from InboxThreadEntity t where t.mailboxId in :ids group by t.mailboxId")
                 .setParameter("ids", ids).getResultList()) {
             counts.put((Long) row[0], (Long) row[1]);
         }
@@ -305,6 +306,13 @@ public class InboxMailboxService {
     static void deleteRows(long mailboxId) {
         /* Waits for a store that is running for this mailbox (it holds a shared lock) and keeps new ones out. */
         InboxMailboxEntity.findById(mailboxId, jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
+        /* Round 9 (be-send): the outbox of this mailbox first, its files then its items; a held mail cannot leave from a
+           mailbox that is gone (the worker's claim finds nothing). */
+        InboxOutboxFileEntity.delete("outboxId in (select o.id from InboxOutboxEntity o where o.mailboxId = ?1)", mailboxId);
+        InboxOutboxEntity.delete("mailboxId", mailboxId);
+        /* Round 9 (be-fast): the thumbnails of the mailbox's attachments go first (they name the attachments). */
+        InboxThumbEntity.delete("attachmentId in (select a.id from InboxAttachmentEntity a where a.messageId in"
+                + " (select m.id from InboxMessageEntity m where m.mailboxId = ?1))", mailboxId);
         InboxAttachmentEntity.delete("messageId in (select m.id from InboxMessageEntity m where m.mailboxId = ?1)", mailboxId);
         /* Notes and tasks made in these conversations: the ones about a party stay with the party, the others go. */
         InboxNoteEntity.delete("partyId is null and threadId in (select t.id from InboxThreadEntity t where t.mailboxId = ?1)", mailboxId);

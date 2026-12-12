@@ -1,5 +1,7 @@
 package be.enrosed.inbox;
 
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
+
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -7,6 +9,13 @@ import java.util.List;
 /**
  * The shapes of the chats (/api/inbox/chats, /api/inbox/chat...): field for field what the frontend contract reads
  * (core/api/chat-api.ts). Lists are never null; what the contract marks "| null" may be null.
+ *
+ * Round 9 (work/mail-r9/design/be-contract.md; additive): each package that adds fields to a shape does so through a
+ * part record of its own (ChatCleanDtos, OutboxDtos, ChatFastDtos, ChatLegsDtos), wired in with @JsonUnwrapped so its
+ * fields stand flat in the JSON beside the shape's own. A null part writes nothing; a package that is in answers a part
+ * for every shape, so each of its fields is present. Quarkus REST writes these shapes with serializers it generates at
+ * build time ($quarkusjacksonserializer): fields in alphabetical order, an unwrapped part through
+ * JacksonMapperUtil.serializeUnwrapped (nothing for null, the part's own fields for a part).
  */
 public final class ChatDtos {
     private ChatDtos() {}
@@ -14,29 +23,47 @@ public final class ChatDtos {
     /**
      * One chat in a list. The newest conversation of the chat gives the person, kind, subject, snippet, direction,
      * language, topic, haste and assignee; unread, threads, starred and reminderOn are over all its conversations.
+     * Round 8 (additive, for the native Mail list): scope is "people" or "notifications" (the list the row stands in;
+     * one chat on its own: people when it has a conversation with people); preview is the row's second line as the web
+     * draws it; initials and hue are the web's avatar mark (inbox-model.ts initials() and identityStyle()).
+     * Round 9: preview and previewKind come from ChatClean.preview (be-contract.md 3.7; previewKind null until
+     * be-clean is in); send carries pending (be-send), fast changedAt, pinned and scopeRule (be-fast).
      */
     public record ChatRow(String key, String name, InboxDtos.Party party, String counterpartName, String counterpartEmail,
                           String kind, Instant lastMessageAt, String lastDirection, String subject, String snippet,
                           String summary, long unread, int threads, boolean toAnswer, boolean archived, boolean starred,
                           boolean hasAttachments, LocalDate reminderOn, String assignee, String assigneeName,
-                          String language, boolean urgent, String topic) {}
+                          String language, boolean urgent, String topic, String scope, String preview, String initials,
+                          int hue, String previewKind, @JsonUnwrapped OutboxDtos.RowSend send,
+                          @JsonUnwrapped ChatFastDtos.RowFast fast) {}
 
-    /** A mail found by its text. */
+    /** A mail found by its text. scope: "people" when its conversation is with people, else "notifications". */
     public record ChatHit(long messageId, String chatKey, String chatName, String subject, String excerpt,
-                          Instant sentAt, String direction) {}
+                          Instant sentAt, String direction, String scope) {}
 
-    public record ChatPage(List<ChatRow> items, String nextCursor, List<ChatHit> hits) {}
+    /**
+     * A page of a list. notices (never null): with withNotices=true, a people search's first page also names up to
+     * ten Meldingen chats that hold the words; its hits then come from both scopes. Empty in every other case.
+     * Round 9: pinned (never null; be-fast fills it with withPinned=true, be-contract.md 8.2) and stamp (16 hex
+     * characters when the call carries the stamp flag, else null; be-contract.md 5.2).
+     */
+    public record ChatPage(List<ChatRow> items, String nextCursor, List<ChatHit> hits, List<ChatRow> notices,
+                           List<ChatRow> pinned, String stamp) {}
 
     /**
      * One mail in a chat. A shell (bodyLoaded false) carries no body and no attachments; bodyReady false says the
      * mailbox could not give the body, so the snippet is all there is.
+     * Round 9: four parts, one per package (be-contract.md 3.1): clean (own text, chain, ...), send (clientId, bcc),
+     * fast, legs (spansChats).
      */
     public record ChatMessage(long id, long threadId, String subject, long mailboxId, String mailbox, String direction,
                               InboxDtos.Address from, List<InboxDtos.Address> to, List<InboxDtos.Address> cc,
                               Instant sentAt, String snippet, boolean unread, boolean bodyLoaded, boolean bodyReady,
                               String bodyHtml, String bodyText, String quotedText, boolean hasQuote,
                               boolean hasAttachments, List<InboxDtos.Attachment> attachments, String sentBy,
-                              Long erpDocumentId, String erpDocumentNumber, String translation, String summary) {}
+                              Long erpDocumentId, String erpDocumentNumber, String translation, String summary,
+                              @JsonUnwrapped ChatCleanDtos.MessageClean clean, @JsonUnwrapped OutboxDtos.MessageSend send,
+                              @JsonUnwrapped ChatFastDtos.MessageFast fast, @JsonUnwrapped ChatLegsDtos.MessageLegs legs) {}
 
     /** An address the caller may send from, with the mailbox it belongs to. */
     public record ChatSender(long mailboxId, String email, String name) {}
@@ -45,11 +72,15 @@ public final class ChatDtos {
     public record ChatSubject(long threadId, String subject, Instant lastMessageAt, long mailboxId,
                               List<InboxDtos.Address> to, List<InboxDtos.Address> cc, String from) {}
 
+    /**
+     * Round 9: outbox (never null) holds the chat's open outbox items on the first page only, oldest first, each with
+     * "now" null (be-contract.md 4.6); stamp as ChatPage.stamp.
+     */
     public record ChatDetail(ChatRow chat, List<ChatMessage> messages, String olderCursor, List<InboxDtos.Moment> moments,
                              List<CrmDtos.Note> notes, List<CrmDtos.Task> tasks, List<InboxDtos.Address> emails,
                              InboxDtos.Insight insight, String linkSource, String partyContact, boolean canSend,
                              List<ChatSender> senders, String defaultFrom, List<ChatSubject> subjects,
-                             boolean autoTranslate) {}
+                             boolean autoTranslate, List<OutboxDtos.OutboxItem> outbox, String stamp) {}
 
     public record ChatSendResult(ChatRow chat, long threadId, List<ChatMessage> messages) {}
 
@@ -79,8 +110,11 @@ public final class ChatDtos {
 
     public record ChatStarInput(String key, Boolean starred) {}
 
-    /** on: the day the chat comes back; null takes the reminder away. */
-    public record ChatReminderInput(String key, LocalDate on) {}
+    /**
+     * on: the day the chat comes back; null takes the reminder away. reopen (round 9, be-fast; be-contract.md 8.1):
+     * only with on null; true makes every conversation that waited for a day open again ("Te beantwoorden").
+     */
+    public record ChatReminderInput(String key, LocalDate on, Boolean reopen) {}
 
     public record ChatAssigneeInput(String key, String username) {}
 

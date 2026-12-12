@@ -1,8 +1,11 @@
 package be.enrosed.catalog.application;
 
+import be.enrosed.catalog.adapter.out.persistence.ProductSkuCode;
 import be.enrosed.catalog.adapter.out.persistence.ProductChannelPriceEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductChannelPriceHistoryEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductEntity;
+import be.enrosed.catalog.adapter.out.persistence.ProductTicaLocationPriceEntity;
+import be.enrosed.catalog.adapter.out.persistence.StockLocationEntity;
 import be.enrosed.catalog.domain.SalesUnit;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.NotFoundException;
@@ -25,7 +28,9 @@ public class ProductChannelPriceService {
     public enum Unit { PIECE, DISPLAY, TICA_ARTICLE }
     public record Price(String channel, BigDecimal priceExclVat, String source, Unit unit,
                         BigDecimal observedPriceExclVat, Unit observedUnit, LocalDateTime observedAt,
-                        Instant updatedAt, BigDecimal manualPriceExclVat, Unit manualUnit) {}
+                        Instant updatedAt, BigDecimal manualPriceExclVat, Unit manualUnit,
+                        String location, boolean inherited, Long stockLocationId,
+                        String stockLocationCode, Boolean stockLocationActive) {}
     public record Change(BigDecimal priceExclVat, Unit unit) {}
     public record History(Long id, BigDecimal priceExclVat, String unit, String source,
                           Instant changedAt, String changedBy) {}
@@ -33,14 +38,63 @@ public class ProductChannelPriceService {
 
     @Inject EntityManager entities;
     @Inject CurrentActor actor;
+    @Inject TicaPriceLocations points;
 
     public List<Price> prices(long productId) {
         product(productId, false);
-        return List.of(dto(find(productId)));
+        Price general = dto(find(productId));
+        Map<Long, ProductTicaLocationPriceEntity> latest = new HashMap<>();
+        List<ProductTicaLocationPriceEntity> previousNames = new ArrayList<>();
+        for (var row : entities.createQuery("""
+                from ProductTicaLocationPriceEntity p where p.productId = :product and
+                (p.id in (select max(h.id) from ProductTicaLocationPriceEntity h where h.productId = :product
+                          and h.stockLocationId is not null group by h.stockLocationId)
+                 or p.id in (select max(h.id) from ProductTicaLocationPriceEntity h where h.productId = :product
+                             and h.stockLocationId is null group by h.locationKey))
+                order by p.locationName, p.id
+                """, ProductTicaLocationPriceEntity.class).setParameter("product", productId).getResultList()) {
+            if (row.stockLocationId == null) previousNames.add(row);
+            else latest.put(row.stockLocationId, row);
+        }
+        List<Price> result = new ArrayList<>();
+        result.add(general); // Existing clients read the first TICA row.
+        for (var point : points.locations()) {
+            if (TicaPriceLocations.activePoint(point) || latest.containsKey(point.id))
+                result.add(locationPrice(point, latest.get(point.id), general));
+        }
+        for (var previous : previousNames) result.add(locationPrice(null, previous, general));
+        return result;
     }
 
-    public List<History> history(long productId) {
+    public List<History> history(long productId, Long pointId, String name) {
         product(productId, false);
+        checkLocationParams(pointId, name);
+        if (name != null) {
+            String key = TicaPriceLocations.key(name);
+            List<ProductTicaLocationPriceEntity> old = entities.createQuery("""
+                    from ProductTicaLocationPriceEntity p where p.productId = :product and p.locationKey = :key
+                    and p.stockLocationId is null order by p.id desc
+                    """, ProductTicaLocationPriceEntity.class)
+                    .setParameter("product", productId).setParameter("key", key).setMaxResults(100).getResultList();
+            if (!old.isEmpty()) return locationHistory(old);
+            pointId = points.aliases().resolve(key);
+            if (pointId == null) {
+                // A former spelling can still address history after an ERP rename.
+                List<Long> former = entities.createQuery("""
+                        select distinct p.stockLocationId from ProductTicaLocationPriceEntity p
+                        where p.productId = :product and p.stockLocationId is not null and p.locationKey = :key
+                        """, Long.class).setParameter("product", productId).setParameter("key", key).getResultList();
+                if (former.size() != 1) return List.of();
+                pointId = former.getFirst();
+            }
+        }
+        if (pointId != null) {
+            return locationHistory(entities.createQuery("""
+                    from ProductTicaLocationPriceEntity p where p.productId = :product and p.stockLocationId = :point
+                    order by p.id desc
+                    """, ProductTicaLocationPriceEntity.class).setParameter("product", productId)
+                    .setParameter("point", pointId).setMaxResults(100).getResultList());
+        }
         return entities.createQuery("""
                 from ProductChannelPriceHistoryEntity h where h.productId = :product and h.channel = 'TICA'
                 order by h.changedAt desc, h.id desc
@@ -49,8 +103,18 @@ public class ProductChannelPriceService {
                         h.changedAt, h.changedBy)).toList();
     }
 
+    private static List<History> locationHistory(List<ProductTicaLocationPriceEntity> rows) {
+        return rows.stream().map(p -> new History(p.id, p.priceExclVat, p.unit, p.inherited ? "GENERAL" : "MANUAL",
+                p.changedAt, p.changedBy)).toList();
+    }
+
+    private static void checkLocationParams(Long pointId, String name) {
+        if (pointId != null && name != null)
+            throw new BusinessRuleException("Kies één ERP-verkooppunt.");
+    }
+
     @Transactional
-    public Price update(long productId, Change request) {
+    public Price update(long productId, Long pointId, String name, Change request) {
         if (request == null) throw new BusinessRuleException("Geef de TICA-prijs door");
         BigDecimal amount = request.priceExclVat();
         if (amount != null && (amount.signum() < 0 || amount.compareTo(new BigDecimal("1000000000")) >= 0
@@ -58,8 +122,21 @@ public class ProductChannelPriceService {
             throw new BusinessRuleException("De TICA-prijs moet positief zijn, met maximaal vier decimalen");
         if (amount != null && request.unit() == null)
             throw new BusinessRuleException("Kies de eenheid van de TICA-prijs");
+        checkLocationParams(pointId, name);
+        if (name != null) {
+            String key = TicaPriceLocations.key(name);
+            pointId = points.aliases().resolve(key);
+            if (pointId == null || !entities.createQuery("""
+                    select p.id from ProductTicaLocationPriceEntity p where p.productId = :product
+                    and p.stockLocationId is null and p.locationKey = :key
+                    """, Long.class).setParameter("product", productId).setParameter("key", key)
+                    .setMaxResults(1).getResultList().isEmpty())
+                throw new BusinessRuleException("Kies het verkooppunt uit de ERP-verkooplocaties.");
+        }
+        StockLocationEntity point = pointId == null ? null : points.requireActive(pointId);
         product(productId, true); // Also serializes first-row creation with the synchronizer.
         ProductChannelPriceEntity row = find(productId);
+        if (point != null) return updateLocation(productId, point, request, dto(row));
         if (row == null) row = create(productId);
         Effective before = effective(row);
         row.manualPrice = amount == null ? null : amount.setScale(4);
@@ -69,6 +146,43 @@ public class ProductChannelPriceService {
             record(row, actor.name());
         }
         return dto(row);
+    }
+
+    private Price updateLocation(long productId, StockLocationEntity point, Change request, Price general) {
+        var latest = entities.createQuery("""
+                from ProductTicaLocationPriceEntity p where p.productId = :product and p.stockLocationId = :point
+                order by p.id desc
+                """, ProductTicaLocationPriceEntity.class)
+                .setParameter("product", productId).setParameter("point", point.id)
+                .setMaxResults(1).getResultStream().findFirst().orElse(null);
+        Price before = locationPrice(point, latest, general);
+        BigDecimal manual = request.priceExclVat() == null ? null : request.priceExclVat().setScale(4);
+        Unit manualUnit = manual == null ? null : request.unit();
+        if (Objects.equals(manual, before.manualPriceExclVat()) && manualUnit == before.manualUnit()) return before;
+
+        var entry = new ProductTicaLocationPriceEntity();
+        entry.productId = productId;
+        entry.stockLocationId = point.id;
+        entry.locationKey = TicaPriceLocations.key(point.name);
+        entry.locationName = point.name;
+        entry.inherited = manual == null;
+        entry.priceExclVat = entry.inherited ? general.priceExclVat() : manual;
+        Unit effectiveUnit = entry.inherited ? general.unit() : manualUnit;
+        entry.unit = effectiveUnit == null ? null : effectiveUnit.name();
+        entry.changedAt = Instant.now();
+        entry.changedBy = actor.name();
+        entities.persist(entry);
+        return locationPrice(point, entry, general);
+    }
+
+    static Price locationPrice(StockLocationEntity point, ProductTicaLocationPriceEntity latest, Price general) {
+        boolean inherited = latest == null || latest.inherited;
+        return new Price("TICA", inherited ? general.priceExclVat() : latest.priceExclVat,
+                inherited ? general.source() : "MANUAL", inherited ? general.unit() : unit(latest.unit),
+                null, null, null, inherited ? general.updatedAt() : latest.changedAt,
+                inherited ? null : latest.priceExclVat, inherited ? null : unit(latest.unit),
+                point == null ? latest.locationName : point.name, inherited, point == null ? null : point.id,
+                point == null ? null : point.code, point == null ? null : TicaPriceLocations.activePoint(point));
     }
 
     /**
@@ -98,7 +212,7 @@ public class ProductChannelPriceService {
             Effective before = effective(row);
             // A product editor can change the SKU while this import waits for its lock.
             // Recheck source identity against the locked product, including older candidates.
-            Sale sale = entry.getValue().stream().filter(source -> Objects.equals(product.sku, source.sku))
+            Sale sale = entry.getValue().stream().filter(source -> ProductSkuCode.matches(entities, product, source.sku))
                     .findFirst().orElse(null);
             row.observedPrice = sale == null ? null : sale.grossTotal.divide(sale.quantity, 4, RoundingMode.HALF_UP);
             row.observedUnit = sale == null ? null : observedUnit(product, sale).name();
@@ -163,11 +277,11 @@ public class ProductChannelPriceService {
     }
 
     private static Unit unit(String value) { return value == null ? null : Unit.valueOf(value); }
-    private static Price dto(ProductChannelPriceEntity row) {
+    static Price dto(ProductChannelPriceEntity row) {
         Effective effective = effective(row);
         return new Price("TICA", effective.price(), effective.source(), unit(effective.unit()),
                 row == null ? null : row.observedPrice, row == null ? null : unit(row.observedUnit),
                 row == null ? null : row.observedAt, row == null ? null : row.updatedAt,
-                row == null ? null : row.manualPrice, row == null ? null : unit(row.manualUnit));
+                row == null ? null : row.manualPrice, row == null ? null : unit(row.manualUnit), null, false, null, null, null);
     }
 }

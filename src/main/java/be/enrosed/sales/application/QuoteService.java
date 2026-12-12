@@ -91,6 +91,9 @@ public class QuoteService {
     /** The family names the pakbon's second design prints as each product's title. */
     @Inject
     jakarta.enterprise.inject.Instance<be.enrosed.catalog.application.port.out.CatalogFamilyReader> families;
+    /** The laadindeling the pakbon prints first; absent in pure unit tests. */
+    @Inject
+    jakarta.enterprise.inject.Instance<SalesLoadRecords> loadRecords;
 
     public QuoteService(SalesRepositories.Orders orders, SalesRepositories.Revisions revisions,
                         SalesOrderService salesOrders, CustomerService customers,
@@ -122,6 +125,8 @@ public class QuoteService {
                     "Klant " + customer.company() + " heeft geen e-mailadres");
         }
 
+        /* A concept takes its number before the PDF is drawn: the mailed document carries it. */
+        if (order.status() == QuoteStatus.CONCEPT) order = salesOrders.numberOnLeave(order);
         PricedOrder priced = salesOrders.price(order);
         QuoteDocumentRenderer.Document document = renderer.render(order, priced, customer, null);
 
@@ -181,9 +186,10 @@ public class QuoteService {
     }
 
     /**
-     * The packing slip: pallets as laid out by hand, or simply the lines
-     * when no pallets exist - pallets are never a requirement, the paper
-     * adapts to how far the planning got.
+     * The packing slip: the laadindeling when one was saved, else the pallets as laid out by hand, else
+     * the automatic pallets; simply the lines for loose cartons or a document without goods - pallets are
+     * never a requirement, the paper adapts to how far the planning got. Every pallet head reads "Pallet n
+     * van N" in the slip's language ({@link #slipUnits}, {@link #numbered}).
      */
     public QuoteDocumentRenderer.Document packingSlip(long orderId) {
         return packingSlip(orderId, SalesPdfOptions.forPackingSlip(false, false));
@@ -192,14 +198,21 @@ public class QuoteService {
     /** Warehouse export with opt-in, price-free product master data. */
     public QuoteDocumentRenderer.Document packingSlip(long orderId,
                                                        SalesPdfOptions requestedOptions) {
+        return packingSlip(orderId, requestedOptions, null);
+    }
+
+    /** The same in a chosen language (2026-12-11); null keeps the customer's language. */
+    public QuoteDocumentRenderer.Document packingSlip(long orderId,
+                                                       SalesPdfOptions requestedOptions,
+                                                       be.enrosed.shared.Language requestedLanguage) {
         SalesPdfOptions options = requestedOptions == null
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
         SalesOrder order = salesOrders.get(orderId);
         if (order.isCreditNote()) throw new BusinessRuleException("Een creditnota heeft geen pakbon");
         Customer customer = order.customerId() == null ? null : customers.get(order.customerId());
-        /* The renderer's own rule: the slip leaves in the customer's language. */
-        be.enrosed.shared.Language language = customer == null
-                ? be.enrosed.shared.Language.NL : customer.language();
+        /* The slip leaves in the language chosen in the ERP, else in the customer's. */
+        be.enrosed.shared.Language language = requestedLanguage != null ? requestedLanguage
+                : customer == null ? be.enrosed.shared.Language.NL : customer.language();
         /* The second design prints the product apart from its colour and size, under the name the
            catalogue and the website give it: its family name in the slip's language. A variant's own
            translated name is often only its colour ("Red", "Rouge"), now and then another variant's. */
@@ -222,16 +235,21 @@ public class QuoteService {
             if (!line.isUnavailable()) unpicked.merge(line.productId(), pieces, Integer::sum);
         }
         java.util.List<QuoteDocumentRenderer.PackingPallet> pallets = new java.util.ArrayList<>();
-        int visiblePallets = order.loadMode() == LoadMode.PALLETS ? order.pallets().size() : 0;
-        /* On a Deense kar every hand unit is a kar: "Kar n" where a pallet order prints "Pallet n" (an own
+        /* On a Deense kar every unit is a kar: "Kar n" where a pallet order prints "Pallet n" (an own
            name stays), and the kar's name in the slip's language as its type, whatever type is stored
            (a unit switched from a pallet may still carry "Europallet"). A pallet order prints as before. */
         boolean kar = order.onKar();
-        String karType = kar ? be.enrosed.shared.DocumentText.of(language).get("karType") : null;
-        for (int i = 0; i < visiblePallets; i++) {
-            OrderPallet pallet = order.pallets().get(i);
+        java.util.Map<String, String> text = be.enrosed.shared.DocumentText.of(language);
+        String karType = kar ? text.get("karType") : null;
+        java.util.List<SlipUnit> units = slipUnits(order);
+        for (int i = 0; i < units.size(); i++) {
+            SlipUnit unit = units.get(i);
             java.util.List<QuoteDocumentRenderer.PackingItem> items = new java.util.ArrayList<>();
-            for (OrderPallet.Item item : pallet.items()) {
+            int unitCartons = 0;
+            int unitPieces = 0;
+            Set<String> unitUnits = new HashSet<>();
+            be.enrosed.catalog.domain.Packaging unitPackaging = null;
+            for (OrderPallet.Item item : unit.items()) {
                 if (unavailable.contains(item.productId())) continue;
                 var product = products.get(item.productId());
                 int per = product.carton() == null ? 1
@@ -239,12 +257,20 @@ public class QuoteService {
                 int pieces = pick(unpicked, item.productId(), item.cartons() * per);
                 items.add(packingItem(product, item.cartons(), pieces, options, language, titles));
                 assigned.merge(item.productId(), item.cartons(), Integer::sum);
+                unitCartons += item.cartons();
+                unitPieces += pieces;
+                unitUnits.add(Objects.toString(SalesUnitText.comparisonKey(product.packaging()), "?"));
+                unitPackaging = product.packaging();
             }
-            String label = pallet.label() == null || pallet.label().isBlank()
-                    ? (kar ? "Kar " : "Pallet ") + (i + 1) : kar ? asKarLabel(pallet.label()) : pallet.label();
+            String label = unit.label() == null || unit.label().isBlank()
+                    ? (kar ? "Kar " : "Pallet ") + (i + 1) : kar ? asKarLabel(unit.label()) : unit.label();
+            String unitQuantity = unitUnits.size() == 1 && !unitUnits.contains("?")
+                    ? SalesUnitText.quantity(unitPackaging, unitPieces, language) : null;
             if (!items.isEmpty()) pallets.add(new QuoteDocumentRenderer.PackingPallet(
-                    label, kar ? karType : pallet.type(), pallet.heightCm(), items));
+                    label, kar ? karType : unit.type(), unit.heightCm(), items, null, null, null,
+                    unitCartons, unitPieces, unitQuantity));
         }
+        pallets = numbered(pallets, text);
 
         /* Lines not (fully) on a pallet: the loose rest. Without any manual
            pallets this simply lists the whole order. */
@@ -288,9 +314,156 @@ public class QuoteService {
         if (delivery != null) customer = customer.withDelivery(delivery.contactName(), delivery.address(),
                 delivery.postalCode(), delivery.city(), order.countryCode());
 
+        /* A concept invoice has no number yet: its slip reads "Concept" in the slip's language. */
+        SalesOrder shown = order.awaitsNumber()
+                ? order.withNumber(be.enrosed.shared.DocumentText.of(language).get("draft")) : order;
         return renderer.packingSlip(new QuoteDocumentRenderer.PackingSlip(
-                order, customer, pallets, loose, totalCartons, totalPieces,
-                order.loadMode() == LoadMode.LOOSE_CARTONS, totalQuantity), options);
+                shown, customer, pallets, loose, totalCartons, totalPieces,
+                order.loadMode() == LoadMode.LOOSE_CARTONS, totalQuantity, language), options);
+    }
+
+    /** One pallet or kar the pakbon prints, whatever it comes from. */
+    private record SlipUnit(String label, String type, Integer heightCm, java.util.List<OrderPallet.Item> items) {}
+
+    /**
+     * Where the pakbon's pallets come from, the first that applies (2026-12-10, laadindeling round):
+     * loose cartons travel on no pallet; a saved laadindeling (what was really loaded); the order's hand
+     * pallets; else the server's automatic pallets, the same list the planner shows as Automatisch and the
+     * freight and the PDF count. A document without goods to pack (an advance invoice) has no automatic
+     * pallets, so its slip stays as it was.
+     *
+     * <p>A laadindeling is printed only while it carries exactly the omdozen per product the order's own
+     * pallets carry (2026-12-10, ENR-2026-0043: saved on 5 pallets, the order then grew to 6 and the pakbon
+     * left 22 omdozen out). One that no longer does is kept, but the pakbon prints the order's pallets.</p>
+     */
+    private java.util.List<SlipUnit> slipUnits(SalesOrder order) {
+        if (order.loadMode() != LoadMode.PALLETS) return java.util.List.of();
+        java.util.List<SlipUnit> planned = plannedUnits(order);
+        var record = loadRecords == null || !loadRecords.isResolvable() || order.id() == null
+                ? java.util.Optional.<SalesLoadRecords.View>empty() : loadRecords.get().find(order.id());
+        if (record.isPresent() && !record.get().units().isEmpty()
+                && recordFits(record.get(), planned, order.status() == QuoteStatus.CONCEPT)) {
+            /* The record was checked against the lines when it was saved; a product taken off the order since
+               then is no longer printed (what the order still charges is, through pick). */
+            Set<Long> onOrder = new HashSet<>();
+            order.lines().forEach(line -> { if (line.productId() != null) onOrder.add(line.productId()); });
+            java.util.List<SlipUnit> units = new java.util.ArrayList<>();
+            for (var unit : record.get().units()) {
+                java.util.List<OrderPallet.Item> items = new java.util.ArrayList<>();
+                for (var item : unit.items())
+                    if (onOrder.contains(item.productId())) items.add(new OrderPallet.Item(item.productId(), item.cartons()));
+                String type = unit.type() == null || unit.type().isBlank() ? palletWord(order.palletProfileOrNull()) : unit.type();
+                units.add(new SlipUnit(unit.label(), type, unit.heightCm(), items));
+            }
+            return units;
+        }
+        return planned;
+    }
+
+    /**
+     * The laadindeling carries the same omdozen per product as the order's own pallets. On a concept, still being
+     * planned, it must also stand pallet by pallet as the order's own pallets do (2026-12-11: 3D Bewaren on a concept
+     * makes its pallets the order's hand layout; a layout changed after it, or Automatisch again, wins). Where the
+     * order has no pallets to compare with (nothing priced right now), the laadindeling stands, as before.
+     */
+    private static boolean recordFits(SalesLoadRecords.View record, java.util.List<SlipUnit> planned, boolean concept) {
+        if (planned.isEmpty()) return true;
+        if (concept) {
+            var units = record.units().stream().filter(unit -> unit.items().stream().anyMatch(item -> item.cartons() > 0)).toList();
+            var own = planned.stream().filter(unit -> unit.items().stream().anyMatch(item -> item.cartons() > 0)).toList();
+            if (units.size() != own.size()) return false;
+            for (int i = 0; i < units.size(); i++) {
+                if (!recordCartons(units.get(i).items()).equals(plannedCartons(own.get(i).items()))) return false;
+            }
+            return true;
+        }
+        java.util.Map<Long, Integer> kept = new java.util.HashMap<>();
+        for (var unit : record.units()) recordCartons(unit.items()).forEach((id, n) -> kept.merge(id, n, Integer::sum));
+        java.util.Map<Long, Integer> wanted = new java.util.HashMap<>();
+        for (var unit : planned) plannedCartons(unit.items()).forEach((id, n) -> wanted.merge(id, n, Integer::sum));
+        return kept.equals(wanted);
+    }
+
+    private static java.util.Map<Long, Integer> recordCartons(java.util.List<SalesLoadRecords.Item> items) {
+        java.util.Map<Long, Integer> cartons = new java.util.HashMap<>();
+        for (var item : items) if (item.cartons() > 0) cartons.merge(item.productId(), item.cartons(), Integer::sum);
+        return cartons;
+    }
+
+    private static java.util.Map<Long, Integer> plannedCartons(java.util.List<OrderPallet.Item> items) {
+        java.util.Map<Long, Integer> cartons = new java.util.HashMap<>();
+        for (var item : items) if (item.cartons() > 0) cartons.merge(item.productId(), item.cartons(), Integer::sum);
+        return cartons;
+    }
+
+    /** The order's own pallets for the pakbon: its hand pallets, else the server's automatic ones. */
+    private java.util.List<SlipUnit> plannedUnits(SalesOrder order) {
+        if (!order.pallets().isEmpty()) {
+            return order.pallets().stream()
+                    .map(pallet -> new SlipUnit(pallet.label(), pallet.type(), pallet.heightCm(), pallet.items()))
+                    .toList();
+        }
+        if (order.isClaimDocument() && !order.isCreditNote() && order.isPartnerAdvance()) return java.util.List.of();
+        boolean goods = order.lines().stream().anyMatch(line -> line.productId() != null && !line.isUnavailable());
+        if (!goods) return java.util.List.of();
+        String word = order.onKar() ? "Kar " : "Pallet ";
+        String type = palletWord(order.palletProfileOrNull());
+        java.util.List<PricedOrder.AutoPallet> automatic;
+        try {
+            automatic = salesOrders.price(order).totals().autoPallets();
+        } catch (RuntimeException unpriceable) {
+            /* A document that cannot be priced right now still gets its pakbon, as before: plain lines. */
+            automatic = java.util.List.of();
+        }
+        java.util.List<SlipUnit> units = new java.util.ArrayList<>();
+        for (var pallet : automatic) {
+            java.util.List<OrderPallet.Item> items = pallet.items().stream()
+                    .map(item -> new OrderPallet.Item(item.productId(), item.cartons())).toList();
+            Integer height = pallet.heightCm() == null || pallet.heightCm().signum() <= 0 ? null
+                    : pallet.heightCm().setScale(0, java.math.RoundingMode.CEILING).intValueExact();
+            units.add(new SlipUnit(word + (units.size() + 1), type, height, items));
+        }
+        return units;
+    }
+
+    /** The type word a hand pallet gets on this profile (the ERP's palletTypeLabel); the kar's is set apart. */
+    private static String palletWord(PalletProfile profile) {
+        if (profile == null) return "Europallet";
+        return switch (profile) {
+            case EURO_120X80 -> "Europallet";
+            case BLOCK_120X100 -> "Blokpallet 120×100";
+            case HALF_80X60 -> "Halve pallet 80×60";
+            case DEENSE_KAR -> OrderPallet.KAR_TYPE;
+        };
+    }
+
+    /**
+     * Gives every printed unit its head in the slip's language, n of the units printed: "Pallet 2 van 4"
+     * ("Kar 2 van 4") for an automatic name, the own name with "· 2 van 4" otherwise.
+     */
+    private static java.util.List<QuoteDocumentRenderer.PackingPallet> numbered(
+            java.util.List<QuoteDocumentRenderer.PackingPallet> pallets, java.util.Map<String, String> text) {
+        int count = pallets.size();
+        java.util.List<QuoteDocumentRenderer.PackingPallet> numbered = new java.util.ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            var pallet = pallets.get(i);
+            String n = Integer.toString(i + 1);
+            String total = Integer.toString(count);
+            String position = text.get("unitPosition").formatted(n, total);
+            String label = pallet.label() == null ? "" : pallet.label().strip();
+            var automatic = OrderPallet.AUTOMATIC_LABEL.matcher(label);
+            String heading;
+            String ownName = null;
+            if (automatic.matches()) {
+                heading = text.get("Kar".equals(automatic.group(1)) ? "karOf" : "palletOf").formatted(n, total);
+            } else {
+                ownName = label;
+                heading = label + " · " + position;
+            }
+            numbered.add(new QuoteDocumentRenderer.PackingPallet(pallet.label(), pallet.type(), pallet.heightCm(),
+                    pallet.items(), heading, ownName, position, pallet.cartons(), pallet.pieces(), pallet.quantityText()));
+        }
+        return numbered;
     }
 
     /** On a Deense kar a unit still called "Pallet n" (the ERP's automatic name) prints as "Kar n"; an own name stays. */
@@ -356,7 +529,8 @@ public class QuoteService {
                 contentKnown ? SalesUnitText.cartonContents(product.packaging(),
                         product.carton().piecesPerCarton(), language) : null,
                 name, colour, printableDimensions(product.dimensions()), firstNonBlank(product.variantSize(), null),
-                title == null && name != null && colour != null && name.equalsIgnoreCase(colour));
+                title == null && name != null && colour != null && name.equalsIgnoreCase(colour),
+                product.id());
     }
 
     private static String printableDimensions(Dimensions dimensions) {
@@ -388,10 +562,23 @@ public class QuoteService {
      */
     @Transactional
     public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted) {
+        return send(orderId, personalMessage, belowMinimumAccepted, null);
+    }
+
+    /**
+     * The same, with staff's extra words for a quote ("Versturen met AI": written with Claude from the ticked facts,
+     * edited by hand): printed as paragraphs after the mail's opening sentence, which stays. Null or blank sends the
+     * quote mail exactly as before; an invoice or credit note takes none.
+     */
+    @Transactional
+    public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted, String extraMessage) {
+        String extra = extraMessage == null || extraMessage.isBlank() ? null : extraMessage.strip();
+        requireMessageLength(extra);
         SalesOrder order = salesOrders.get(orderId);
         /* Same door, different letter: an invoice or credit note mails the PDF
            with its payment line and skips the portal entirely. */
         if (order.isClaimDocument()) {
+            if (extra != null) throw new BusinessRuleException("Een extra bericht met AI kan alleen bij een offerte");
             return sendInvoiceByMail(order, personalMessage, belowMinimumAccepted);
         }
         /* Under the document lock, so the PDF that is mailed is the version that is saved. */
@@ -428,7 +615,50 @@ public class QuoteService {
         String portalUrl = portalUrl(token);
 
         QuoteDocumentRenderer.Document document = renderer.render(order, priced, customer, portalUrl);
+        MailParts parts = mailParts(order, priced, customer);
+        List<QuoteMailer.DeliveryLine> deliveryLines = parts.deliveryLines();
+        DeliveryTermsState terms = parts.terms();
+        FreightState freightState = parts.freight();
 
+        if (extra == null) {
+            mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
+                    mailSummary(order, priced));
+        } else {
+            mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
+                    mailSummary(order, priced), extra);
+        }
+        /* The customer of a website order approves these figures and no others. */
+        if (webOrders != null && webOrders.isResolvable()) webOrders.get().recordSent(orderId, WebOrderTerms.of(priced));
+
+        ActorRef actor = staffActor();
+        WebOrderRecipients.Recipient recipient = recipient(order, customer);
+        record(order, QuoteEvent.Type.VERSTUURD, false, actor.displayName(),
+                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd",
+                "Naar " + recipient.to() + (recipient.cc() == null ? "" : ", kopie aan " + recipient.cc())
+                        + (extra == null ? "" : " · met extra bericht (AI)"));
+        if (terms == DeliveryTermsState.AANGEVULD) {
+            record(order, QuoteEvent.Type.LEVERTERMIJN_INGEVULD, false, null,
+                    "Levertermijn ingevuld", null);
+        }
+        if (freightState == FreightState.AANGEVULD) {
+            record(order, QuoteEvent.Type.VRACHT_INGEVULD, false, null, "Vracht ingevuld", null);
+        }
+
+        SalesOrder sent = orders.save(withStatus(order, QuoteStatus.VERZONDEN,
+                token, Instant.now(), order.viewedAt(), order.viewCount(),
+                null, null, order.customerMessage(), terms, freightState));
+        recordActivity("SENT", order,
+                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd");
+        notifyAfterCommit(SalesActivityPushNotifier.Ready.staffQuoteSent(
+                order.id(), order.number(), actor));
+        return sent;
+    }
+
+    /** What the quote mail says about delivery and freight, and the states a sending leaves them in. */
+    private record MailParts(List<QuoteMailer.DeliveryLine> deliveryLines, DeliveryTermsState terms, FreightState freight,
+                             QuoteMailer.Notice notice) {}
+
+    private MailParts mailParts(SalesOrder order, PricedOrder priced, Customer customer) {
         /* The delivery terms travel along in the mail. When every line has a
            date or a week, that is the answer a customer who asked for a change
            has been waiting for - they should not have to discover it in the
@@ -458,37 +688,32 @@ public class QuoteService {
                 : order.freight() == FreightState.AANGEVULD
                         ? FreightState.AANGEVULD
                         : FreightState.BEREKEND;
+        return new MailParts(deliveryLines, terms, freightState, new QuoteMailer.Notice(
+                terms == DeliveryTermsState.AANGEVULD,
+                freightState == FreightState.TE_BEPALEN,
+                freightState == FreightState.AANGEVULD));
+    }
 
-        mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines,
-                new QuoteMailer.Notice(
-                        terms == DeliveryTermsState.AANGEVULD,
-                        freightState == FreightState.TE_BEPALEN,
-                        freightState == FreightState.AANGEVULD),
-                mailSummary(order, priced));
-        /* The customer of a website order approves these figures and no others. */
-        if (webOrders != null && webOrders.isResolvable()) webOrders.get().recordSent(orderId, WebOrderTerms.of(priced));
-
-        ActorRef actor = staffActor();
-        WebOrderRecipients.Recipient recipient = recipient(order, customer);
-        record(order, QuoteEvent.Type.VERSTUURD, false, actor.displayName(),
-                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd",
-                "Naar " + recipient.to() + (recipient.cc() == null ? "" : ", kopie aan " + recipient.cc()));
-        if (terms == DeliveryTermsState.AANGEVULD) {
-            record(order, QuoteEvent.Type.LEVERTERMIJN_INGEVULD, false, null,
-                    "Levertermijn ingevuld", null);
+    /**
+     * "Versturen met AI": the customer mail of this quote as {@link #send} would build it now, with the extra words,
+     * without sending, storing or making anything: the link is a sample address, never the quote's own.
+     */
+    @Transactional
+    public QuoteMailer.Preview previewQuoteMail(long orderId, String extraMessage) {
+        SalesOrder order = salesOrders.get(orderId);
+        if (order.isClaimDocument()) throw new BusinessRuleException("Een voorbeeld met AI kan alleen bij een offerte");
+        if (order.customerId() == null) throw new BusinessRuleException("Koppel eerst een klant aan de offerte");
+        Customer customer = customers.get(order.customerId());
+        if (customer.email() == null || customer.email().isBlank()) {
+            throw new BusinessRuleException("Klant " + customer.company() + " heeft geen e-mailadres");
         }
-        if (freightState == FreightState.AANGEVULD) {
-            record(order, QuoteEvent.Type.VRACHT_INGEVULD, false, null, "Vracht ingevuld", null);
-        }
-
-        SalesOrder sent = orders.save(withStatus(order, QuoteStatus.VERZONDEN,
-                token, Instant.now(), order.viewedAt(), order.viewCount(),
-                null, null, order.customerMessage(), terms, freightState));
-        recordActivity("SENT", order,
-                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd");
-        notifyAfterCommit(SalesActivityPushNotifier.Ready.staffQuoteSent(
-                order.id(), order.number(), actor));
-        return sent;
+        PricedOrder priced = salesOrders.price(order);
+        MailParts parts = mailParts(order, priced, customer);
+        String extra = extraMessage == null || extraMessage.isBlank() ? null : extraMessage.strip();
+        QuoteMailer.Preview preview = mailer.previewQuote(order, customer, portalUrl("voorbeeld"), null, extra,
+                parts.deliveryLines(), parts.notice(), mailSummary(order, priced));
+        if (preview == null) throw new BusinessRuleException("Een voorbeeld van de mail kan hier niet gemaakt worden");
+        return preview;
     }
 
     /** How a customer agreed to a website order outside the approval link, as staff record it. */
@@ -603,6 +828,24 @@ public class QuoteService {
         String portalUrl = activePortalUrl(order).orElse(null);
         return renderer.render(order, salesOrders.price(order), customer, portalUrl, language,
                 options == null ? SalesPdfOptions.defaults() : options);
+    }
+
+    /**
+     * The same staff download with the load plan in 3D: the pictures the ERP drew of the order's pallets,
+     * checked by {@link SalesPdfLoadPlans}, on a page of their own. Without pictures it is the download above.
+     * The document itself (lines, pallets, freight, price) is not touched.
+     */
+    public QuoteDocumentRenderer.Document document(long orderId,
+                                                    be.enrosed.shared.Language language,
+                                                    SalesPdfOptions options,
+                                                    SalesPdfLoadPlans.PdfRequest request) {
+        SalesOrder order = salesOrders.get(orderId);
+        QuoteDocumentRenderer.LoadPlan plan = SalesPdfLoadPlans.check(order, request);
+        if (plan == null) return document(orderId, language, options);
+        Customer customer = order.customerId() == null ? null : customers.get(order.customerId());
+        String portalUrl = activePortalUrl(order).orElse(null);
+        return renderer.render(order, salesOrders.price(order), customer, portalUrl, language,
+                options == null ? SalesPdfOptions.defaults() : options, plan);
     }
 
     /**
@@ -769,8 +1012,8 @@ public class QuoteService {
                 "Offerte aanvaard en getekend", message);
         recordActivity("CUSTOMER_ACCEPTED", order, "Klant aanvaardde de offerte");
 
-        mailer.notifyInternal("Offerte " + order.number() + " geaccepteerd",
-                signedByName + " heeft offerte " + order.number() + " getekend.");
+        mailer.notifyInternal("Offerte " + order.numberOrConcept() + " geaccepteerd",
+                signedByName + " heeft offerte " + order.numberOrConcept() + " getekend.");
         notifyAfterCommit(SalesActivityPushNotifier.Ready.customerAccepted(
                 order.id(), order.number()));
         return accepted;
@@ -789,7 +1032,7 @@ public class QuoteService {
                 message);
         recordActivity("CUSTOMER_REJECTED", order, "Klant wees de offerte af");
 
-        mailer.notifyInternal("Offerte " + order.number() + " afgewezen",
+        mailer.notifyInternal("Offerte " + order.numberOrConcept() + " afgewezen",
                 "Reden van de klant: " + (message == null ? "geen" : message));
         notifyAfterCommit(SalesActivityPushNotifier.Ready.customerRejected(
                 order.id(), order.number()));
@@ -843,9 +1086,9 @@ public class QuoteService {
         recordActivity("CUSTOMER_CHANGE_REQUESTED", order,
                 "Klant vroeg een wijziging aan");
 
-        mailer.notifyInternal("Wijziging gevraagd op offerte " + order.number(),
+        mailer.notifyInternal("Wijziging gevraagd op offerte " + order.numberOrConcept(),
                 (proposedBy == null ? "De klant" : proposedBy)
-                        + " stelt wijzigingen voor op offerte " + order.number()
+                        + " stelt wijzigingen voor op offerte " + order.numberOrConcept()
                         + (message == null || message.isBlank() ? "" : ":\n\n" + message));
         notifyAfterCommit(SalesActivityPushNotifier.Ready.customerChangeRequested(
                 order.id(), order.number()));
@@ -900,7 +1143,7 @@ public class QuoteService {
     private void recordActivity(String action, SalesOrder order, String summary) {
         if (activityLog == null) return; // Direct constructor-only unit tests have no CDI fields.
         activityLog.record(action, "SALES_ORDER", String.valueOf(order.id()),
-                order.number(), summary);
+                order.numberOrConceptLabel(), summary);
     }
 
     private void notifyAfterCommit(SalesActivityPushNotifier.Ready ready) {
@@ -1082,7 +1325,7 @@ public class QuoteService {
            or refused that would wipe how it was closed; such a proposal can
            only be closed as not adopted. */
         if (order.status().isFinal() && order.status() != QuoteStatus.VERLOPEN) {
-            throw new BusinessRuleException("Offerte " + order.number() + " staat op "
+            throw new BusinessRuleException("Offerte " + order.numberOrConcept() + " staat op "
                     + order.status().name().toLowerCase() + "; dit voorstel kan niet meer overgenomen worden."
                     + " Wijs het af, de offerte blijft dan zoals ze is.");
         }
@@ -1191,9 +1434,9 @@ public class QuoteService {
 
         if (!order.status().canReopen()) {
             throw new BusinessRuleException(order.status() == QuoteStatus.GEACCEPTEERD
-                    ? "Offerte " + order.number() + " is aanvaard en getekend. Maak een nieuwe"
+                    ? "Offerte " + order.numberOrConcept() + " is aanvaard en getekend. Maak een nieuwe"
                             + " offerte in plaats van deze open te breken."
-                    : "Offerte " + order.number() + " staat op "
+                    : "Offerte " + order.numberOrConcept() + " staat op "
                             + order.status().name().toLowerCase() + " en hoeft niet heropend.");
         }
         salesOrders.requireReopenable(order);
@@ -1202,7 +1445,7 @@ public class QuoteService {
         record(order, QuoteEvent.Type.HEROPEND, false, null,
                 (order.isCreditNote() ? "Creditnota" : order.isInvoice() ? "Factuur" : "Offerte")
                         + " heropend naar concept zonder e-mail", null);
-        if (order.isCreditNote()) salesOrders.recordCreditedEvent(order, "Creditnota " + order.number() + " terug naar concept");
+        if (order.isCreditNote()) salesOrders.recordCreditedEvent(order, "Creditnota " + order.numberOrConcept() + " terug naar concept");
 
         /* A fresh validity date: the old one is usually the very reason the
            quote expired, and a quote leaving today with last month's date
@@ -1241,7 +1484,7 @@ public class QuoteService {
         salesOrders.requireNoAdvanceInvoices(order);
         QuoteStatus status = order.status();
         if (status != QuoteStatus.CONCEPT && !status.isOpenForCustomer()) {
-            throw new BusinessRuleException("Offerte " + order.number() + " staat op "
+            throw new BusinessRuleException("Offerte " + order.numberOrConcept() + " staat op "
                     + status.name().toLowerCase() + " en kan niet meer geannuleerd worden.");
         }
         String message = reason == null || reason.isBlank() ? null : reason.strip();
@@ -1313,7 +1556,7 @@ public class QuoteService {
         if (order.status() == QuoteStatus.CONCEPT)
             throw new BusinessRuleException("Een conceptcreditnota verwijder je in plaats van ze te annuleren");
         if (order.status() != QuoteStatus.UITGEREIKT && order.status() != QuoteStatus.VERZONDEN && order.status() != QuoteStatus.BEKEKEN)
-            throw new BusinessRuleException("Creditnota " + order.number() + " staat op "
+            throw new BusinessRuleException("Creditnota " + order.numberOrConcept() + " staat op "
                     + order.status().name().toLowerCase(java.util.Locale.ROOT) + " en kan niet meer geannuleerd worden.");
         if (order.isArchived()) throw new BusinessRuleException("Haal het document eerst uit het archief");
         if (order.goodsReturnedAt() != null)
@@ -1326,7 +1569,7 @@ public class QuoteService {
         record(order, QuoteEvent.Type.GEANNULEERD, false, actor.displayName(), "Creditnota geannuleerd", message);
         SalesOrder cancelled = orders.save(withStatus(order, QuoteStatus.GEANNULEERD, order.portalToken(),
                 order.sentAt(), order.viewedAt(), order.viewCount(), Instant.now(), null, order.customerMessage()));
-        salesOrders.recordCreditedEvent(order, "Creditnota " + order.number() + " geannuleerd");
+        salesOrders.recordCreditedEvent(order, "Creditnota " + order.numberOrConcept() + " geannuleerd");
         recordActivity("CANCELLED", order, "Creditnota geannuleerd");
         return cancelled;
     }
