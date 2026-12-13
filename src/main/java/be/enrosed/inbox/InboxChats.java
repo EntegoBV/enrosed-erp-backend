@@ -1620,7 +1620,7 @@ public class InboxChats {
             List<Long> ids = List.copyOf(withBody);
             String columns = html ? "m.id, m.bodyHtml, m.bodyText, m.quotedText"
                     : "m.id, case when m.bodyHtml is null then false else true end, m.bodyText, m.quotedText";
-            for (Object[] row : em.createQuery("select " + columns + " from InboxMessageEntity m"
+            for (Object[] row : em.createQuery("select " + columns + ", m.unsubscribeUrl from InboxMessageEntity m"
                     + " where m.id in :ids and m.bodyFetchedAt is not null", Object[].class).setParameter("ids", ids).getResultList()) {
                 Long id = (Long) row[0];
                 hasHtml.put(id, html ? row[1] != null : Boolean.TRUE.equals(row[1]));
@@ -1664,6 +1664,7 @@ public class InboxChats {
                             ? files.getOrDefault(shell.id(), List.of()) : List.of(),
                     shell.sentBy() == null ? null : names.displayNameFor(shell.sentBy()), shell.erpDocumentId(),
                     shell.erpDocumentId() == null ? null : numbers.get(shell.erpDocumentId()), shell.translation(), summary,
+                    body == null || !InboxMessageEntity.IN.equals(shell.direction()) ? null : (String) body[4],
                     cleaned.get(shell.id()), sent.get(shell.id()),
                     new ChatFastDtos.MessageFast(body != null && Boolean.TRUE.equals(hasHtml.get(shell.id()))),
                     Boolean.TRUE.equals(spans.get(shell.threadId())) ? new ChatLegsDtos.MessageLegs(true) : ChatLegsDtos.MessageLegs.NONE));

@@ -81,4 +81,6 @@ public class InboxMessageEntity extends PanacheEntityBase {
      * "" when there is nobody outside. Null: not filed per correspondent yet (the refile pass looks for those).
      */
     @Column(name = "peer_email", length = 254) public String peerEmail;
+    /** Explicit HTTPS link from the incoming message's List-Unsubscribe header, when unambiguous. */
+    @Column(name = "unsubscribe_url", columnDefinition = "text") public String unsubscribeUrl;
 }

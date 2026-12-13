@@ -267,6 +267,9 @@ public class ThreadStore {
                 /* A mail Gmail now lists in this conversation comes here; within it, its row is the filing's choice. */
                 if (!rowIds.contains(row.threadId)) row.threadId = thread.id;
             }
+            if (InboxMessageEntity.IN.equals(row.direction) && message.header("List-Unsubscribe") != null) {
+                row.unsubscribeUrl = MailUnsubscribe.fromHeader(message.header("List-Unsubscribe"));
+            }
             if (message.body() != null && row.bodyFetchedAt == null) {
                 applyBody(row, message.body(), now);
                 bodiesChanged = true;
