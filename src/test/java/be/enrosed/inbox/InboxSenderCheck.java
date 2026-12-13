@@ -6,6 +6,7 @@ import org.hibernate.SessionFactory;
 import org.hibernate.cfg.Configuration;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.Executors;
 
@@ -39,6 +40,29 @@ public final class InboxSenderCheck {
         try (SessionFactory db = config.buildSessionFactory()) {
             String first = "a".repeat(90) + "1";
             String second = "a".repeat(90) + "2";
+            equal(Map.of(), categories(db, first, null, null));
+            equal(Map.of("contact-1", "esta", "supplier-2", "esta"), categories(db, first, List.of("contact-1", "supplier-2"), "esta"));
+            equal(Map.of(), categories(db, second, null, null));
+            equal(Map.of("supplier-2", "esta"), categories(db, first, List.of("contact-1"), "auto"));
+            equal(Map.of("supplier-2", "payments"), categories(db, first, List.of("supplier-2", "supplier-2"), "payments"));
+            for (String invalid : List.of("invalid", "e-abc\tother", "contact-7\ncontact-3", "e-")) {
+                try {
+                    categories(db, first, List.of("contact-1", invalid), "sales");
+                    throw new AssertionError("Invalid chat accepted");
+                } catch (BadRequestException expected) { /* atomic rejection */ }
+            }
+            equal(Map.of("supplier-2", "payments"), categories(db, first, null, null));
+            try {
+                categories(db, first, List.of("contact-1"), "unknown");
+                throw new AssertionError("Invalid category accepted");
+            } catch (BadRequestException expected) { /* expected */ }
+            try (var devices = Executors.newFixedThreadPool(2)) {
+                var a = devices.submit(() -> categories(db, second, List.of("e-news@example.org"), "other"));
+                var b = devices.submit(() -> categories(db, second, List.of("supplier-2"), "tica"));
+                a.get();
+                b.get();
+            }
+            equal(Map.of("supplier-2", "tica", "e-news@example.org", "other"), categories(db, second, null, null));
             String sender = "news+sale@example.org";
             equal(List.of(), call(db, first, null, null));
             equal(List.of(sender), call(db, first, " News+Sale@Example.ORG ", true));
@@ -69,7 +93,21 @@ public final class InboxSenderCheck {
             }
             equal(List.of(), call(db, first, null, null));
         }
-        System.out.println("Sender preferences and List-Unsubscribe checks passed.");
+        System.out.println("Personal categories, sender preferences and List-Unsubscribe checks passed.");
+    }
+
+    private static Map<String,String> categories(SessionFactory db, String user, List<String> keys, String label) {
+        return db.fromTransaction(session -> {
+            ChatCategoryResource resource = new ChatCategoryResource();
+            resource.em = session;
+            resource.inbox = new InboxService() {
+                @Override String me() { return user; }
+            };
+            try (Response response = keys == null ? resource.get() : resource.change(new ChatCategoryResource.Input(keys, label))) {
+                equal("no-store", response.getHeaderString("Cache-Control"));
+                return ((ChatCategoryResource.Categories) response.getEntity()).categories();
+            }
+        });
     }
 
     private static List<String> call(SessionFactory db, String user, String email, Boolean hidden) {
