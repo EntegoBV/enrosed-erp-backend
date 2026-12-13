@@ -454,7 +454,12 @@ public class GmailProvider implements MailProvider {
         Map<String, String> headers = new LinkedHashMap<>();
         for (JsonNode header : part.path("headers")) {
             String name = header.path("name").asText("").toLowerCase(Locale.ROOT);
-            if (name.isEmpty() || headers.containsKey(name)) continue;
+            if (name.isEmpty()) continue;
+            if (headers.containsKey(name)) {
+                // Still a bulk sender, but duplicate fields cannot identify a unique action.
+                if ("list-unsubscribe".equals(name)) headers.put(name, "ambiguous");
+                continue;
+            }
             /* Only the subject is decoded here. Address headers are parsed first and their names decoded after
                (an encoded name cannot add an address); Message-ID, References and In-Reply-To stay as received. */
             String value = header.path("value").asText("");

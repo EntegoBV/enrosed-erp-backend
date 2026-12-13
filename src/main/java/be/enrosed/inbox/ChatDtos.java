@@ -61,7 +61,7 @@ public final class ChatDtos {
                               Instant sentAt, String snippet, boolean unread, boolean bodyLoaded, boolean bodyReady,
                               String bodyHtml, String bodyText, String quotedText, boolean hasQuote,
                               boolean hasAttachments, List<InboxDtos.Attachment> attachments, String sentBy,
-                              Long erpDocumentId, String erpDocumentNumber, String translation, String summary,
+                              Long erpDocumentId, String erpDocumentNumber, String translation, String summary, String unsubscribeUrl,
                               @JsonUnwrapped ChatCleanDtos.MessageClean clean, @JsonUnwrapped OutboxDtos.MessageSend send,
                               @JsonUnwrapped ChatFastDtos.MessageFast fast, @JsonUnwrapped ChatLegsDtos.MessageLegs legs) {}
 
