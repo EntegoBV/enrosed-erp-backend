@@ -171,6 +171,9 @@ public final class CrmDtos {
      */
     public record AiTranslateTextInput(String text, String to, String key) {}
 
+    /** For standalone drafts. No mailbox, recipients, thread or ERP data. */
+    public record AiRewriteTextInput(String text, String to, String style) {}
+
     public record AiText(String text, boolean truncated) {}
 
     /**

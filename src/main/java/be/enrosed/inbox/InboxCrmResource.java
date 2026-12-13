@@ -172,6 +172,13 @@ public class InboxCrmResource {
         return lines(ai.translateStreamed(id));
     }
 
+    /** A preview of the current draft. Does not read or save any mail. */
+    @POST
+    @Path("/ai/rewrite-text")
+    public CrmDtos.AiText rewriteText(CrmDtos.AiRewriteTextInput input) {
+        return ai.rewriteText(input);
+    }
+
     /** The writer's own text in the other side's language, before it is sent. */
     @POST
     @Path("/ai/translate-text")
