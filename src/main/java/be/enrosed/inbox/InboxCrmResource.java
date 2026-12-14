@@ -144,6 +144,13 @@ public class InboxCrmResource {
         return InboxResource.noStore(ai.search(input));
     }
 
+    /** An explicit preview. The planner's own resource still handles every write. */
+    @POST
+    @Path("/ai/agenda")
+    public Response agendaPreview(CrmDtos.AgendaInput input) {
+        return InboxResource.noStore(ai.agendaPreview(input));
+    }
+
     @POST
     @Path("/threads/{id}/ai/summary")
     public CrmDtos.AiText summary(@PathParam("id") long id) {

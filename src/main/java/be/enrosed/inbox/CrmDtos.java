@@ -176,6 +176,11 @@ public final class CrmDtos {
 
     public record AiText(String text, boolean truncated) {}
 
+    /** A reviewable draft or a reading of one day. No planner or mailbox IDs are accepted here. */
+    public record AgendaInput(String mode, String text, LocalDate day) {}
+    public record AgendaPreview(String kind, String title, LocalDate onDate, String atTime,
+                                String note, String review) {}
+
     /**
      * available: the server has a key for Claude. auto: new incoming mail is read by itself (the team's switch, and
      * the server allows it). autoToday / autoDailyMax: mails read today and the most that are read in a day.
