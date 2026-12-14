@@ -234,6 +234,25 @@
     .foot-line { margin-top: 2px; }
     .foot a { color: #5d5550; }
 
+    /* Staff quotes with a 3D appendix. Keep the closing text with the
+       totals. Recover vertical space without shrinking type or images. */
+    .load-quote table.fact-band, .load-quote table.parties,
+    .load-quote table.lines, .load-quote .closing-section,
+    .load-quote .vat-note, .load-quote .foot { margin-top: 9px; }
+    .load-quote table.parties td { padding: 6px 11px; }
+    .load-quote .party-lines, .load-quote .ship-facts { line-height: 1.4; }
+    .load-quote table.lines > tbody > tr > td { padding: 5px; }
+    .load-quote .line-variant, .load-quote .line-sku { display: inline; }
+    .load-quote .line-variant { margin-right: 5px; }
+    .load-quote .overview-note { margin-top: 5px; padding-top: 4px; }
+    .load-quote .overview-card { min-height: 144px; padding: 9px 13px; }
+    .load-quote .overview-rule { margin: 7px 0 5px; }
+    .load-quote table.overview-facts td { padding: 2px 0; }
+    .load-quote table.totals td { padding: 3px 10px; }
+    .load-quote .foot { padding-top: 5px; line-height: 1.4; }
+    .load-quote .foot-line { margin-top: 1px; }
+    .load-quote .closing-group { page-break-inside: avoid; }
+
     /* -- load plan in 3D (a staff download that asked for it) ---------- */
     .load-page { page-break-before: always; }
     .load-sum { margin-top: 7px; color: #5d5550; font-size: 8.4pt; }
@@ -267,7 +286,7 @@
     }
   </style>
 </head>
-<body class="{#if isInvoice}invoice{#else}quote{/if}">
+<body class="{#if isInvoice}invoice{#else}quote{#if loadPlan && !agreementQuote} load-quote{/if}{/if}">
 
 <table class="head">
   <tr>
@@ -465,6 +484,7 @@
 </section>
 {/if}
 
+{#if loadPlan && !isInvoice && !agreementQuote}<div class="closing-group">{/if}
 {#if agreementQuote}
 <section class="advance-agreement">
   {#if includePaymentDetails}
@@ -646,6 +666,8 @@
   {#if footerText}<div class="foot-line">{footerText}</div>{/if}
   {#if includeTerms}<div class="foot-line"><a href="{termsUrl}">{termsUrl}</a></div>{/if}
 </div>
+
+{#if loadPlan && !isInvoice && !agreementQuote}</div>{/if}
 
 {#if loadPlan}
   <div class="load-page">
