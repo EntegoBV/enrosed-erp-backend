@@ -5,7 +5,7 @@ import be.enrosed.shared.BusinessRuleException;
 import java.math.BigDecimal;
 
 /**
- * An invoice under the country's minimum order leaves only once staff said
+ * A quote or invoice under the country's minimum order leaves only once staff said
  * "Toch versturen". Without that answer the screen gets this code and the two
  * figures it asks with; the sentence stays the one older screens show.
  */
@@ -16,7 +16,15 @@ public class MinimumOrderNotMetException extends BusinessRuleException {
     private final BigDecimal shortfallEur;
 
     public MinimumOrderNotMetException(BigDecimal minimumEur, BigDecimal shortfallEur) {
-        super("De factuur haalt de minimum orderwaarde niet - er ontbreekt nog " + shortfallEur + " EUR");
+        this("factuur", minimumEur, shortfallEur);
+    }
+
+    static MinimumOrderNotMetException forQuote(be.enrosed.sales.domain.PricedOrder.Validation validation) {
+        return new MinimumOrderNotMetException("offerte", validation.minOrderValue(), validation.shortfall());
+    }
+
+    private MinimumOrderNotMetException(String document, BigDecimal minimumEur, BigDecimal shortfallEur) {
+        super("De " + document + " haalt de minimum orderwaarde niet - er ontbreekt nog " + shortfallEur + " EUR");
         this.minimumEur = minimumEur;
         this.shortfallEur = shortfallEur;
     }

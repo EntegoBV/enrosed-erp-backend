@@ -557,8 +557,7 @@ public class QuoteService {
     }
 
     /**
-     * The same; {@code belowMinimumAccepted} lets an invoice under the minimum order leave
-     * ("Toch versturen"). A quote stays held to the minimum.
+     * The same; {@code belowMinimumAccepted} allows this send below the minimum after staff confirmation.
      */
     @Transactional
     public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted) {
@@ -600,10 +599,9 @@ public class QuoteService {
         }
 
         PricedOrder priced = salesOrders.price(order);
-        if (!priced.validation().meetsMinimum()) {
-            throw new BusinessRuleException(
-                    "De offerte haalt de minimum orderwaarde niet - er ontbreekt nog "
-                            + priced.validation().shortfall() + " EUR");
+        boolean belowMinimum = !priced.validation().meetsMinimum();
+        if (belowMinimum && !belowMinimumAccepted) {
+            throw MinimumOrderNotMetException.forQuote(priced.validation());
         }
 
         /* The token survives a second sending: the customer already has the link.
@@ -633,7 +631,8 @@ public class QuoteService {
         ActorRef actor = staffActor();
         WebOrderRecipients.Recipient recipient = recipient(order, customer);
         record(order, QuoteEvent.Type.VERSTUURD, false, actor.displayName(),
-                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd",
+                (order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd")
+                        + (belowMinimum ? " · onder de minimumorder, € " + priced.validation().shortfall() + " tekort" : ""),
                 "Naar " + recipient.to() + (recipient.cc() == null ? "" : ", kopie aan " + recipient.cc())
                         + (extra == null ? "" : " · met extra bericht (AI)"));
         if (terms == DeliveryTermsState.AANGEVULD) {
@@ -740,7 +739,8 @@ public class QuoteService {
      * behind and the order stays as it was.
      */
     @Transactional
-    public SalesOrder invoiceWebOrder(long orderId, CustomerAgreement agreedVia, String personalMessage) {
+    public SalesOrder invoiceWebOrder(long orderId, CustomerAgreement agreedVia, String personalMessage,
+                                      boolean belowMinimumAccepted) {
         requireMessageLength(personalMessage);
         /* The staff gate first: a screen the customer has since overtaken is refused before anything is decided. */
         salesOrders.lockDocumentForMutation(orderId);
@@ -767,7 +767,7 @@ public class QuoteService {
                     + "Kies hoe de klant akkoord ging, of verstuur ze ter goedkeuring.");
         SalesOrder invoice = salesOrders.createInvoiceFrom(orderId, agreementNeeded,
                 agreementNeeded ? agreedVia.words() : null);
-        return sendInvoiceByMail(invoice, personalMessage, false);
+        return sendInvoiceByMail(invoice, personalMessage, belowMinimumAccepted);
     }
 
     /** Whom the mailer reaches for this document: the login that placed a website order, else the customer record. */

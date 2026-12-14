@@ -50,7 +50,7 @@ public class BusinessRuleMapper implements ExceptionMapper<BusinessRuleException
             body.put("timestamp", Instant.now().toString());
             return Response.status(409).type(MediaType.APPLICATION_JSON_TYPE).entity(body).build();
         }
-        /* An invoice under the minimum order: the screen asks "Toch versturen?" with these figures and sends again. */
+        /* A quote or invoice under the minimum order: the screen asks "Toch versturen?" with these figures and sends again. */
         if (exception instanceof MinimumOrderNotMetException minimum) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", 409);
