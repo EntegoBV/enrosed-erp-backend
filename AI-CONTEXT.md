@@ -6018,3 +6018,10 @@ and pictures: `work/mail-r9/run/sq/RESULT.md`. No migration; additive only.
 On a CONCEPT (2026-12-11) the laadindeling must also match the order's own pallets one by one (3D Bewaren there makes
 its pallets the hand layout, so a later layout change or Automatisch wins); other statuses keep the totals rule.
 
+
+### Mail translations (2026-12-14)
+
+New translations use the main Inbox model (Claude Opus 5.5) without a provider fallback.
+This includes streaming, templates, multilingual writing and automatic readings requesting Dutch text.
+The per-user translation limits and automatic reading budget are unchanged. Existing saved translations
+stay in place. Search, agenda previews and automatic readings without translation keep the fast model.
