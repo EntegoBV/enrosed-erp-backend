@@ -131,7 +131,8 @@ public class QuoteService {
         QuoteDocumentRenderer.Document document = renderer.render(order, priced, customer, null);
 
         mailer.sendInvoice(order, customer, document, personalMessage, order.isCreditNote()
-                ? creditNoteSentence(order, priced, customer) : invoicePaymentSentence(order, priced, customer));
+                ? creditNoteSentence(order, priced, customer) : invoicePaymentSentence(order, priced, customer),
+                mailSummary(order, priced));
         /* SalesOrderService owns the single SENT audit + after-commit push for both
            this mail flow and the dashboard's manual 'mark sent' action. */
         return salesOrders.markInvoiceSent(order.id(), belowMinimumAccepted);
@@ -783,14 +784,16 @@ public class QuoteService {
         var agreement = snapshot == null ? null : new QuoteMailer.AdvanceAgreement(snapshot.sharePct(),
                 snapshot.rows().stream().map(row -> new QuoteMailer.AdvanceTerm(
                         row.label(), row.percentage(), row.amountEur(), row.dueDate())).toList());
-        return new QuoteMailer.Summary(priced.totals().pieces(), priced.lines().size(),
+        var extras = order.isClaimDocument() ? priced.extraLines() : List.<PricedOrder.ExtraLine>of();
+        BigDecimal total = order.isClaimDocument() ? priced.totals().totalInclVat() : priced.totals().total();
+        return new QuoteMailer.Summary(priced.totals().pieces(), priced.lines().size() + extras.size(),
                 agreement == null ? priced.totals().goodsTotal() : null,
                 agreement == null ? priced.totals().shippingTotal() : null,
-                agreement == null ? priced.totals().total() : null,
+                agreement == null ? total : null,
                 priced.lines().stream().map(line -> new QuoteMailer.SummaryLine(
                         line.description(), line.quantity(), agreement == null ? line.net() : null,
-                        line.unavailable(), line.requestedQuantity(), packagingOf(line.productId()))).toList(),
-                agreement);
+                        line.unavailable(), line.requestedQuantity(), line.unavailable() ? packagingOf(line.productId()) : null)).toList(),
+                agreement, extras);
     }
 
     /** What a line's quantity counts; a product that is gone reads as plain pieces. */

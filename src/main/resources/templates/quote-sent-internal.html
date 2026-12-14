@@ -9,7 +9,7 @@
 </head>
 <body style="margin:0;padding:0;background:#f4efeb;color:#1a1614;font-family:Helvetica,Arial,sans-serif;font-size:15px;line-height:1.55">
   <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:transparent">
-    Offerte {order.number} is verzonden naar {customer.company}{#if total} · {total} EUR{/if}
+    {documentName} {order.number} is verzonden naar {customer.company}{#if total} · {total} EUR{/if}
   </div>
 
   <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;background:#f4efeb">
@@ -26,21 +26,22 @@
 
           <tr>
             <td style="padding:30px 30px 10px">
-              <p style="margin:0 0 8px;color:#8f2942;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase">Teamkopie · {#if sentAgain}offerte opnieuw verzonden{#else}offerte verzonden{/if}</p>
+              <p style="margin:0 0 8px;color:#8f2942;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase">Teamkopie · {documentName} {#if sentAgain}opnieuw {/if}verzonden</p>
               <h1 style="margin:0 0 6px;font-family:Georgia,'Times New Roman',serif;font-size:27px;font-weight:600;line-height:1.2;color:#1a1614">{order.number}</h1>
+              {#if creditedNumber}<p style="margin:0 0 8px;font-size:14px">Bij factuur {creditedNumber}{#if creditReason} · {creditReason}{/if}</p>{/if}
               <p style="margin:0 0 22px;color:#645b55;font-size:14px">Naar <b style="color:#1a1614">{customer.company}</b>{#if customer.contact} · {customer.contact}{/if} · {customer.email}{#if customerLanguage} · taal {customerLanguage}{/if}</p>
 
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:separate;border-spacing:0;margin:0 0 22px">
                 <tr>
                   <td style="width:50%;padding:14px 16px;border:1px solid #e9e3de;border-radius:10px;background:#fcfaf8;vertical-align:top">
-                    <p style="margin:0 0 3px;color:#8b8179;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase">{#if advanceAgreement}Voorschotafspraken{#else}Totaal{/if}</p>
+                    <p style="margin:0 0 3px;color:#8b8179;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase">{#if advanceAgreement}Voorschotafspraken{#else if claim}Totaal incl. btw{#else}Totaal excl. btw{/if}</p>
                     <p style="margin:0;font-size:24px;font-weight:700;color:#1a1614">{#if advanceAgreement}Eindbedrag volgt{#else if total}{total} EUR{#else}—{/if}</p>
-                    <p style="margin:4px 0 0;color:#645b55;font-size:13px">{#if goodsTotal}goederen {goodsTotal} EUR{/if}{#if shippingTotal} · verzending {shippingTotal} EUR{/if}</p>
+                    {#if !claim}<p style="margin:4px 0 0;color:#645b55;font-size:13px">{#if goodsTotal}goederen {goodsTotal} EUR{/if}{#if shippingTotal} · verzending {shippingTotal} EUR{/if}</p>{/if}
                   </td>
                   <td style="width:12px"></td>
                   <td style="width:50%;padding:14px 16px;border:1px solid #e9e3de;border-radius:10px;background:#fcfaf8;vertical-align:top">
                     <p style="margin:0 0 3px;color:#8b8179;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase">Inhoud</p>
-                    <p style="margin:0;font-size:24px;font-weight:700;color:#1a1614">{pieces} <span style="font-size:14px;font-weight:400;color:#645b55">stuks</span></p>
+                    {#if pieces != "0"}<p style="margin:0;font-size:24px;font-weight:700;color:#1a1614">{pieces} <span style="font-size:14px;font-weight:400;color:#645b55">stuks</span></p>{/if}
                     <p style="margin:4px 0 0;color:#645b55;font-size:13px">{lineCount} regel{#if lineCount != 1}s{/if}{#if validUntil} · geldig tot {validUntil}{/if}</p>
                   </td>
                 </tr>
@@ -49,7 +50,7 @@
               {#if lines && lines.size > 0}
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="width:100%;border-collapse:collapse;margin:0 0 22px;font-size:14px">
                   <tr>
-                    <th align="left" style="padding:0 0 8px;border-bottom:1px solid #e0be73;color:#8b8179;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase">Product</th>
+                    <th align="left" style="padding:0 0 8px;border-bottom:1px solid #e0be73;color:#8b8179;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase">Omschrijving</th>
                     <th align="right" style="padding:0 0 8px;border-bottom:1px solid #e0be73;color:#8b8179;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase">Aantal</th>
                     {#if !advanceAgreement}<th align="right" style="padding:0 0 8px;border-bottom:1px solid #e0be73;color:#8b8179;font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase">Netto</th>{/if}
                   </tr>
@@ -98,13 +99,15 @@
                   <td style="border-radius:8px;background:#1f7a4d">
                     <a href="{erpUrl}" style="display:inline-block;padding:12px 22px;color:#ffffff;font-weight:700;text-decoration:none">Open in het ERP</a>
                   </td>
+                  {#if portalUrl}
                   <td style="width:10px"></td>
                   <td style="border:1px solid #e9e3de;border-radius:8px;background:#ffffff">
                     <a href="{portalUrl}" style="display:inline-block;padding:11px 20px;color:#1a1614;font-weight:700;text-decoration:none">Bekijk het klantportaal</a>
                   </td>
+                  {/if}
                 </tr>
               </table>
-              <p style="margin:0 0 24px;color:#8b8179;font-size:12px">De volledige offerte zit als PDF bij deze mail. De klant kreeg dezelfde PDF met de portaallink.</p>
+              <p style="margin:0 0 24px;color:#8b8179;font-size:12px">In de bijlage staat dezelfde pdf die de klant heeft ontvangen.{#if portalUrl} De klant kreeg ook de portaallink.{/if}</p>
             </td>
           </tr>
 

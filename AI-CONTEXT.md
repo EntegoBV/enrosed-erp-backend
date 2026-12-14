@@ -4609,7 +4609,8 @@ stay for the CRM screens, the ERP and old links, and behave as described here.
   (implemented by `inbox/InboxErpRoute` → `InboxService.sendForErp`). `SmtpQuoteMailer` offers it every customer
   document mail first — `sendCustomerQuote` (awaitAnswer → WAITING), `sendInvoice` (invoice, credit note, advance,
   settlement), `sendCancellation`, the two website order mails (before their test-mode refusal) — with the same
-  To/Cc, office Bcc (`copyFor`), subject, HTML and PDF; never the login invitation (one-time link) nor the internal
+  customer To/Cc, subject, HTML and PDF. No automatic office Bcc since 2026-12-14. The mailbox route excludes
+  the login invitation (one-time link) and the internal
   copies. False (nothing chosen; chosen mailbox not CONNECTED; mailer mock and not the example mailbox) → the old
   route as before. Tried and failed → `BusinessRuleException` in the ERP's words (the document stays unsent, nothing
   goes twice; "mogelijk toch vertrokken" on a timeout). The provider call runs with the ERP's transaction suspended;

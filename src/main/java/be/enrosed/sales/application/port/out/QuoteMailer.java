@@ -1,6 +1,7 @@
 package be.enrosed.sales.application.port.out;
 
 import be.enrosed.sales.domain.Customer;
+import be.enrosed.sales.domain.PricedOrder;
 import be.enrosed.sales.domain.SalesOrder;
 
 import java.util.List;
@@ -55,14 +56,15 @@ public interface QuoteMailer {
         public AdvanceAgreement { rows = List.copyOf(rows); }
     }
 
-    /** The figures of the quote for the copy the office receives; never printed to the customer. */
+    /** The figures of the document for the team copy; never printed to the customer. */
     record Summary(int pieces, int lineCount, java.math.BigDecimal goodsTotal,
                    java.math.BigDecimal shippingTotal, java.math.BigDecimal total,
-                   List<SummaryLine> lines, AdvanceAgreement advanceAgreement) {
+                   List<SummaryLine> lines, AdvanceAgreement advanceAgreement,
+                   List<PricedOrder.ExtraLine> extraLines) {
         public Summary(int pieces, int lineCount, java.math.BigDecimal goodsTotal,
                        java.math.BigDecimal shippingTotal, java.math.BigDecimal total,
                        List<SummaryLine> lines) {
-            this(pieces, lineCount, goodsTotal, shippingTotal, total, lines, null);
+            this(pieces, lineCount, goodsTotal, shippingTotal, total, lines, null, List.of());
         }
         public static Summary none() {
             return new Summary(0, 0, null, null, null, List.of());
@@ -98,7 +100,7 @@ public interface QuoteMailer {
     /** The invoice by mail: PDF attached, payment sentence in the body, no portal. */
     void sendInvoice(SalesOrder order, Customer customer,
                      QuoteDocumentRenderer.Document document, String personalMessage,
-                     String paymentSentence);
+                     String paymentSentence, Summary summary);
 
     /** Tells the customer the quote is withdrawn; the portal link shows the same. */
     void sendCancellation(SalesOrder order, Customer customer, String portalUrl, String message);
