@@ -6025,3 +6025,16 @@ New translations use the main Inbox model (Claude Opus 5.5) without a provider f
 This includes streaming, templates, multilingual writing and automatic readings requesting Dutch text.
 The per-user translation limits and automatic reading budget are unchanged. Existing saved translations
 stay in place. Search, agenda previews and automatic readings without translation keep the fast model.
+
+## Pakbon zonder pallets + vracht deels crediteren (2026-12-15)
+
+- **`GET /{id}/packing-slip?layout=plain`** (`SalesPdfOptions.packingSlipPlain`): `QuoteService.packingSlip` takes no units, so
+  every product comes once in the one list ("Inhoud", or "Losse dozen" on loose cartons); totals as on the other forms.
+  `PdfQuoteRenderer.onFewestPages` renders it at density 0 (as always), then 1 and 2 (smaller photos, name and spec on one
+  line) and 3 (no photos) until it is one page; a longer list takes the roomiest setting with the fewest pages. The body
+  class is `tight fit-n` in both templates; the other layouts always print density 0.
+- **Freight on a credit note in parts**: `CreditNoteRequest.freightEur` (excl. VAT; null = everything left, what an older
+  client sends). The credited part is the sum of the live credit notes' lines named `FREIGHT_CREDIT_PREFIX + number`
+  (`freightCredited`), so several credit notes can each give back a part; over what is left is a 409 at creation and on
+  every save of the concept (`validateCreditNoteForSave`). The proposal adds `freightCreditedEur`; `freightAlreadyCredited`
+  now means nothing is left.

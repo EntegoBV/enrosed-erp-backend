@@ -242,7 +242,8 @@ public class QuoteService {
         boolean kar = order.onKar();
         java.util.Map<String, String> text = be.enrosed.shared.DocumentText.of(language);
         String karType = kar ? text.get("karType") : null;
-        java.util.List<SlipUnit> units = slipUnits(order);
+        /* "Zonder pallets": nothing is on a pallet, so every product comes once, in the one list below. */
+        java.util.List<SlipUnit> units = options.packingSlipPlain() ? java.util.List.of() : slipUnits(order);
         for (int i = 0; i < units.size(); i++) {
             SlipUnit unit = units.get(i);
             java.util.List<QuoteDocumentRenderer.PackingItem> items = new java.util.ArrayList<>();

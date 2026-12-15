@@ -875,7 +875,8 @@ public class SalesOrderResource {
     /**
      * The packing slip: the laadindeling, else the hand pallets, else the automatic pallets, plain lines when
      * nothing goes on pallets; {@code design=v2} prints its second design, {@code layout=per-pallet} an overview
-     * and then a page per pallet (any other value: one grouped pakbon).
+     * and then a page per pallet, {@code layout=plain} one list without pallets, on one page while it fits (any
+     * other value: one grouped pakbon).
      */
     @GET
     @Path("/{id}/packing-slip")
@@ -888,9 +889,11 @@ public class SalesOrderResource {
                                 @QueryParam("design") String design,
                                 @QueryParam("layout") String layout,
                                 @QueryParam("language") String language) {
+        boolean v2 = "v2".equalsIgnoreCase(design);
+        String form = layout == null ? "" : layout.strip();
         QuoteDocumentRenderer.Document document = quotes.packingSlip(id,
-                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design),
-                        "per-pallet".equalsIgnoreCase(layout == null ? null : layout.strip())),
+                "plain".equalsIgnoreCase(form) ? SalesPdfOptions.forPlainPackingSlip(showOuterCarton, showBarcode, v2)
+                        : SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, v2, "per-pallet".equalsIgnoreCase(form)),
                 language == null || language.isBlank() ? null : Language.of(language));
         return Response.ok(document.content())
                 .header("Content-Disposition", "inline; filename=" + document.filename())

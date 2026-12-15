@@ -852,10 +852,43 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     public Document packingSlip(PackingSlip slip, SalesPdfOptions requestedOptions) {
         SalesPdfOptions options = requestedOptions == null
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
-        String html = packingSlipHtml(slip, options);
-        byte[] pdf = options.packingSlipV2() ? brandFonts.render(html) : fonts.render(html);
+        byte[] pdf = options.packingSlipPlain() ? onFewestPages(slip, options) : packingSlipPdf(slip, options, 0);
         return new Document(fileSafe(slip.order().number()) + "-pakbon.pdf", pdf,
                 "application/pdf");
+    }
+
+    /** How tightly the pakbon without pallets may be set: 0 as always, 1 and 2 with smaller photos, 3 without any. */
+    private static final int TIGHTEST_SLIP = 3;
+
+    /**
+     * The pakbon without pallets belongs on one page (2026-12-15): it is set as always while that fits, else
+     * tighter. A list too long for one page even then takes the roomiest setting with the fewest pages.
+     */
+    private byte[] onFewestPages(PackingSlip slip, SalesPdfOptions options) {
+        byte[] best = null;
+        int fewest = Integer.MAX_VALUE;
+        for (int density = 0; density <= TIGHTEST_SLIP && fewest > 1; density++) {
+            byte[] pdf = packingSlipPdf(slip, options, density);
+            int pages = pageCount(pdf);
+            if (pages < fewest) {
+                best = pdf;
+                fewest = pages;
+            }
+        }
+        return best;
+    }
+
+    private byte[] packingSlipPdf(PackingSlip slip, SalesPdfOptions options, int density) {
+        String html = packingSlipHtml(slip, options, density);
+        return options.packingSlipV2() ? brandFonts.render(html) : fonts.render(html);
+    }
+
+    private static int pageCount(byte[] pdf) {
+        try (org.apache.pdfbox.pdmodel.PDDocument document = org.apache.pdfbox.Loader.loadPDF(pdf)) {
+            return document.getNumberOfPages();
+        } catch (java.io.IOException unreadable) {
+            throw new java.io.UncheckedIOException(unreadable);
+        }
     }
 
     /** Package-visible so the locale contract can be tested before PDF conversion. */
@@ -865,6 +898,10 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
 
     /** Package-visible so optional product-data output remains independently testable. */
     String packingSlipHtml(PackingSlip slip, SalesPdfOptions requestedOptions) {
+        return packingSlipHtml(slip, requestedOptions, 0);
+    }
+
+    private String packingSlipHtml(PackingSlip slip, SalesPdfOptions requestedOptions, int density) {
         SalesPdfOptions options = requestedOptions == null
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
         Language slipLanguage = slip.slipLanguage();
@@ -883,10 +920,12 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 /* "Per pallet een blad": an overview, then a page per pallet; without any pallet the usual slip. */
                 .data("perPallet", options.packingSlipPerPallet() && slip.pallets() != null && !slip.pallets().isEmpty())
                 .data("onlyThisUnit", text.get(kar ? "onlyThisKar" : "onlyThisPallet"))
+                /* The body classes of the one-page list: none as always, else "tight" and its step. */
+                .data("fit", density == 0 ? "" : "tight fit-" + density)
                 .data("showOuterCarton", options.showOuterCarton())
                 .data("showBarcode", options.showBarcode())
                 /* v2 prints a small photo per line: the product's sales photo, the one the quote shows. */
-                .data("photos", options.packingSlipV2() ? packingPhotos(slip) : Map.of())
+                .data("photos", options.packingSlipV2() && density < TIGHTEST_SLIP ? packingPhotos(slip) : Map.of())
                 .render();
     }
 
