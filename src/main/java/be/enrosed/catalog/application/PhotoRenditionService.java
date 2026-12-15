@@ -14,6 +14,7 @@ import javax.imageio.stream.ImageOutputStream;
 import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -56,11 +57,25 @@ public class PhotoRenditionService {
         return render(source, 1280);
     }
 
+    /**
+     * The ERP's own small/medium copy (PhotoDeliveryService, 2026-12-15): as {@link #render(ValidatedPhoto, int)},
+     * except that a JPEG with an EXIF turn is turned upright and made small instead of being served as the whole
+     * original. Every other photo gets exactly the bytes of {@link #small}/{@link #medium}. The website and the
+     * catalogue keep {@link #small}.
+     */
+    public Rendition upright(ValidatedPhoto source, int maxWidth) {
+        return render(source, maxWidth, JPEG_QUALITY, false, true);
+    }
+
     private Rendition render(ValidatedPhoto source, int maxWidth) {
         return render(source, maxWidth, JPEG_QUALITY, false);
     }
 
     private Rendition render(ValidatedPhoto source, int maxWidth, float quality, boolean recompress) {
+        return render(source, maxWidth, quality, recompress, false);
+    }
+
+    private Rendition render(ValidatedPhoto source, int maxWidth, float quality, boolean recompress, boolean turnUpright) {
         if (source == null || source.bytes() == null || source.bytes().length == 0) {
             throw invalid("De kleine fotoversie kon niet worden gemaakt");
         }
@@ -84,16 +99,22 @@ public class PhotoRenditionService {
                             frameCount > 1 ? ReuseReason.ANIMATED
                                     : ReuseReason.FRAME_COUNT_UNKNOWN);
                 }
+                int orientation = 1;
                 if ("image/jpeg".equals(source.contentType())) {
-                    int orientation = jpegExifOrientation(source.bytes());
-                    if (orientation != 1) {
+                    orientation = jpegExifOrientation(source.bytes());
+                    boolean turnable = turnUpright && orientation >= 2 && orientation <= 8;
+                    if (orientation != 1 && !turnable) {
                         return original(source, width, height, ReuseReason.JPEG_ORIENTATION);
                     }
                 }
 
                 BufferedImage decoded = reader.read(0);
                 if (decoded == null) throw invalid("De foto kon niet worden gedecodeerd");
-                BufferedImage scaled = scale(decoded, maxWidth);
+                /* Upright first fixes the width the browser sees; a turn of 5..8 swaps width and height. */
+                BufferedImage scaled = orientation == 1 ? scale(decoded, maxWidth)
+                        : orient(scale(decoded, orientation >= 5
+                                ? Math.max(1, (int) Math.round(maxWidth * (double) decoded.getWidth() / decoded.getHeight()))
+                                : maxWidth), orientation);
                 boolean alpha = decoded.getColorModel().hasAlpha();
                 String contentType = alpha ? "image/png" : "image/jpeg";
                 byte[] bytes = alpha ? png(scaled) : jpeg(scaled, quality);
@@ -166,6 +187,34 @@ public class PhotoRenditionService {
             graphics.setRenderingHint(RenderingHints.KEY_COLOR_RENDERING,
                     RenderingHints.VALUE_COLOR_RENDER_QUALITY);
             graphics.drawImage(source, 0, 0, width, height, null);
+        } finally {
+            graphics.dispose();
+        }
+        return target;
+    }
+
+    /** Turned and mirrored as EXIF orientation 2..8 says, as a browser shows the original (as MailThumbs.orient). */
+    static BufferedImage orient(BufferedImage source, int orientation) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        boolean swap = orientation >= 5;
+        AffineTransform turn = new AffineTransform();
+        switch (orientation) {
+            case 2 -> { turn.translate(width, 0); turn.scale(-1, 1); }
+            case 3 -> { turn.translate(width, height); turn.rotate(Math.PI); }
+            case 4 -> { turn.translate(0, height); turn.scale(1, -1); }
+            case 5 -> { turn.rotate(Math.PI / 2); turn.scale(1, -1); }
+            case 6 -> { turn.translate(height, 0); turn.rotate(Math.PI / 2); }
+            case 7 -> { turn.scale(-1, 1); turn.translate(-height, 0); turn.translate(0, width); turn.rotate(3 * Math.PI / 2); }
+            case 8 -> { turn.translate(0, width); turn.rotate(3 * Math.PI / 2); }
+            default -> { return source; }
+        }
+        BufferedImage target = new BufferedImage(swap ? height : width, swap ? width : height,
+                source.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = target.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+            graphics.drawImage(source, turn, null);
         } finally {
             graphics.dispose();
         }

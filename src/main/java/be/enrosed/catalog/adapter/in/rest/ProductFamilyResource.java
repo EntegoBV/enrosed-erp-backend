@@ -771,10 +771,11 @@ public class ProductFamilyResource {
 
     @GET @Path("/{id}/images/{imageId}/{rendition}") @Produces(MediaType.WILDCARD)
     public Response image(@PathParam("id") long id, @PathParam("imageId") long imageId,
-                          @PathParam("rendition") String rendition) {
+                          @PathParam("rendition") String rendition,
+                          @HeaderParam("If-None-Match") String ifNoneMatch) {
         ProductFamilyPhotoEntity photo = photo(family(id), imageId);
         if ("medium".equals(rendition)) {
-            return deliveryResponse(photoDelivery.render(familyPhotoSource(photo), "medium", null, null));
+            return deliveryResponse(photoDelivery.render(familyPhotoSource(photo), "medium", null, null), ifNoneMatch);
         }
         boolean small = "small".equalsIgnoreCase(rendition);
         if (!small && !"large".equalsIgnoreCase(rendition) && !"original".equalsIgnoreCase(rendition)) {
@@ -782,8 +783,14 @@ public class ProductFamilyResource {
         }
         String key = small ? photo.smallStorageKey : photo.largeStorageKey;
         String type = small ? photo.smallContentType : photo.largeContentType;
+        /* A stored file never changes under its key: its checksum (or key) answers a repeat without a read. */
+        String sha = small ? photo.smallSha256 : photo.largeSha256;
+        String etag = "\"" + (sha == null || sha.isBlank() ? key : sha) + "\"";
+        if (be.enrosed.shared.http.EntityTags.matches(ifNoneMatch, etag)) {
+            return Response.notModified().header("Cache-Control", "private, max-age=60").header("ETag", etag).build();
+        }
         return PhotoResponses.inline(photoStorage.read(key), type, photo.originalFilename)
-                .header("Cache-Control", "private, max-age=60").build();
+                .header("Cache-Control", "private, max-age=60").header("ETag", etag).build();
     }
 
     @GET @Path("/{id}/images/{imageId}/renditions")
@@ -800,9 +807,10 @@ public class ProductFamilyResource {
 
     @GET @Path("/{id}/images/{imageId}/custom") @Produces(MediaType.WILDCARD)
     public Response customImage(@PathParam("id") long id, @PathParam("imageId") long imageId,
-                                @QueryParam("width") Integer width, @QueryParam("quality") Integer quality) {
+                                @QueryParam("width") Integer width, @QueryParam("quality") Integer quality,
+                                @HeaderParam("If-None-Match") String ifNoneMatch) {
         ProductFamilyPhotoEntity photo = photo(family(id), imageId);
-        return deliveryResponse(photoDelivery.render(familyPhotoSource(photo), "custom", width, quality));
+        return deliveryResponse(photoDelivery.render(familyPhotoSource(photo), "custom", width, quality), ifNoneMatch);
     }
 
     private be.enrosed.catalog.application.PhotoDeliveryService.Source familyPhotoSource(
@@ -812,11 +820,16 @@ public class ProductFamilyResource {
                 photo.largeWidthPx, photo.largeHeightPx, () -> photoStorage.read(photo.largeStorageKey));
     }
 
-    private static Response deliveryResponse(be.enrosed.catalog.application.PhotoRenditionService.Rendition image) {
+    private static Response deliveryResponse(be.enrosed.catalog.application.PhotoRenditionService.Rendition image,
+                                             String ifNoneMatch) {
+        String etag = "\"" + image.sha256() + "\"";
+        if (be.enrosed.shared.http.EntityTags.matches(ifNoneMatch, etag)) {
+            return Response.notModified().header("Cache-Control", "private, max-age=86400").header("ETag", etag).build();
+        }
         return PhotoResponses.inline(new java.io.ByteArrayInputStream(image.bytes()),
                         image.contentType(), image.filename())
                 .header("Cache-Control", "private, max-age=86400")
-                .header("ETag", "\"" + image.sha256() + "\"").build();
+                .header("ETag", etag).build();
     }
 
     private void applyEditable(

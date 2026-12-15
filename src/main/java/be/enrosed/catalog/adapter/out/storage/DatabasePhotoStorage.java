@@ -94,6 +94,9 @@ public class DatabasePhotoStorage implements PhotoStorage {
     @Override
     @Transactional
     public void delete(String storageKey) {
+        /* The stored small copies of a photo go with it (PhotoRenditionEntity). */
+        blobs.getEntityManager().createQuery("delete from PhotoRenditionEntity r where r.sourceKey = :key")
+                .setParameter("key", storageKey).executeUpdate();
         blobs.deleteById(storageKey);
     }
 
