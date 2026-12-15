@@ -306,15 +306,13 @@ public class InboxAi {
             startFast(me, "Dat waren veel AI-vragen in een uur. Probeer het straks opnieuw.");
             Prompt prompt = QuarkusTransaction.requiringNew().call(() -> rewritePrompt(threadId, me, notes, ask));
             TextAnswer answer = openShaped(translation(), "rewrite-" + ask.task().toLowerCase(Locale.ROOT), threadId, prompt,
-                    Version.class, MAX_TOKENS);
+                    StreamedVersion.class, MAX_TOKENS);
             return draftLines(answer, prompt, () -> { });
         }
         String me = start();
         try {
             Prompt prompt = QuarkusTransaction.requiringNew().call(() -> draftPrompt(threadId, me, notes, ask));
-            /* Today's choices keep today's answer shape (its field descriptions); both read back as a Version. */
-            TextAnswer answer = ask.today() ? openShaped(translation(), "draft", threadId, prompt, Draft.class, MAX_TOKENS)
-                    : openShaped(translation(), "draft", threadId, prompt, Version.class, MAX_TOKENS);
+            TextAnswer answer = openShaped(translation(), "draft", threadId, prompt, StreamedVersion.class, MAX_TOKENS);
             return draftLines(answer, prompt, () -> busy.remove(me));
         } catch (RuntimeException failure) {
             busy.remove(me);
@@ -333,7 +331,8 @@ public class InboxAi {
                 }
                 Version version;
                 try {
-                    version = json.readValue(answer.finish(), Version.class);
+                    StreamedVersion read = json.readValue(answer.finish(), StreamedVersion.class);
+                    version = new Version(read.reply(), read.replyLanguage(), read.replyDutch());
                 } catch (com.fasterxml.jackson.core.JsonProcessingException unreadable) {
                     LOG.warnf("Inbox AI: a streamed draft could not be read (%s)", unreadable.getClass().getSimpleName());
                     throw new Failed(Failed.Kind.OTHER, "Het antwoord van Claude was niet leesbaar. Probeer het opnieuw.");
@@ -349,6 +348,18 @@ public class InboxAi {
             }
         };
     }
+
+    /**
+     * A Version for a stream. The schema lists its fields alphabetically and the model writes them in that order, so the
+     * names put the reply first: its words show while the Dutch reading is still to come.
+     */
+    public record StreamedVersion(
+            @JsonPropertyDescription("The text as plain text, in the language the instructions ask for: no subject line, no signature, no markdown.")
+            String reply,
+            @JsonPropertyDescription("The same text in Dutch, so the colleague can check it before sending. An empty string when the text is already in Dutch.")
+            String replyDutch,
+            @JsonPropertyDescription("Two-letter ISO 639-1 code of the language the text is written in, lower case, for example nl, fr, en, de.")
+            String replyLanguage) {}
 
     /**
      * Picks the value of one top-level string field out of JSON that arrives in pieces, decoded, as it comes: the
