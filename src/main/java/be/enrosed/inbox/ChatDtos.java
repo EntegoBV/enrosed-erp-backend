@@ -35,7 +35,9 @@ public final class ChatDtos {
                           boolean hasAttachments, LocalDate reminderOn, String assignee, String assigneeName,
                           String language, boolean urgent, String topic, String scope, String preview, String initials,
                           int hue, String previewKind, @JsonUnwrapped OutboxDtos.RowSend send,
-                          @JsonUnwrapped ChatFastDtos.RowFast fast) {}
+                          @JsonUnwrapped ChatFastDtos.RowFast fast,
+                          /* 2026-12-15, capability "categories": tags and hit (ChatSortDtos.RowSort). */
+                          @JsonUnwrapped ChatSortDtos.RowSort sort) {}
 
     /** A mail found by its text. scope: "people" when its conversation is with people, else "notifications". */
     public record ChatHit(long messageId, String chatKey, String chatName, String subject, String excerpt,

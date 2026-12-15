@@ -31,7 +31,9 @@ public final class ChatFastDtos {
      * How many rows GET /chats answers in all for each scope and filter, over every mailbox the caller sees: all is
      * filter ALL (not Afgehandeld); unread and starred count Afgehandeld chats too, as their filters do.
      */
-    public record ChatCounts(PeopleCounts people, NoticeCounts notifications) {}
+    public record ChatCounts(PeopleCounts people, NoticeCounts notifications,
+                             /* 2026-12-15, capability "categories": null while it is off. */
+                             ChatSortDtos.CategoryCounts categories) {}
 
     public record PeopleCounts(long all, long unread, long toAnswer, long starred, long archived) {}
 

@@ -24,10 +24,19 @@ public class InboxMaintenanceResource {
 
     private final InboxCleanBackfill clean;
     private final InboxLegsRefile refile;
+    private final MailSortPass sort;
 
-    public InboxMaintenanceResource(InboxCleanBackfill clean, InboxLegsRefile refile) {
+    public InboxMaintenanceResource(InboxCleanBackfill clean, InboxLegsRefile refile, MailSortPass sort) {
         this.clean = clean;
         this.refile = refile;
+        this.sort = sort;
+    }
+
+    /** 2026-12-15: the sort pass by hand (MailSortPass), until nothing waits: sorted, still waiting, milliseconds. */
+    @POST
+    @Path("/sort")
+    public MailSortPass.Done sort() {
+        return sort.run();
     }
 
     /** limit: how many stored bodies to split again now (default: one batch of INBOX_CLEAN_BACKFILL_BATCH). */

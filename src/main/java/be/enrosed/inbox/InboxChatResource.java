@@ -45,15 +45,18 @@ public class InboxChatResource {
     private final FileSearch allFiles;
     /* UX round 3 (2026-12-11): chats selected and moved to Gmail's Trash or Spam. */
     private final ChatBulk bulk;
+    /* 2026-12-15, categories: the bills (Betalingen). */
+    private final MailBills bills;
 
     public InboxChatResource(InboxChats chats, ObjectMapper json, ChatSearch search, ChatFiles files, FileSearch allFiles,
-                             ChatBulk bulk) {
+                             ChatBulk bulk, MailBills bills) {
         this.chats = chats;
         this.json = json;
         this.search = search;
         this.files = files;
         this.allFiles = allFiles;
         this.bulk = bulk;
+        this.bills = bills;
     }
 
     /**
@@ -103,12 +106,34 @@ public class InboxChatResource {
                          @QueryParam("limit") Integer limit, @QueryParam("withNotices") Boolean withNotices,
                          @QueryParam("withPinned") Boolean withPinned, @QueryParam("stamp") String stamp,
                          @QueryParam("after") String after, @QueryParam("before") String before,
-                         @QueryParam("direction") String direction, @Context UriInfo uri) {
+                         @QueryParam("direction") String direction, @QueryParam("category") String category,
+                         @QueryParam("state") String state, @Context UriInfo uri) {
         /* UX round (be-contract.md 13.4): after / before limit the mails found by q to that period, nothing else. */
         /* Fix round: direction (IN, OUT) limits them to what they sent us or what we sent them. */
-        ChatPage page = chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices, withPinned, after, before, direction);
+        /* 2026-12-15 (CONTRACT-MAIL.md 3): category and state, with the capability "categories". */
+        ChatPage page = chats.list(scope, filter, kind, mailboxId, q, cursor, limit, withNotices, withPinned, after, before, direction,
+                category, state);
         return stamped(page, asked(stamp, uri), digest -> new ChatPage(page.items(), page.nextCursor(), page.hits(), page.notices(),
                 page.pinned(), digest));
+    }
+
+    /**
+     * 2026-12-15 (capability "categories", CONTRACT-MAIL.md 4): the bills, one row per bill, newest first. state open
+     * (default) or done; stamp as on /chats.
+     */
+    @GET
+    @Path("/bills")
+    public Response bills(@QueryParam("state") String state, @QueryParam("cursor") String cursor,
+                          @QueryParam("limit") Integer limit, @QueryParam("stamp") String stamp, @Context UriInfo uri) {
+        ChatSortDtos.BillPage page = bills.page(state, cursor, limit);
+        return stamped(page, asked(stamp, uri), digest -> new ChatSortDtos.BillPage(page.items(), page.nextCursor(), page.open(), digest));
+    }
+
+    /** Ticks bills off or back on, by mails or by age (CONTRACT-MAIL.md 4). */
+    @POST
+    @Path("/bills/done")
+    public Response billsDone(ChatSortDtos.BillsDoneInput input) {
+        return InboxResource.noStore(bills.done(input));
     }
 
     /**
