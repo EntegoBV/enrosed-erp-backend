@@ -49,7 +49,7 @@ public final class MailSort {
         return Pattern.compile("(?<![\\p{L}\\p{N}])(?:" + alternatives + ")(?![\\p{L}\\p{N}])", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
-    private static final String INVOICE = "(?:e-?|transport|container|vracht|inkoop|eind|slot|voorschot|verzamel|pro[ -]?forma ?)?factu(?:ur|ren)"
+    private static final String INVOICE = "(?:e-?|pro[ -]?forma ?|\\p{L}{2,14})?factu(?:ur|ren)"
             + "|(?:pro[ -]?forma )?invoices?|factures?|(?:ab)?rechnung(?:en)?|fattura|factura|fatura|pro[ -]?forma";
     private static final Pattern REPLY = Pattern.compile("^\\s*(?:re|aw|antw|sv|r|r[ée]f)\\s*(?:\\[\\d+])?\\s*:", Pattern.CASE_INSENSITIVE);
     private static final Pattern MARKS = Pattern.compile("^(?:\\s*(?:re|aw|antw|sv|r|r[ée]f|fw|fwd|wg|tr|rv|doorst\\.?)\\s*(?:\\[\\d+])?\\s*:)+\\s*", Pattern.CASE_INSENSITIVE);
@@ -67,8 +67,11 @@ public final class MailSort {
     private static final Pattern ANNOUNCED = words("(?:attached|enclosed|herewith|bijgevoegd|bijgesloten|bijlage|hierbij|hiermee|ci-joint|en annexe|anbei|im anhang|find)[^.!?\\n]{0,60}(?:" + INVOICE + ")"
             + "|(?:" + INVOICE + ")[^.!?\\n]{0,40}(?:attached|enclosed|bijgevoegd|in (?:de )?bijlage|ci-jointe?|im anhang)");
     private static final Pattern REMINDER = words("betal(?:ings|)herinnering|betaalherinnering|aanmaning|ingebrekestelling|(?:herinnering|reminder|rappel)[^.!?\\n]{0,30}(?:" + INVOICE + "|payment|betaling|paiement)"
+            + "|(?:nog geen|geen) betaling [^.!?\\n]{0,60}(?:ontvangen|ontvangst|binnen)|nog (?:niet|steeds niet) (?:betaald|voldaan)|wanneer [^.!?\\n]{0,40}(?:betaald|voldaan|betaling)"
+            + "|(?:not|n't) (?:yet )?received [^.!?\\n]{0,40}payment|(?:still|remains?) (?:unpaid|outstanding)|noch (?:nicht|keine[nr]?) [^.!?\\n]{0,50}(?:bezahlt|beglichen|zahlung|eingegangen)|pas encore re[çc]u [^.!?\\n]{0,40}(?:paiement|r[èe]glement)"
             + "|payment reminder|overdue|achterstallig\\p{L}*|rappel de paiement|zahlungserinnerung|mahnung");
-    private static final Pattern PAY_US = words("betaalverzoek|openstaande? (?:saldo|bedrag|post(?:en)?|factu(?:ur|ren))|te betalen (?:v[oó]+r|binnen|bedrag|uiterlijk|op)"
+    private static final Pattern PAY_US = words("betaalverzoek|betaalbericht|aanslagbiljet|premienota|te betalen ?:|(?:u|jullie) (?:moet|moeten|dient|dienen) [^!?\\n]{0,50}(?:te )?betalen"
+            + "|you (?:must|need to|have to) pay|vous devez (?:r[ée]gler|payer)|sie m[üu]ssen [^!?\\n]{0,50}(?:be)?zahlen|openstaande? (?:saldo|bedrag|post(?:en)?|factu(?:ur|ren))|te betalen (?:v[oó]+r|binnen|bedrag|uiterlijk|op)"
             + "|(?:gelieve|graag|verzoek\\p{L}*|vragen)[^.!?\\n]{0,70}(?:te betalen|te voldoen|over te (?:maken|schrijven)|overmaken|betaling (?:van|binnen|uit))"
             + "|due (?:for payment|within|on|by)|payment (?:request|is due|due)|(?:amount|balance|total) due|please (?:pay|arrange|make|transfer|proceed with|settle)[^.!?\\n]{0,40}(?:payment|deposit|balance|invoice|amount)"
             + "|pay (?:the|your) (?:deposit|balance|invoice)|(?:deposit|balance|30%|70%) (?:payment|invoice)[^.!?\\n]{0,40}(?:due|needed|required|before|so (?:that )?we)"
@@ -77,8 +80,14 @@ public final class MailSort {
     private static final Pattern CREDIT = words("credit[ -]*(?:nota|note|memo|factuur)\\p{L}*|kredietnota\\p{L}*|note de cr[ée]dit|avoir n[°ºo]|gutschrift");
     /** Money that already moved: a receipt, a confirmation, a direct debit. Not something to pay. */
     private static final Pattern PAID = words("(?:payment|order|your) receipt|receipt (?:from|for)|kwitantie|ontvangstbewijs|betaal(?:bevestiging|bewijs)|(?:we hebben |wij hebben )?(?:je|uw|jouw) betaling (?:is |goed |hebben )?(?:ontvangen|gelukt|geslaagd|verwerkt)"
-            + "|betaling (?:is )?(?:ontvangen|gelukt|geslaagd)|(?<!(?:once|after|upon|when|until|zodra|nadat|na|send us the|stuur ons de|send the) )payment (?:received|confirmation|successful|was successful|has been received)|thank(?:s| you) for your payment|bedankt voor (?:je|uw) betaling|invoice (?:is |was |has been )?paid|factuur (?:is )?(?:al )?(?:betaald|voldaan)"
+            + "|betaling (?:is )?(?:ontvangen|gelukt|geslaagd)|(?<!(?:once|after|upon|when|until|zodra|nadat|na|send us the|stuur ons de|send the) )payment (?:received|confirmation|successful|was successful|has been received)|thank(?:s| you) for your payment|bedankt voor (?:je|uw) betaling|invoice (?:is |was |has been )?paid|factuur (?:is|werd) (?:al |reeds |intussen )?(?:betaald|voldaan)|factuur reeds (?:betaald|voldaan)"
             + "|(?:is|werd|wordt) (?:al )?automatisch (?:betaald|afgeschreven|ge[ïi]nd|ge[ïi]ncasseerd)|automatische incasso|via domicili[ëe]ring|direct debit|(?:will be|was|has been) (?:automatically )?charged|nothing (?:to pay|is due)|geen betaling nodig|payout|uitbetaling|re[çc]u de paiement|zahlungsbest[äa]tigung|zahlungseingang");
+    /** The sender takes the money himself. Said as a fact: an offer to set it up ("betaal via automatische incasso", "als u ...") is no such word. */
+    private static final Pattern COLLECTED = words("(?:wordt|worden|zal|zullen|is|werd) [^.!?\\n]{0,60}automatisch [^.!?\\n]{0,50}(?:afgeschreven|ge[ïi]ncasseerd|ge[ïi]nd)"
+            + "|(?:will be|is|was|has been) (?:automatically (?:charged|collected|debited)|(?:charged|collected|debited) automatically)|sera (?:automatiquement )?pr[ée]lev[ée]e? (?:automatiquement )?|wird [^.!?\\n]{0,40}automatisch [^.!?\\n]{0,40}(?:abgebucht|eingezogen)");
+    private static final Pattern CONDITION = words("als|indien|wanneer|tenzij|if|unless|when|si|wenn|falls");
+    /** Reading matter about invoices, no invoice. */
+    private static final Pattern READING = words("tips?|webinar|nieuwsbrief|newsletter|blog|whitepaper|e-?facturatie|e-?invoicing");
     /** They ask us for an invoice, or customs asks for our resale invoices. */
     private static final Pattern WANTS_OURS = words("factuur(?:aanvraag|verzoek)|doorlever(?:ings)?[ -]?factu(?:ur|ren)|doorverkoop[ -]?factu(?:ur|ren)"
             + "|(?:kun|kunt|kunnen|kan|zou|zouden|willen|mogen|stuur|vraag|ontvang\\p{L}*|bezorg)[^.!?\\n]{0,50}factu(?:ur|ren)[^.!?\\n]{0,20}(?:ontvangen|opsturen|sturen|bezorgen|mailen|krijgen)"
@@ -99,7 +108,7 @@ public final class MailSort {
             + "|(?:wij|we|ik) (?:willen|wil|zouden|zou) (?:graag )?[^.!?\\n]{0,60}(?:bestellen|inkopen|afnemen|verkopen)|(?:graag|kunt u|kan je|kunnen jullie)[^.!?\\n]{0,60}(?:offerte|prijsopgave|prijslijst|prijzen|catalogus)|interested in (?:buying|ordering|your products|becoming)|demande de devis|devis pour");
     private static final Pattern BUYER_WORDS = words("offerte|prijs(?:lijst|opgave|info)?|interesse|reseller|wholesale|quote|quotation|catalog(?:ue|us)?|verdeler|revendeur|devis|wederverkoper|inkoopprijzen|dealer|tarifs?");
     private static final Pattern PROMOTION = words("new arrivals?|our latest collection|we (?:are (?:a |an )?(?:\\p{L}+ ){0,2}|specialize in (?:\\p{L}+ ){0,2})(?:manufacturer|factory|supplier)|nieuwsbrief|unsubscribe|uitschrijven|onze nieuwe collectie");
-    private static final Pattern OFFERS_US = words("(?:hierbij|bijgevoegd|in (?:de )?bijlage|attached|find|anbei|ci-joint)[^.!?\\n]{0,40}(?:onze|our|unser\\p{L}*|notre) (?:\\p{L}+ )?(?:offerte|quotation|quote|offer|prijsopgave|angebot|devis|rates?|tarieven)|our (?:best )?(?:rates?|offer|quotation|quote) (?:is|for|to)|wij bieden u|leverancier .{0,55}(?:meldt|presenteert|biedt|introduceert|promoot)");
+    private static final Pattern OFFERS_US = words("(?:hierbij|bijgevoegd|in (?:de )?bijlage|attached|find|anbei|ci-joint)[^.!?\\n]{0,40}(?:onze|our|unser\\p{L}*|notre) (?:\\p{L}+ )?(?:offerte|quotation|quote|offer|prijsopgave|angebot|devis|rates?|tarieven)|(?:in (?:de )?bijlage|bijgaand|hierbij|attached)[^.!?\\n]{0,30}(?:uw|je|jullie|your) (?:offerte|prijsopgave|quote|quotation)|(?:interesse|interest) in (?:onze|ons|our)|our (?:best )?(?:rates?|offer|quotation|quote) (?:is|for|to)|wij bieden u|leverancier .{0,55}(?:meldt|presenteert|biedt|introduceert|promoot)");
 
     public static Sorted sort(Mail mail) {
         String subject = clean(mail.subject(), 500);
@@ -138,6 +147,8 @@ public final class MailSort {
                     || (!reminder && (found(PAID, head) || (!invoiceFile && !asksUs && found(PAID, text))))
                     || (!invoiceFile && !reminder && !asksUs && (found(WANTS_OURS, head) || found(WANTS_OURS, text)))
                     || (bill == ASKS && found(CREDIT, text) && !reminder)
+                    || (!reminder && !asksUs && collected(text))
+                    || (bill == ASKS && reference == null && !reminder && !asksUs && found(READING, head))
                     || (!reminder && !asksUs && !invoiceFile && found(SHIP_PAPERS, head + "\n" + names))
                     || (!reminder && !asksUs && (found(FOR_INFO, head + "\n" + names) || found(FOR_INFO_TEXT, text)));
             if (out) bill = 0;
@@ -145,13 +156,27 @@ public final class MailSort {
 
         int ask = 0;
         if (bill == 0 && !sender && !mail.automated()) {
-            String all = head + "\n" + text;
+            /* The subject of an answer is the first writer's: often our own "Offerteaanvraag" to a carrier. */
+            String all = (reply ? "" : head + "\n") + text;
             boolean buying = found(BUYING, all);
             if (buying) ask = 2;
             else if (!topics.contains(CONTAINERS) && !found(OFFERS_US, all) && !found(PROMOTION, all) && !found(NAMES_INVOICE, all) && found(BUYER_WORDS, all)) ask = 1;
-            if (ask > 0 && found(OFFERS_US, all) && !found(BUYING, head)) ask = 0;
+            if (ask > 0 && found(OFFERS_US, all) && (reply || !found(BUYING, head))) ask = 0;
         }
         return new Sorted(topics, bill, ask, bill > 0 && reminder, bill == 0 ? null : reference, bill == 0 ? null : amount(text));
+    }
+
+    /** A sentence says the money is taken automatically, without a condition in it. */
+    private static boolean collected(String text) {
+        Matcher matcher = COLLECTED.matcher(text);
+        while (matcher.find()) {
+            int from = matcher.start();
+            while (from > 0 && ".!?\n".indexOf(text.charAt(from - 1)) < 0) from--;
+            int to = matcher.end();
+            while (to < text.length() && ".!?\n".indexOf(text.charAt(to)) < 0) to++;
+            if (!found(CONDITION, text.substring(from, to))) return true;
+        }
+        return false;
     }
 
     private static boolean found(Pattern pattern, String text) {
@@ -173,7 +198,7 @@ public final class MailSort {
     /* ------------------------------------------------------------------ the number and the amount (mail-suggestion.ts) */
 
     private static final Pattern LIST = Pattern.compile("\\d{3,16} *(?:, |[;&+]| en | and | / ) *\\d{3}", Pattern.CASE_INSENSITIVE);
-    private static final Pattern LABELLED = Pattern.compile("(?<![\\p{L}\\p{N}])(?:(?:transport|container|vracht|inkoop|eind|slot|voorschot)?factuur|invoice|rechnung|facture|factura|fattura|pro[ -]?forma(?: ?factuur| invoice)?)"
+    private static final Pattern LABELLED = Pattern.compile("(?<![\\p{L}\\p{N}])(?:(?:\\p{L}{2,14})?factuur|invoice|rechnung|facture|factura|fattura|pro[ -]?forma(?: ?factuur| invoice)?)"
             + "(?:[ -]*(?:nr|no|num[mb]er|nummer|n[°ºo]|#)\\.?)?[ :#._-]{0,4}((?:[a-z]{1,5}[-/ ]?)?\\d{3,16}(?:[-/.]\\d{1,10}){0,2})(?![\\d\\p{L}]|[.,]\\d| *(?:eur|usd|gbp|€|£|\\$))", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern CODED = Pattern.compile("(?<![\\p{L}\\p{N}])((?:inv|fa|fac|ft|f)[-/ _]?\\d{2,12}(?:[-/.]\\d{1,10}){0,2})(?![\\d\\p{L}])", Pattern.CASE_INSENSITIVE);
 

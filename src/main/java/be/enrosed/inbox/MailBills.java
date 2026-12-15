@@ -94,10 +94,15 @@ public class MailBills {
         Set<String> hidden = HiddenSendersResource.of(em, me);
         Map<String, List<Mail>> byKey = new LinkedHashMap<>();
         Set<Long> billMails = new HashSet<>();
+        /* The same number in one conversation is one bill, also when the invoice came from an invoicing platform and the
+           reminder from the company itself: the newest mail's key stands for both, so a tick holds until a newer mail. */
+        Map<String, String> inThread = new HashMap<>();
         for (Object[] row : rows) {
             Mail mail = mail(row);
             if (hidden(mail, hidden) || "other".equals(manual.get(mail.chatKey()))) continue;
-            byKey.computeIfAbsent(mail.key(), key -> new ArrayList<>()).add(mail);
+            String number = MailSort.blind(mail.ref());
+            String key = number.length() < 4 ? mail.key() : inThread.computeIfAbsent(mail.threadId() + "#" + number, same -> mail.key());
+            byKey.computeIfAbsent(key, same -> new ArrayList<>()).add(mail);
             billMails.add(mail.id());
         }
         List<Mail> chosen = chosen(manual, billMails, hidden, boxes, since);
