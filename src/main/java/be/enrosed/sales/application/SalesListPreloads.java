@@ -67,11 +67,17 @@ public class SalesListPreloads {
     static SalesListPreloads held(jakarta.enterprise.inject.Instance<SalesListPreloads> instance) {
         try {
             if (instance == null || !instance.isResolvable()) return null;
-            SalesListPreloads held = instance.get();
+            // instance.get() is a client proxy whose fields stay null: read them on the contextual object.
+            SalesListPreloads held = instance.get().self();
             return held.payments == null ? null : held;
         } catch (ContextNotActiveException outsideRequest) {
             return null;
         }
+    }
+
+    /** The contextual object behind the proxy, so callers can read its fields. */
+    SalesListPreloads self() {
+        return this;
     }
 
     private static <K, T> Map<K, T> byKey(List<T> rows, Function<T, K> key) {
