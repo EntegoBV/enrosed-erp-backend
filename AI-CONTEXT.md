@@ -6066,3 +6066,28 @@ Contract: `work/mail-snel/notes/CONTRACT-MAIL.md` (capability word `categories`)
   respects SyncBackoff, marks nothing read).
 - Local proof (invented mail, 2,665 mails): sorting everything 0.3 to 0.8 s; summary +5 ms, a poll +1.3 ms, a
   category page 11 to 19 ms, a bills page 4 ms. Report: `work/mail-snel/notes/resultaat-be-mail.md`.
+
+## Claude in Mail, server side (be-ai, 2026-12-15)
+
+Contract: `work/mail-snel/notes/CONTRACT-MAIL.md`, section "Claude" (C1 to C5). Design: `ai-ontwerp.md` section 8;
+decisions `BESLUITEN-AI.md` 6-7. All additive.
+
+- C1 (EIGEN-BLIK 6): `olderThan30` on `GET /bills` and on the answer of `POST /bills/done`, counted with the same
+  predicate as `{olderThanDays}` (`MailBills.openOlderThan`). Clients no longer count it themselves.
+- C2 (B5): `bill` and `asksPrice` flat on every `ChatMessage` (`ChatSortDtos.MessageSort`, `MailBoard.messages`).
+  `bill` = the mail's bill in the caller's Betalingen (read through `MailBills.all`, so open or done, 90 days, the
+  same words as the row: `MailBills.ofMail`); `asksPrice` = `ask` > 0, 90 days, no bill, in a chat Verkoopkansen may
+  list (no supplier, TICA, ESTA, "Overig", hidden sender). Both null while `categories` is off.
+- C3 (B4): `POST /ai/search` sends Claude the question and today's date only; `FileSearch.candidates(person)` matches
+  the person Claude read afterwards (`Candidate` lost its address). Capability `ai-search-query-only`.
+  `InboxChats.Search.kin`: factuur / invoice / facture / rechnung and offerte / quote / devis / angebot (with plurals)
+  are found for each other in `/chats?q=`, `/files?q=` and `/chat/search` (`likeWord`, `bindLower`); "facture" only at
+  the start of a word.
+- C4 (B1): `wish` (at most 300) on `/ai/rewrite-text`; only text and wish go along.
+- C5 (B2): `POST /threads/{id}/ai/draft/stream`, JSON lines; `done` carries `dutch`. Structured output streamed
+  (`openShaped`), the reply picked out of the JSON while it comes (`ReplyPicker`). `StreamedVersion` names its fields
+  `reply`, `replyDutch`, `replyLanguage` because the SDK's schema lists properties alphabetically and the model writes
+  them in that order. Internal notes only with `useNotes: true` here (BESLUITEN-AI 2); `/ai/draft` keeps its old
+  default. Capability `ai-draft-stream`. Strong model without fallbacks, one at a time per person until the last line.
+- Local check without a real call: `work/mail-snel/run/be-ai/fake-anthropic.mjs` (127.0.0.1, `INBOX_AI_BASE_URL`)
+  logs every request body. Report: `work/mail-snel/notes/resultaat-be-ai.md`.
