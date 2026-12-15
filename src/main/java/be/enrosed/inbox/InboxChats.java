@@ -156,7 +156,7 @@ public class InboxChats {
 
     /* The key of a conversation's chat in SQL (alias t), the same on PostgreSQL and H2; Key.of is its twin in Java. */
     private static final String LINKED = "(t.party_id is not null and t.party_type is not null)";
-    private static final String KEY_SQL = "case when " + LINKED + " then lower(t.party_type) || '-' || cast(t.party_id as varchar)"
+    static final String KEY_SQL = "case when " + LINKED + " then lower(t.party_type) || '-' || cast(t.party_id as varchar)"
             + " when t.counterpart_email = '' then 'e-" + Key.NO_ADDRESS + "' else 'e-' || lower(t.counterpart_email) end";
     /** Afgehandeld: someone said so (c) and the other side wrote nothing newer than the mark since (g). */
     private static final String ARCHIVED = "(c.archived_at is not null and (g.in_at is null or g.in_at <= c.archived_at))";
@@ -183,6 +183,8 @@ public class InboxChats {
     /* Round 9, be-fast: "Naar Meldingen" / "Dit is een persoon" (ChatRow.scopeRule, POST /chat/scope). */
     @Inject SenderRules senderRules;
     @Inject InboxCleanBackfill cleanPass;
+    /* 2026-12-15, categories: tags and hit on every row, category= on the list. */
+    @Inject MailBoard board;
 
     /** What searches found in the mails, per mailboxes, scope and words (mails()). */
     private final Map<MailMatchKey, MailMatch> searched = new java.util.concurrent.ConcurrentHashMap<>();
@@ -460,8 +462,13 @@ public class InboxChats {
         static final Counts NONE = new Counts(0, 0, 0, 0, 0, 0, 0);
 
         ChatFastDtos.ChatCounts dto() {
+            return dto(null);
+        }
+
+        /** 2026-12-15: with the category figures (null while the capability is off). */
+        ChatFastDtos.ChatCounts dto(ChatSortDtos.CategoryCounts categories) {
             return new ChatFastDtos.ChatCounts(new ChatFastDtos.PeopleCounts(all, unread, toAnswer, starred, archived),
-                    new ChatFastDtos.NoticeCounts(noticesAll, unreadNotices));
+                    new ChatFastDtos.NoticeCounts(noticesAll, unreadNotices), categories);
         }
     }
 
@@ -500,6 +507,16 @@ public class InboxChats {
      * for the names their people go by (boxes: the mailboxes the caller may see; scope: the list they stand in).
      */
     private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope) {
+        return rows(aggs, boxes, scope, false);
+    }
+
+    /** 2026-12-15: withHits, a sales list: each row also names the mail that asked (RowSort.hit). */
+    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope, boolean withHits) {
+        return rows(aggs, boxes, scope, withHits, null);
+    }
+
+    /** 2026-12-15: view, the board a category list read already (null: read the rows' own). */
+    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope, boolean withHits, MailBoard.View view) {
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return List.of();
         /* Round 9 fix (EE-14): a Meldingen row of a chat that also has a conversation with people has the chat's kind
@@ -515,14 +532,27 @@ public class InboxChats {
         Supplier<ThreadStore.Own> own = ownOnce();
         /* Round 9: what waits in the outbox, asked once for the whole answer. */
         Map<String, OutboxDtos.RowSend> pending = pending(boxes, aggs.stream().map(Agg::key).toList());
+        Map<String, ChatSortDtos.RowSort> sorts = sorts(boxes, scope, aggs.stream().map(Agg::key).toList(), withHits, view);
         List<ChatRow> rows = new ArrayList<>(aggs.size());
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
             /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
             if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope,
-                    people.contains(agg.key()), own, pending.get(agg.key())));
+                    people.contains(agg.key()), own, pending.get(agg.key()), sorts.getOrDefault(agg.key(), ChatSortDtos.RowSort.NONE)));
         }
         return rows;
+    }
+
+    /** 2026-12-15: the rows' tags (MailBoard); none while the capability is off or when they cannot be read. */
+    private Map<String, ChatSortDtos.RowSort> sorts(List<Long> boxes, String scope, List<String> keys, boolean withHits,
+                                                    MailBoard.View view) {
+        if (!board.on() || keys.isEmpty()) return Map.of();
+        try {
+            return board.sorts(inbox.me(), boxes, SCOPE_PEOPLE.equals(scope) ? PEOPLE : NOTIFICATIONS, keys, withHits, view);
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the tags of the rows were not read (%s)", failure.getClass().getSimpleName());
+            return Map.of();
+        }
     }
 
     /**
@@ -672,7 +702,8 @@ public class InboxChats {
      * from someone without a relation or a name is named after its sender's domain (brand()).
      */
     private ChatRow row(Agg agg, InboxThreadEntity newest, boolean summarised, Map<Who, String> known, String scope,
-                        boolean withPeople, Supplier<ThreadStore.Own> own, OutboxDtos.RowSend pending) {
+                        boolean withPeople, Supplier<ThreadStore.Own> own, OutboxDtos.RowSend pending,
+                        ChatSortDtos.RowSort sort) {
         InboxDirectory.Party found = newest.partyType == null || newest.partyId == null ? null
                 : directory.party(newest.partyType, newest.partyId);
         String email = newest.counterpartEmail == null ? "" : newest.counterpartEmail;
@@ -701,7 +732,7 @@ public class InboxChats {
                 newest.assignee == null ? null : names.displayNameFor(newest.assignee), language, newest.urgent,
                 topic(newest), scope, preview.text(), initials(name), hue(name), preview.kind(), pending,
                 new ChatFastDtos.RowFast(agg.changedAt() == null ? newest.updatedAt : agg.changedAt(), agg.pinnedAt() != null,
-                        scopeRule));
+                        scopeRule), sort);
     }
 
     /** ChatRow.scopeRule: what someone chose for the sender of an address chat; null for a relation's chat. */
@@ -800,7 +831,8 @@ public class InboxChats {
             ChatCleanDtos.RowPreview preview = rowPreview(null, null, null);
             return new ChatRow(key.text(), name, null, name, key.email(), InboxThreadEntity.CONVERSATION, now,
                     InboxMessageEntity.OUT, "", "", null, 0, 0, false, false, false, false, null, null, null, null, false, null,
-                    SCOPE_PEOPLE, preview.text(), initials(name), hue(name), preview.kind(), pending, fast);
+                    SCOPE_PEOPLE, preview.text(), initials(name), hue(name), preview.kind(), pending, fast,
+                    ChatSortDtos.RowSort.NONE);
         }
         InboxDirectory.Party found = party(key);
         if (found == null) throw new NotFoundException("Deze relatie bestaat niet (meer).");
@@ -813,7 +845,7 @@ public class InboxChats {
                 found.email() == null ? "" : found.email(), InboxThreadEntity.CONVERSATION, now, InboxMessageEntity.OUT,
                 "", "", null, 0, 0, false, false, false, false, null, null, null,
                 language, false, null, SCOPE_PEOPLE, preview.text(), initials(found.name()),
-                hue(found.name()), preview.kind(), pending, fast);
+                hue(found.name()), preview.kind(), pending, fast, ChatSortDtos.RowSort.NONE);
     }
 
     /* ---------------------------------------------------------------- the list */
@@ -862,6 +894,27 @@ public class InboxChats {
     public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
                          Integer limit, Boolean withNotices, Boolean withPinned, String afterText, String beforeText,
                          String directionText) {
+        return list(scopeText, filterText, kindText, mailboxId, q, cursor, limit, withNotices, withPinned, afterText, beforeText,
+                directionText, null, null);
+    }
+
+    /**
+     * 2026-12-15 (capability "categories", CONTRACT-MAIL.md 3): category narrows the list to the chats with that tag
+     * (MailBoard), without the caller's hidden senders; with q it is ignored (a search goes through everything). state
+     * done: Verkoopkansen answered in the last 90 days (also Afgehandeld ones), the other categories Afgehandeld (as
+     * filter ARCHIVED). Ignored while the capability is off, as an older server would.
+     */
+    @Transactional
+    public ChatPage list(String scopeText, String filterText, String kindText, Long mailboxId, String q, String cursor,
+                         Integer limit, Boolean withNotices, Boolean withPinned, String afterText, String beforeText,
+                         String directionText, String categoryText, String stateText) {
+        String category = categoryText == null || categoryText.isBlank() ? null : categoryText.strip().toLowerCase(Locale.ROOT);
+        if (category != null && !MailBoard.CATEGORIES.contains(category)) throw new BadRequestException("Onbekende categorie.");
+        String state = stateText == null || stateText.isBlank() ? "open" : stateText.strip().toLowerCase(Locale.ROOT);
+        if (!"open".equals(state) && !"done".equals(state)) throw new BadRequestException("Onbekende staat.");
+        if (category != null && (!board.on() || Search.of(q) != null)) category = null;
+        boolean done = category != null && "done".equals(state);
+        if (done && !"sales".equals(category)) filterText = "ARCHIVED";
         String way = null;
         if (directionText != null && !directionText.isBlank()) {
             way = directionText.strip().toUpperCase(Locale.ROOT);
@@ -904,6 +957,20 @@ public class InboxChats {
             }
         }
         if (search != null) filters.append(" and g.hit_n = 1");
+        MailBoard.View view = null;
+        if (category != null) {
+            view = board.view(me, boxes, kinds);
+            Set<String> keys = board.keys(view, category, done);
+            if (keys.isEmpty()) return new ChatPage(List.of(), null, List.of(), List.of(), List.of(), null);
+            /* Verkoopkansen answered: also the Afgehandeld ones. */
+            if (done && "sales".equals(category) && "ALL".equals(filter)) {
+                String archived = " and not " + ARCHIVED;
+                int at = filters.indexOf(archived);
+                if (at >= 0) filters.delete(at, at + archived.length());
+            }
+            filters.append(" and g.chat_k in (:categoryKeys)");
+            params.put("categoryKeys", List.copyOf(keys));
+        }
         if (position != null) {
             filters.append(" and (g.last_at < :cursorAt or (g.last_at = :cursorAt and g.chat_k < :cursorKey))");
             params.put("cursorAt", position.at());
@@ -934,7 +1001,8 @@ public class InboxChats {
         List<ChatRow> pinned = Boolean.TRUE.equals(withPinned) && SCOPE_PEOPLE.equals(scope) && "ALL".equals(filter)
                 && search == null && partyKind == null && mailboxId == null && position == null ? pinnedRows(boxes) : List.of();
         /* changedAt over every conversation of each chat, not only this scope's (changedAcross). */
-        return new ChatPage(rows(changedAcross(aggs, boxes), boxes, scope), next, hits, notices, pinned, null);
+        return new ChatPage(rows(changedAcross(aggs, boxes), boxes, scope, "sales".equals(category), view), next, hits, notices,
+                pinned, null);
     }
 
     /**
@@ -1054,7 +1122,7 @@ public class InboxChats {
      * (in a mail of it, for the mails found). words are lower case; typed keeps the case, for a database whose
      * lower() only folds ASCII (Greek, É). Package-visible since round 9 (be-fast's search in one chat uses mailSql).
      */
-    record Search(List<String> words, List<String> typed) {
+    record Search(List<String> words, List<String> typed, List<List<String>> kin) {
         static Search of(String q) {
             String text = q == null ? "" : q.strip();
             if (text.length() < 2) return null;
@@ -1064,12 +1132,56 @@ public class InboxChats {
                 if (piece.length() >= 2 && typed.size() < MAX_WORDS && !typed.contains(piece)) typed.add(piece);
             }
             if (typed.isEmpty()) typed.add(text);
-            return new Search(typed.stream().map(word -> word.toLowerCase(Locale.ROOT)).toList(), List.copyOf(typed));
+            List<String> words = typed.stream().map(word -> word.toLowerCase(Locale.ROOT)).toList();
+            return new Search(words, List.copyOf(typed), words.stream().map(Search::kinOf).toList());
         }
 
         boolean cased(int index) {
             return !typed.get(index).equals(words.get(index));
         }
+
+        /** B4: the LIKE patterns of the words that name the same document as this one; empty for any other word. */
+        private static List<String> kinOf(String word) {
+            for (Map.Entry<Set<String>, List<String>> group : KIN.entrySet()) if (group.getKey().contains(word)) return group.getValue();
+            return List.of();
+        }
+
+        /** The words and their kin as plain words, for the excerpt around the first match. */
+        List<String> seen() {
+            List<String> seen = new ArrayList<>(words);
+            for (List<String> patterns : kin) {
+                for (String pattern : patterns) {
+                    String plain = pattern.replace("%", "").strip();
+                    if (!seen.contains(plain)) seen.add(plain);
+                }
+            }
+            return seen;
+        }
+    }
+
+    /**
+     * B4 (ai-ontwerp.md 8, CONTRACT-MAIL "Claude" C3): factuur, invoice, facture and rechnung, and offerte, quote, devis
+     * and angebot, are found for each other. Each group: its words (as typed, lower case) and the patterns they find.
+     * "facture" only where a word starts: "manufacturer" holds it.
+     */
+    private static final Map<Set<String>, List<String>> KIN = Map.of(
+            Set.of("factuur", "facturen", "invoice", "invoices", "facture", "factures", "rechnung", "rechnungen"),
+            List.of("%factuur%", "%facturen%", "%invoice%", "facture%", "% facture%", "%rechnung%"),
+            Set.of("offerte", "offertes", "quote", "quotes", "quotation", "quotations", "devis", "angebot", "angebote"),
+            List.of("%offerte%", "%quote%", "%quotation%", "%devis%", "%angebot%"));
+
+    /** column like the word number index (parameter prefix + index), or like one of its kin (prefix + index + "k" + n). */
+    static String likeWord(String column, String prefix, Search search, int index) {
+        StringBuilder sql = new StringBuilder(like(column, prefix + index));
+        for (int kin = 0; kin < search.kin().get(index).size(); kin++) sql.append(" or ").append(like(column, prefix + index + "k" + kin));
+        return sql.toString();
+    }
+
+    /** The patterns likeWord names: the word itself (lower case) and its kin. */
+    static void bindLower(Search search, int index, String prefix, Map<String, Object> params) {
+        params.put(prefix + index, "%" + InboxService.likeEscape(search.words().get(index)) + "%");
+        List<String> kin = search.kin().get(index);
+        for (int at = 0; at < kin.size(); at++) params.put(prefix + index + "k" + at, kin.get(at));
     }
 
     private static String like(String column, String parameter) {
@@ -1084,12 +1196,12 @@ public class InboxChats {
     static String mailSql(Search search, int index, Map<String, Object> params) {
         boolean text = search.words().get(index).length() >= TEXT_WORD;
         bindWord(search, index, params);
-        StringBuilder sql = new StringBuilder(like("lower(m.subject)", "w" + index)).append(" or ")
-                .append(like("lower(m.snippet)", "w" + index));
-        if (text) sql.append(" or ").append(like("lower(m.body_text)", "w" + index));
+        StringBuilder sql = new StringBuilder(likeWord("lower(m.subject)", "w", search, index)).append(" or ")
+                .append(likeWord("lower(m.snippet)", "w", search, index));
+        if (text) sql.append(" or ").append(likeWord("lower(m.body_text)", "w", search, index));
         /* Round 9 (be-clean C8, be-contract.md 3.8): the earlier mails a mail carries only when one of them is in no
            mailbox here (chain_loose), so a sentence is found once, in the mail that wrote it. */
-        if (text) sql.append(" or (m.chain_loose = true and ").append(like("lower(m.quoted_text)", "w" + index)).append(')');
+        if (text) sql.append(" or (m.chain_loose = true and (").append(likeWord("lower(m.quoted_text)", "w", search, index)).append("))");
         if (search.cased(index)) {
             sql.append(" or ").append(like("m.subject", "c" + index)).append(" or ").append(like("m.snippet", "c" + index));
             if (text) sql.append(" or ").append(like("m.body_text", "c" + index));
@@ -1100,7 +1212,7 @@ public class InboxChats {
 
     /** The patterns of word number index: w lower case, c as typed when that differs. */
     private static void bindWord(Search search, int index, Map<String, Object> params) {
-        params.put("w" + index, "%" + InboxService.likeEscape(search.words().get(index)) + "%");
+        bindLower(search, index, "w", params);
         if (search.cased(index)) params.put("c" + index, "%" + InboxService.likeEscape(search.typed().get(index)) + "%");
     }
 
@@ -1210,8 +1322,8 @@ public class InboxChats {
         for (int index = 0; index < search.words().size(); index++) {
             String word = search.words().get(index);
             bindWord(search, index, params);
-            StringBuilder one = new StringBuilder(like("lower(t.subject)", "w" + index)).append(" or ")
-                    .append(like("lower(t.snippet)", "w" + index)).append(" or ").append(like("lower(t.counterpart_name)", "w" + index))
+            StringBuilder one = new StringBuilder(likeWord("lower(t.subject)", "w", search, index)).append(" or ")
+                    .append(likeWord("lower(t.snippet)", "w", search, index)).append(" or ").append(like("lower(t.counterpart_name)", "w" + index))
                     .append(" or ").append(like("lower(t.counterpart_email)", "w" + index)).append(" or ")
                     .append(like("t.participants", "w" + index));
             if (search.cased(index)) {
@@ -1333,11 +1445,12 @@ public class InboxChats {
             /* Round 9 (be-clean C8): a word found only in an earlier mail the app does not have shows from there. */
             String text = (String) mail[4];
             String quoted = (String) mail[7];
-            if (Boolean.TRUE.equals(mail[8]) && quoted != null && holding(quoted, search.words()) > holding(text, search.words())) {
+            List<String> seen = search.seen();
+            if (Boolean.TRUE.equals(mail[8]) && quoted != null && holding(quoted, seen) > holding(text, seen)) {
                 text = quoted;
             }
             hits.add(new ChatHit(id, key, name, subject,
-                    excerpt(text, (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6],
+                    excerpt(text, (String) mail[3], seen), (Instant) mail[5], (String) mail[6],
                     withPeople ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS));
         }
         return hits;
@@ -1644,6 +1757,8 @@ public class InboxChats {
         Map<Long, OutboxDtos.MessageSend> sent = sendParts(shells.stream().map(Shell::id).toList());
         /* Round 9 (be-legs, 9.1 L6): spansChats, one read when a row of the page has a leg, none otherwise. */
         Map<Long, Boolean> spans = ChatLegs.spans(em, shells.stream().map(Shell::threadId).distinct().toList());
+        /* 2026-12-15, B5: bill and asksPrice, from the reads of Betalingen and Verkoopkansen. */
+        Map<Long, ChatSortDtos.MessageSort> sorted = sortParts(shells);
         List<ChatMessage> messages = new ArrayList<>(shells.size());
         for (Shell shell : shells) {
             Object[] body = bodies.get(shell.id());
@@ -1667,9 +1782,23 @@ public class InboxChats {
                     body == null || !InboxMessageEntity.IN.equals(shell.direction()) ? null : (String) body[4],
                     cleaned.get(shell.id()), sent.get(shell.id()),
                     new ChatFastDtos.MessageFast(body != null && Boolean.TRUE.equals(hasHtml.get(shell.id()))),
-                    Boolean.TRUE.equals(spans.get(shell.threadId())) ? new ChatLegsDtos.MessageLegs(true) : ChatLegsDtos.MessageLegs.NONE));
+                    Boolean.TRUE.equals(spans.get(shell.threadId())) ? new ChatLegsDtos.MessageLegs(true) : ChatLegsDtos.MessageLegs.NONE,
+                    sorted.getOrDefault(shell.id(), ChatSortDtos.MessageSort.NONE)));
         }
         return messages;
+    }
+
+    /** MailBoard.messages for a page; nothing when it fails (logged): the mails then say null, as with the capability off. */
+    private Map<Long, ChatSortDtos.MessageSort> sortParts(List<Shell> shells) {
+        if (!board.on()) return Map.of();
+        try {
+            String me = inbox.me();
+            return board.messages(me, inbox.visibleMailboxes(me).stream().map(box -> box.id).toList(),
+                    shells.stream().map(Shell::id).toList());
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the bills and price questions of the mails were not read (%s)", failure.getClass().getSimpleName());
+            return Map.of();
+        }
     }
 
     /**
@@ -1978,6 +2107,30 @@ public class InboxChats {
     }
 
     /** The mails with these ids that sit in mailboxes the caller may see, in the order asked. */
+    /**
+     * 2026-12-15, categories (MailBillBodies): one conversation read from its mailbox exactly as opening it does (the
+     * path of bodies(): read outside a transaction, stored with Origin.OPEN, unread marks kept). False when it failed.
+     */
+    boolean readConversation(InboxMailboxEntity mailbox, long threadId, String remoteId) {
+        try {
+            RemoteMail.Thread remote = providers.of(mailbox).loadThread(mailbox, remoteId);
+            if (remote != null) txOnce(() -> store.store(mailbox, keepRead(remote, readHere(threadId)), ThreadStore.Origin.OPEN));
+            return true;
+        } catch (GmailException failure) {
+            if (failure.code() == GmailException.Code.NOT_FOUND) {
+                tx(() -> {
+                    ThreadStore.deleteConversationOf(threadId);
+                    return null;
+                });
+                return true;
+            }
+            providers.failed(mailbox.id, failure);
+            return false;
+        } catch (RuntimeException failure) {
+            return false;
+        }
+    }
+
     private List<Shell> shells(List<Long> ids, Set<Long> boxes) {
         if (ids.isEmpty()) return List.of();
         Map<Long, Shell> found = new HashMap<>();

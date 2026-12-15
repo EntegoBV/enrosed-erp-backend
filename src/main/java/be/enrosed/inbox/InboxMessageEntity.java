@@ -83,4 +83,21 @@ public class InboxMessageEntity extends PanacheEntityBase {
     @Column(name = "peer_email", length = 254) public String peerEmail;
     /** Explicit HTTPS link from the incoming message's List-Unsubscribe header, when unambiguous. */
     @Column(name = "unsubscribe_url", columnDefinition = "text") public String unsubscribeUrl;
+    /* 2026-12-15, categories (inbox-mail-sort-postgresql.sql; MailSort, MailSortListener, MailSortPass). Derived:
+       written again by a later MailSort.VERSION. The partial indexes of that file are not named here (H2 does without). */
+    /** MailSort.VERSION that sorted this mail; null: not sorted yet. */
+    @Column(name = "sort_v") public Integer sortV;
+    /** Sorted with the body (file names and own words), not only the headers. */
+    @Column(name = "sort_body") public Boolean sortBody;
+    /** " esta containers ", "" for none. */
+    @Column(name = "topics", length = 60) public String topics;
+    /** 0 none, 1 words of a buyer, 2 asks to buy. */
+    @Column(name = "ask") public Integer ask;
+    /** 0 none, 1 asks for money in words, 2 carries the invoice. */
+    @Column(name = "bill") public Integer bill;
+    /** What makes mails one bill (MailBills.key); null: no bill. */
+    @Column(name = "bill_key", length = 160) public String billKey;
+    @Column(name = "bill_ref", length = 40) public String billRef;
+    @Column(name = "bill_amount", length = 32) public String billAmount;
+    @Column(name = "bill_reminder") public Boolean billReminder;
 }

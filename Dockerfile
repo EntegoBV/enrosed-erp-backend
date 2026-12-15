@@ -173,6 +173,7 @@ COPY docs/migrations/2026-12-10/inbox-round9-fast-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-10/inbox-round9-legs-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-11/inbox-chat-bulk-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-13/inbox-unsubscribe-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-15/inbox-mail-sort-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-14/sales-stock-guide-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-15/photo-rendition-postgresql.sql ./migrations/
 RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh

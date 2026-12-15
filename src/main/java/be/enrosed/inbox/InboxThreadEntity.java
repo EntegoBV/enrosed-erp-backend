@@ -95,6 +95,12 @@ public class InboxThreadEntity extends PanacheEntityBase {
     @Column(name = "removed_by", length = 100) public String removedBy;
     @Column(name = "removed_batch", length = 32) public String removedBatch;
 
+    /* 2026-12-15, categories (MailSortListener, MailSortPass): the topics of its incoming mails, and its newest mail
+       of a buyer. Derived; written without moving updated_at. */
+    @Column(name = "topics", length = 60) public String topics;
+    @Column(name = "ask_at") public Instant askAt;
+    @Column(name = "ask_message_id") public Long askMessageId;
+
     /** HQL (alias t): the conversation is shown (not moved to Trash or Spam from the chats). */
     public static final String SHOWN = "t.removedAs is null";
     /** Native SQL (alias t over inbox_thread): the same. */

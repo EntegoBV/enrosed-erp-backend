@@ -199,5 +199,6 @@ exec psql \
     --file=/app/migrations/inbox-round9-legs-postgresql.sql \
     --file=/app/migrations/inbox-chat-bulk-postgresql.sql \
     --file=/app/migrations/inbox-unsubscribe-postgresql.sql \
+    --file=/app/migrations/inbox-mail-sort-postgresql.sql \
     --file=/app/migrations/sales-stock-guide-postgresql.sql \
     --file=/app/migrations/photo-rendition-postgresql.sql

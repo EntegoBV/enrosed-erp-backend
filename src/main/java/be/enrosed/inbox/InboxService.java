@@ -73,6 +73,8 @@ public class InboxService {
     @Inject InboxNotes notes;
     @Inject InboxTasks tasks;
     @Inject InboxChats chats;
+    /* 2026-12-15, categories: the figures of the category buttons and the bills' part of the change token. */
+    @Inject MailBoard board;
     @Inject jakarta.enterprise.event.Event<InboxPush.ThreadAssigned> assigned;
     @org.eclipse.microprofile.config.inject.ConfigProperty(name = "enrosed.inbox.ai.api-key") java.util.Optional<String> aiKey;
     /* Round 9 (be-build.md 4.1 B2, B4): the outbox's seam for the summary, and what this server can do. */
@@ -185,8 +187,11 @@ public class InboxService {
            and what the server offers (offer, above). The token's value therefore differs once from round 8's: a client
            that held the old one reads everything once. */
         String outbox = outboxMark(ids, fell);
+        MailBoard.Mark sortMark = boardMark(me, ids, fell);
+        String sorted = sortMark == null ? "" : sortMark.digest();
         String input = me + "|" + threads[0] + "|" + threads[1] + "|" + chatRows[0] + "|" + chatRows[1] + "|" + boxesPart
-                + "|" + today + "|" + moments.changeMark() + "|" + crm + (outbox.isEmpty() ? "" : "|" + outbox) + offer;
+                + "|" + today + "|" + moments.changeMark() + "|" + crm + (outbox.isEmpty() ? "" : "|" + outbox)
+                + (sorted.isEmpty() ? "" : "|" + sorted) + offer;
         /* Without the outbox's mark the token cannot tell whether the outbox moved: no 204 then. */
         if (!fell[0] && token(input).equals(known)) return null;
         long tasksDue = tasks.dueCount(me);
@@ -204,11 +209,12 @@ public class InboxService {
             fell[0] = true;
             figures = InboxChats.Counts.NONE;
         }
+        ChatSortDtos.CategoryCounts categories = categoryCounts(me, ids, sortMark, fell);
         OutboxDtos.SummarySend outboxPart = outboxSummary(me, fell);
         String changeToken = fell[0] ? token(input + PARTIAL) : token(input);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
                 staff, tasksDue, figures.unread(), figures.toAnswer(), figures.unreadNotices(), ai, capabilities,
-                outboxPart, new ChatFastDtos.SummaryFast(figures.dto()));
+                outboxPart, new ChatFastDtos.SummaryFast(figures.dto(categories)));
     }
 
     /**
@@ -265,6 +271,33 @@ public class InboxService {
      * stands (its own transaction, so a failure there leaves this one alone). Round 9 (be-fast): null when it failed,
      * so the summary knows its figures fell back (its token then lets no 204 keep them).
      */
+    /**
+     * 2026-12-15, categories: the open bills and the caller's two settings as a digest (MailBoard.mark), so a bill paid
+     * in the ERP or ticked by a colleague moves the token. "" while the capability is off; a failure sets fell[0].
+     */
+    private MailBoard.Mark boardMark(String me, List<Long> mailboxIds, boolean[] fell) {
+        if (!board.on()) return null;
+        try {
+            return QuarkusTransaction.requiringNew().call(() -> board.mark(me, mailboxIds));
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the bills' change mark failed (%s); left out", failure.getClass().getSimpleName());
+            fell[0] = true;
+            return null;
+        }
+    }
+
+    /** The category figures (MailBoard.counts); null while off or when they failed (then fell[0]). */
+    private ChatSortDtos.CategoryCounts categoryCounts(String me, List<Long> mailboxIds, MailBoard.Mark mark, boolean[] fell) {
+        if (!board.on()) return null;
+        try {
+            return QuarkusTransaction.requiringNew().call(() -> board.counts(me, mailboxIds, InboxChats.PEOPLE, mark));
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the category figures failed (%s); left out", failure.getClass().getSimpleName());
+            fell[0] = true;
+            return null;
+        }
+    }
+
     private InboxChats.Counts chatCounts(List<Long> mailboxIds, LocalDate today) {
         try {
             return QuarkusTransaction.requiringNew().call(() -> chats.counts(mailboxIds, today));

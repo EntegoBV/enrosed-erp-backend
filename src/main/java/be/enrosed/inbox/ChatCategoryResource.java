@@ -67,6 +67,17 @@ public class ChatCategoryResource {
         return MailUserSetting.key("chat-categories", inbox.me());
     }
 
+    /** 2026-12-15, categories: one person's choices, chat key to category (MailBoard, MailBills). */
+    static Map<String, String> of(EntityManager em, String username) {
+        return read(em.find(InboxSettingEntity.class, MailUserSetting.key("chat-categories", username)));
+    }
+
+    /** The stored value, for the change token. */
+    static String mark(EntityManager em, String username) {
+        InboxSettingEntity row = em.find(InboxSettingEntity.class, MailUserSetting.key("chat-categories", username));
+        return row == null || row.value == null ? "" : row.value;
+    }
+
     private static Map<String,String> read(InboxSettingEntity row) {
         Map<String,String> labels = new TreeMap<>();
         if (row != null && row.value != null) {

@@ -60,6 +60,11 @@ public class HiddenSendersResource {
         return new Senders(row == null || row.value == null ? List.of() : row.value.lines().toList());
     }
 
+    /** 2026-12-15, categories: one person's hidden senders, lower case (MailBoard, MailBills). */
+    static java.util.Set<String> of(EntityManager em, String username) {
+        return new TreeSet<>(senders(em.find(InboxSettingEntity.class, key(username))).emails());
+    }
+
     static String key(String username) {
         return MailUserSetting.key("hidden-senders", username);
     }

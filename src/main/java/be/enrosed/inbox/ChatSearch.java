@@ -68,7 +68,7 @@ public class ChatSearch {
             Object[] mail = mails.get(id);
             if (mail == null) continue;
             hits.add(new ChatFastDtos.ChatSearchHit(id, (Long) mail[1], (Instant) mail[2], (String) mail[3],
-                    excerpt((String) mail[4], (String) mail[5], (String) mail[6], (String) mail[7], search.words())));
+                    excerpt((String) mail[4], (String) mail[5], (String) mail[6], (String) mail[7], search.seen())));
         }
         return new ChatFastDtos.ChatSearchResult(found.size(), hits);
     }
