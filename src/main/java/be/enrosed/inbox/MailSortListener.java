@@ -104,21 +104,27 @@ public class MailSortListener implements StoreListener {
                     String text, List<String> files, boolean hasFiles, boolean automated, boolean body) {
         MailSort.Sorted sorted = MailSort.sort(new MailSort.Mail(fromName, fromEmail, subject, text, files, hasFiles,
                 automated, ours(subject)));
-        String key = sorted.bill() == 0 ? null : key(fromEmail, sorted.reference(), rfcMessageId, mailboxId, remoteId);
+        String key = sorted.bill() == 0 ? null : key(fromEmail, fromName, sorted.reference(), rfcMessageId, mailboxId, remoteId);
         return new Columns(MailSort.VERSION, body, sorted.words(), sorted.ask(), sorted.bill(), key,
                 cut(sorted.reference(), 40), cut(sorted.amount(), 32), sorted.reminder());
     }
 
+    /** A no-reply address: an invoicing platform sends for many companies from one, so the name tells them apart. */
+    private static final java.util.regex.Pattern NO_REPLY = java.util.regex.Pattern.compile(
+            "^(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|noreply[-_.].*|mailer|notifications?)@");
+
     /**
-     * What makes mails one bill: "<sender domain>#<blind number>" (the whole address for a public mail domain); without
-     * a number "i#" + 32 hex of the SHA-256 of the Message-ID, else "m#<mailbox>/<remote id>".
+     * What makes mails one bill: "<sender domain>#<blind number>" (the whole address for a public mail domain; plus
+     * "/<blind sender name>" for a no-reply address); without a number "i#" + 32 hex of the SHA-256 of the Message-ID,
+     * else "m#<mailbox>/<remote id>".
      */
-    static String key(String fromEmail, String reference, String rfcMessageId, long mailboxId, String remoteId) {
+    static String key(String fromEmail, String fromName, String reference, String rfcMessageId, long mailboxId, String remoteId) {
         String email = fromEmail == null ? "" : fromEmail.strip().toLowerCase(Locale.ROOT);
         String domain = InboxDirectory.domainOf(email);
         String blind = MailSort.blind(reference);
         if (!blind.isEmpty()) {
             String who = domain == null || InboxDirectory.isPublicDomain(domain) ? email : domain;
+            if (NO_REPLY.matcher(email).find()) who = cut(who, 80) + "/" + cut(MailSort.blind(fromName), 39);
             return cut(who, 120) + "#" + cut(blind, 38);
         }
         if (rfcMessageId != null && !rfcMessageId.isBlank()) {

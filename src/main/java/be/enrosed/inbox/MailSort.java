@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 public final class MailSort {
     private MailSort() {}
 
-    public static final int VERSION = 1;
+    public static final int VERSION = 2;
 
     public static final String TICA = "tica";
     public static final String ESTA = "esta";
@@ -77,7 +77,7 @@ public final class MailSort {
     private static final Pattern CREDIT = words("credit[ -]*(?:nota|note|memo|factuur)\\p{L}*|kredietnota\\p{L}*|note de cr[ée]dit|avoir n[°ºo]|gutschrift");
     /** Money that already moved: a receipt, a confirmation, a direct debit. Not something to pay. */
     private static final Pattern PAID = words("(?:payment|order|your) receipt|receipt (?:from|for)|kwitantie|ontvangstbewijs|betaal(?:bevestiging|bewijs)|(?:we hebben |wij hebben )?(?:je|uw|jouw) betaling (?:is |goed |hebben )?(?:ontvangen|gelukt|geslaagd|verwerkt)"
-            + "|betaling (?:is )?(?:ontvangen|gelukt|geslaagd)|payment (?:received|confirmation|successful|was successful|has been received)|thank(?:s| you) for your payment|bedankt voor (?:je|uw) betaling|invoice (?:is |was |has been )?paid|factuur (?:is )?(?:al )?(?:betaald|voldaan)"
+            + "|betaling (?:is )?(?:ontvangen|gelukt|geslaagd)|(?<!(?:once|after|upon|when|until|zodra|nadat|na|send us the|stuur ons de|send the) )payment (?:received|confirmation|successful|was successful|has been received)|thank(?:s| you) for your payment|bedankt voor (?:je|uw) betaling|invoice (?:is |was |has been )?paid|factuur (?:is )?(?:al )?(?:betaald|voldaan)"
             + "|(?:is|werd|wordt) (?:al )?automatisch (?:betaald|afgeschreven|ge[ïi]nd|ge[ïi]ncasseerd)|automatische incasso|via domicili[ëe]ring|direct debit|(?:will be|was|has been) (?:automatically )?charged|nothing (?:to pay|is due)|geen betaling nodig|payout|uitbetaling|re[çc]u de paiement|zahlungsbest[äa]tigung|zahlungseingang");
     /** They ask us for an invoice, or customs asks for our resale invoices. */
     private static final Pattern WANTS_OURS = words("factuur(?:aanvraag|verzoek)|doorlever(?:ings)?[ -]?factu(?:ur|ren)|doorverkoop[ -]?factu(?:ur|ren)"
@@ -86,7 +86,10 @@ public final class MailSort {
     /** A supplier's set of shipping papers: for customs and the forwarder, no request to pay by itself. */
     private static final Pattern SHIP_PAPERS = words("commercial invoice|packing list|paklijst|bill of lading|sea waybill|telex release|arrival notice|certificate of origin");
     /** Sent for information only, or a carrier's invoice passed on for customs: nothing to pay by itself. */
-    private static final Pattern FOR_INFO = words("ter info(?:rmatie)?|for (?:your )?info(?:rmation)?|fyi|pour info(?:rmation)?|zur (?:info(?:rmation)?|kenntnis)"
+    private static final String INFO = "ter info(?:rmatie)?|for (?:your )?info(?:rmation)?|fyi|pour info(?:rmation)?|zur (?:info(?:rmation)?|kenntnis)";
+    private static final Pattern FOR_INFO = words(INFO + "|doorlever(?:ings)?[ -]?factu(?:ur|ren)");
+    /** In the text only in the sentence that names the invoice ("FYI: our office is closed" is no such word). */
+    private static final Pattern FOR_INFO_TEXT = words("(?:" + INFO + ")[^.!?\\n]{0,60}(?:" + INVOICE + ")|(?:" + INVOICE + ")[^.!?\\n]{0,60}(?:" + INFO + ")"
             + "|doorlever(?:ings)?[ -]?factu(?:ur|ren)");
     private static final Pattern INVOICE_FILE = Pattern.compile("(?:factu(?:ur|ren|re)|facture|invoice|rechnung|fattura|fatura|pro[ _-]?forma|(?<![a-z])inv[ _-]?\\d)", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAPER = Pattern.compile("\\.(?:pdf|xml|docx?|xlsx?|jpe?g|png|heic|zip)$", Pattern.CASE_INSENSITIVE);
@@ -127,14 +130,16 @@ public final class MailSort {
         int bill = 0;
         if (invoiceFile || headed || (line && withFiles) || announced) bill = DOCUMENT;
         else if (line || reminder || asksUs) bill = ASKS;
+        String reference = bill == 0 ? null : reference(head, names, text);
         if (bill > 0) {
-            boolean out = found(CREDIT, head) || (files.stream().anyMatch(name -> found(CREDIT, name)) && !invoiceFile)
-                    || mail.ours()
-                    || (!reminder && (found(PAID, head) || found(PAID, text)))
+            /* Words in the text never beat an invoice file or a request to pay; our own number only drops a mail about it. */
+            boolean out = ((found(CREDIT, head) || files.stream().anyMatch(name -> found(CREDIT, name))) && !invoiceFile)
+                    || (mail.ours() && (reference == null || OUR_NUMBER.matcher(reference).matches()))
+                    || (!reminder && (found(PAID, head) || (!invoiceFile && !asksUs && found(PAID, text))))
                     || (!invoiceFile && !reminder && !asksUs && (found(WANTS_OURS, head) || found(WANTS_OURS, text)))
                     || (bill == ASKS && found(CREDIT, text) && !reminder)
                     || (!reminder && !asksUs && !invoiceFile && found(SHIP_PAPERS, head + "\n" + names))
-                    || (!reminder && !asksUs && (found(FOR_INFO, head + "\n" + names) || found(FOR_INFO, text)));
+                    || (!reminder && !asksUs && (found(FOR_INFO, head + "\n" + names) || found(FOR_INFO_TEXT, text)));
             if (out) bill = 0;
         }
 
@@ -146,8 +151,7 @@ public final class MailSort {
             else if (!topics.contains(CONTAINERS) && !found(OFFERS_US, all) && !found(PROMOTION, all) && !found(NAMES_INVOICE, all) && found(BUYER_WORDS, all)) ask = 1;
             if (ask > 0 && found(OFFERS_US, all) && !found(BUYING, head)) ask = 0;
         }
-        String reference = bill == 0 ? null : reference(head, names, text);
-        return new Sorted(topics, bill, ask, bill > 0 && reminder, reference, bill == 0 ? null : amount(text));
+        return new Sorted(topics, bill, ask, bill > 0 && reminder, bill == 0 ? null : reference, bill == 0 ? null : amount(text));
     }
 
     private static boolean found(Pattern pattern, String text) {
@@ -173,6 +177,14 @@ public final class MailSort {
             + "(?:[ -]*(?:nr|no|num[mb]er|nummer|n[°ºo]|#)\\.?)?[ :#._-]{0,4}((?:[a-z]{1,5}[-/ ]?)?\\d{3,16}(?:[-/.]\\d{1,10}){0,2})(?![\\d\\p{L}]|[.,]\\d| *(?:eur|usd|gbp|€|£|\\$))", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     private static final Pattern CODED = Pattern.compile("(?<![\\p{L}\\p{N}])((?:inv|fa|fac|ft|f)[-/ _]?\\d{2,12}(?:[-/.]\\d{1,10}){0,2})(?![\\d\\p{L}])", Pattern.CASE_INSENSITIVE);
 
+    /** Our own sales document numbers (InboxMoments.NUMBER). */
+    private static final Pattern OUR_NUMBER = Pattern.compile("[A-Z]{1,5}-20\\d{2}-\\d{3,6}");
+    /** "mei 2026", "June 2026", "USD 12500", "PO-2026-021": a month, an amount or our purchase order, no invoice number. */
+    private static final Pattern NOT_A_NUMBER = Pattern.compile("(?:jan|janv|januari|january|feb|febr|fev|févr|februari|february|mrt|maart|mar|march|mars|"
+            + "apr|april|avr|avril|mei|may|mai|jun|juni|june|juin|jul|juli|july|juil|aug|augustus|august|aout|août|sep|sept|september|"
+            + "okt|oktober|oct|october|octobre|nov|november|novembre|dec|december|déc|décembre|dez|dezember|eur|usd|gbp|us|po)[-/ ]?\\d",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
     /** The invoice's number: from the subject, else the files, else the text; null when there is none or more than one. */
     static String reference(String head, String names, String text) {
         for (String source : List.of(head, names.replace(".pdf", " "), text)) {
@@ -184,7 +196,7 @@ public final class MailSort {
                 Matcher matcher = pattern.matcher(source);
                 while (matcher.find()) {
                     String value = matcher.group(1).strip();
-                    if (value.matches("(?:19|20)\\d{2}")) continue;
+                    if (value.matches("(?:19|20)\\d{2}") || NOT_A_NUMBER.matcher(value).lookingAt()) continue;
                     if (blind.add(blind(value)) && first == null) first = value;
                 }
                 if (first != null) break;
@@ -202,13 +214,21 @@ public final class MailSort {
 
     private static final String CURRENCY = "(?:eur|usd|gbp|us\\$|€|£)";
     private static final String NUMBER = "(?:\\d{1,3}(?:\\.\\d{3})+(?:,\\d{2})?|\\d{1,3}(?:,\\d{3})+(?:\\.\\d{2})?|(?:\\d{1,3}(?: \\d{3})+|\\d{1,10})(?:[,.]\\d{2})?)";
-    private static final Pattern MONEY = Pattern.compile("(?<![\\w.,+-])(?:" + CURRENCY + " *" + NUMBER + "|" + NUMBER + " *" + CURRENCY + ")(?!\\w|[.,]\\d| +\\d)", Pattern.CASE_INSENSITIVE);
 
-    /** The one amount the text names, as it is written; null without one or with several. */
+    /** An amount said to be the invoice's or the one to pay: "invoice 123 for EUR 9", "Totaal: € 9", "amount due USD 9". */
+    private static final Pattern LABELLED_MONEY = Pattern.compile("(?<![\\p{L}\\p{N}])(?:\\p{L}*(?:" + INVOICE + ")(?: (?:nr|no|nummer|number)\\.?)?(?: #?[\\p{L}]{0,5}[-/ ]?\\d[\\d./-]{2,})?"
+            + "(?: (?:for|of|van|voor|over|de|von|über|ten bedrage van|in the amount of|amounting to|totaling|totalling)| ?\\()"
+            + "|(?:voorschot|aanbetaling|deposit|acompte|anzahlung|advance payment)(?: (?:payment|betaling))? (?:van|of|de|von|du)"
+            + "|totaal(?:bedrag)?|total(?: amount)?|grand total|invoice amount|factuurbedrag|bedrag|amount|te betalen(?: bedrag)?|to pay|balance|saldo|montant|betrag|summe|gesamtbetrag)"
+            + "(?: (?:due|incl\\.? (?:btw|vat)|excl\\.? (?:btw|vat)|te betalen|to pay|[àa] payer))?(?: (?:binnen|within|innerhalb|sous) \\d{1,3} (?:dagen|days|tagen|jours))?"
+            + "[ :=]*(?:van |of |is |de |von )?"
+            + "(" + CURRENCY + " *" + NUMBER + "|" + NUMBER + " *" + CURRENCY + ")(?!\\w|[.,]\\d| +\\d)", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+
+    /** The one amount the text names as the invoice's, as it is written; null without one or with several (BESLUITEN-MAIL 3). */
     static String amount(String text) {
         Set<String> found = new LinkedHashSet<>();
-        Matcher matcher = MONEY.matcher(text);
-        while (matcher.find()) found.add(matcher.group().strip().replaceAll(" +", " "));
+        Matcher matcher = LABELLED_MONEY.matcher(text);
+        while (matcher.find()) found.add(matcher.group(1).strip().replaceAll(" +", " "));
         return found.size() == 1 ? found.iterator().next() : null;
     }
 }
