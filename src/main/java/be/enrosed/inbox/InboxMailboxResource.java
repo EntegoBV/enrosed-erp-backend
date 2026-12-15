@@ -42,6 +42,7 @@ public class InboxMailboxResource {
 
     @POST
     @Path("/mailboxes/google/start")
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     public StartAnswer startGoogle() {
         return mailboxes.startGoogle();
     }

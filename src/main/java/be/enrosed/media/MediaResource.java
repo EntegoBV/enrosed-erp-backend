@@ -38,6 +38,7 @@ public class MediaResource {
     }
 
     @GET
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     public List<MediaDtos.Summary> list(
             @QueryParam("q") String query,
             @QueryParam("kind") MediaKind kind,
@@ -56,30 +57,35 @@ public class MediaResource {
                 includeArchived, offset, limit, folderId, rootOnly, linked);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @PUT
     @Path("/{id}/folder")
     public MediaDtos.Detail move(@PathParam("id") long id, MediaDtos.MoveRequest request) {
         return media.move(id, request == null ? null : request.folderId());
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/{id}/share")
     public MediaDtos.Detail share(@PathParam("id") long id) {
         return media.share(id);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @DELETE
     @Path("/{id}/share")
     public MediaDtos.Detail unshare(@PathParam("id") long id) {
         return media.unshare(id);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @GET
     @Path("/{id}")
     public MediaDtos.Detail get(@PathParam("id") long id) {
         return media.get(id);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Consumes(MediaType.MULTIPART_FORM_DATA)
     public Response upload(@RestForm("file") FileUpload upload,
@@ -91,6 +97,7 @@ public class MediaResource {
                 .entity(result).build();
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @PUT
     @Path("/{id}/metadata")
     public MediaDtos.Detail rename(@PathParam("id") long id, MediaDtos.MetadataRequest request) {
@@ -98,6 +105,7 @@ public class MediaResource {
         return media.rename(id, request.name());
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/{id}/versions")
     @Consumes(MediaType.MULTIPART_FORM_DATA)
@@ -106,24 +114,28 @@ public class MediaResource {
         return media.replace(id, validated(upload));
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/{id}/links")
     public MediaDtos.Detail link(@PathParam("id") long id, MediaDtos.LinkRequest request) {
         return media.link(id, request);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @DELETE
     @Path("/{id}/links/{linkId}")
     public MediaDtos.Detail unlink(@PathParam("id") long id, @PathParam("linkId") long linkId) {
         return media.unlink(id, linkId);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/{id}/archive")
     public MediaDtos.Detail archive(@PathParam("id") long id) {
         return media.archive(id);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/{id}/restore")
     public MediaDtos.Detail restore(@PathParam("id") long id) {
