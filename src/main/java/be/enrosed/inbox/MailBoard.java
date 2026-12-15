@@ -240,6 +240,62 @@ public class MailBoard {
     }
 
     /**
+     * B5 (CONTRACT-MAIL "Claude" C2): bill and asksPrice of these mails, read as Betalingen and Verkoopkansen read them, so
+     * a mail's step and its category never disagree. Empty while the capability is off (the mails then carry NONE).
+     */
+    @SuppressWarnings("unchecked")
+    Map<Long, ChatSortDtos.MessageSort> messages(String me, List<Long> boxes, Collection<Long> ids) {
+        if (!on() || ids.isEmpty() || boxes.isEmpty()) return Map.of();
+        Instant since = Instant.now().minus(MailBills.WINDOW);
+        List<Object[]> rows = em.createNativeQuery("select m.id, m.direction, m.ask, m.bill_key, m.sent_at, m.from_email,"
+                        + " t.party_type, t.party_id, t.counterpart_email from inbox_message m join inbox_thread t on t.id = m.thread_id"
+                        + " where m.id in (:ids)").setParameter("ids", List.copyOf(new HashSet<>(ids))).getResultList();
+        List<Object[]> recent = rows.stream().filter(row -> InboxMessageEntity.IN.equals(row[1])
+                && !MailBills.instant(row[4]).isBefore(since)).toList();
+        Map<Long, ChatSortDtos.MessageSort> sorts = new HashMap<>();
+        for (Object[] row : rows) sorts.put(MailBills.number(row[0]), ChatSortDtos.MessageSort.NOTHING);
+        if (recent.isEmpty()) return sorts;
+        /* The bills: the very list /bills pages through (a chat put in "Betaling" gives its newest mail a bill too). */
+        Map<Long, MailBills.Bill> billOf = new HashMap<>();
+        for (MailBills.Bill bill : bills.all(me, boxes)) for (MailBills.Mail mail : bill.mails()) billOf.put(mail.id(), bill);
+        /* The price questions: the column Verkoopkansen reads, in a chat Verkoopkansen may list. */
+        List<Object[]> asks = recent.stream().filter(row -> row[2] != null && ((Number) row[2]).intValue() > 0 && row[3] == null
+                && !billOf.containsKey(MailBills.number(row[0]))).toList();
+        Set<Long> asking = new HashSet<>();
+        if (!asks.isEmpty()) {
+            Map<String, String> manual = ChatCategoryResource.of(em, me);
+            Set<String> hidden = HiddenSendersResource.of(em, me);
+            Set<String> keys = new HashSet<>();
+            for (Object[] row : asks) keys.add(chatKey(row));
+            Map<String, Facts> chats = new HashMap<>();
+            for (Facts chat : facts(boxes, InboxChats.PEOPLE, keys)) chats.put(chat.key(), chat);
+            Set<String> rest = new HashSet<>(keys);
+            rest.removeAll(chats.keySet());
+            for (Facts chat : facts(boxes, InboxChats.NOTIFICATIONS, rest)) chats.put(chat.key(), chat);
+            for (Object[] row : asks) {
+                Facts chat = chats.get(chatKey(row));
+                String from = row[5] == null ? null : ((String) row[5]).toLowerCase(Locale.ROOT);
+                if (chat == null || chat.tica() || chat.esta() || InboxDirectory.SUPPLIER.equals(chat.partyType())
+                        || "other".equals(manual.get(chat.key())) || (from != null && hidden.contains(from))
+                        || (chat.counterpartEmail() != null && hidden.contains(chat.counterpartEmail().toLowerCase(Locale.ROOT)))) {
+                    continue;
+                }
+                asking.add(MailBills.number(row[0]));
+            }
+        }
+        for (Object[] row : recent) {
+            long id = MailBills.number(row[0]);
+            MailBills.Bill bill = billOf.get(id);
+            sorts.put(id, new ChatSortDtos.MessageSort(bill == null ? null : bills.ofMail(bill), asking.contains(id)));
+        }
+        return sorts;
+    }
+
+    private static String chatKey(Object[] row) {
+        return InboxChats.Key.of((String) row[6], row[7] == null ? null : MailBills.number(row[7]), (String) row[8]).text();
+    }
+
+    /**
      * The change token's part: the open bills' rows and the caller's two settings, as a digest. A bill paid in the ERP,
      * ticked by a colleague or sorted again moves it. "" while off.
      */

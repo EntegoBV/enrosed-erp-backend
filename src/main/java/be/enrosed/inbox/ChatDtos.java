@@ -56,7 +56,7 @@ public final class ChatDtos {
      * One mail in a chat. A shell (bodyLoaded false) carries no body and no attachments; bodyReady false says the
      * mailbox could not give the body, so the snippet is all there is.
      * Round 9: four parts, one per package (be-contract.md 3.1): clean (own text, chain, ...), send (clientId, bcc),
-     * fast, legs (spansChats).
+     * fast, legs (spansChats). 2026-12-15: sort (bill, asksPrice; ChatSortDtos.MessageSort).
      */
     public record ChatMessage(long id, long threadId, String subject, long mailboxId, String mailbox, String direction,
                               InboxDtos.Address from, List<InboxDtos.Address> to, List<InboxDtos.Address> cc,
@@ -65,7 +65,9 @@ public final class ChatDtos {
                               boolean hasAttachments, List<InboxDtos.Attachment> attachments, String sentBy,
                               Long erpDocumentId, String erpDocumentNumber, String translation, String summary, String unsubscribeUrl,
                               @JsonUnwrapped ChatCleanDtos.MessageClean clean, @JsonUnwrapped OutboxDtos.MessageSend send,
-                              @JsonUnwrapped ChatFastDtos.MessageFast fast, @JsonUnwrapped ChatLegsDtos.MessageLegs legs) {}
+                              @JsonUnwrapped ChatFastDtos.MessageFast fast, @JsonUnwrapped ChatLegsDtos.MessageLegs legs,
+                              /* 2026-12-15, B5 (CONTRACT-MAIL "Claude" C2): bill and asksPrice. */
+                              @JsonUnwrapped ChatSortDtos.MessageSort sort) {}
 
     /** An address the caller may send from, with the mailbox it belongs to. */
     public record ChatSender(long mailboxId, String email, String name) {}

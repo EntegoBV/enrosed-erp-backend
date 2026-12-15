@@ -173,6 +173,16 @@ public class MailBills {
         return party == null ? null : party.name();
     }
 
+    /** Open, and its newest mail older than that many days: what {olderThanDays, done:true} ticks. */
+    static boolean openOlderThan(Bill bill, int days) {
+        return bill.open() && bill.newest().sentAt().isBefore(Instant.now().minus(Duration.ofDays(days)));
+    }
+
+    /** EIGEN-BLIK 6: the number beside "Ouder dan 30 dagen afhandelen", counted where the tick is made. */
+    static long olderThan30(List<Bill> bills) {
+        return bills.stream().filter(bill -> openOlderThan(bill, 30)).count();
+    }
+
     /** The open bills' row ids, for the change token and the counts. */
     static List<Long> openIds(List<Bill> bills) {
         return bills.stream().filter(Bill::open).map(bill -> bill.row().id()).toList();
@@ -221,7 +231,7 @@ public class MailBills {
             next = Base64.getUrlEncoder().withoutPadding().encodeToString((last.newest().sentAt() + "|" + last.row().id())
                     .getBytes(StandardCharsets.UTF_8));
         }
-        return new ChatSortDtos.BillPage(dtos(chosen), next, open, null);
+        return new ChatSortDtos.BillPage(dtos(chosen), next, open, olderThan30(all), null);
     }
 
     @SuppressWarnings("unchecked")
@@ -241,21 +251,40 @@ public class MailBills {
             InboxDirectory.Party found = row.partyType() == null || row.partyId() == null ? null
                     : directory.party(row.partyType(), row.partyId());
             String name = found != null ? found.name() : person(row);
-            boolean reminder = bill.mails().stream().anyMatch(mail -> mail.reminder() && mail.sentAt().isAfter(row.sentAt()))
-                    || row.reminder();
-            String reference = row.ref() != null ? row.ref()
-                    : bill.mails().stream().map(Mail::ref).filter(Objects::nonNull).findFirst().orElse(null);
-            String amount = row.amount() != null ? row.amount()
-                    : bill.mails().stream().map(Mail::amount).filter(Objects::nonNull).findFirst().orElse(null);
             items.add(new ChatSortDtos.Bill(row.id(), row.threadId(), row.chatKey(), name,
                     found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()),
                     InboxChats.initials(name), InboxChats.hue(name), new InboxDtos.Address(row.fromName(), row.fromEmail()),
                     row.subject(), clip(row.snippet()), row.sentAt(), row.unread(), files.getOrDefault(row.id(), List.of()),
-                    row.hasFiles(), reference, amount, reminder, bill.mails().size(),
+                    row.hasFiles(), reference(bill), amount(bill), reminder(bill), bill.mails().size(),
                     !InboxThreadEntity.CONVERSATION.equals(row.kind()), bill.open(), bill.closedBy(), bill.doneAt(),
-                    bill.doneAt() == null || bill.doneBy() == null ? null : names.displayNameFor(bill.doneBy()), bill.erp()));
+                    doneByName(bill), bill.erp()));
         }
         return items;
+    }
+
+    /** B5: the bill as a mail of it carries it (CONTRACT-MAIL "Claude" C2), the same words as its row. */
+    ChatSortDtos.MessageBill ofMail(Bill bill) {
+        return new ChatSortDtos.MessageBill(bill.row().id(), reference(bill), amount(bill), reminder(bill), bill.mails().size(),
+                bill.open(), bill.closedBy(), bill.doneAt(), doneByName(bill), bill.erp());
+    }
+
+    private static boolean reminder(Bill bill) {
+        Mail row = bill.row();
+        return row.reminder() || bill.mails().stream().anyMatch(mail -> mail.reminder() && mail.sentAt().isAfter(row.sentAt()));
+    }
+
+    private static String reference(Bill bill) {
+        return bill.row().ref() != null ? bill.row().ref()
+                : bill.mails().stream().map(Mail::ref).filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private static String amount(Bill bill) {
+        return bill.row().amount() != null ? bill.row().amount()
+                : bill.mails().stream().map(Mail::amount).filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
+    private String doneByName(Bill bill) {
+        return bill.doneAt() == null || bill.doneBy() == null ? null : names.displayNameFor(bill.doneBy());
     }
 
     private static String person(Mail mail) {
@@ -295,8 +324,7 @@ public class MailBills {
         List<Bill> all = all(me, boxes);
         List<Bill> target = new ArrayList<>();
         if (byAge) {
-            Instant before = Instant.now().minus(Duration.ofDays(input.olderThanDays()));
-            for (Bill bill : all) if (bill.open() && bill.newest().sentAt().isBefore(before)) target.add(bill);
+            for (Bill bill : all) if (openOlderThan(bill, input.olderThanDays())) target.add(bill);
         } else {
             Set<Long> wanted = new HashSet<>(asked);
             for (Bill bill : all) if (bill.mails().stream().anyMatch(mail -> wanted.contains(mail.id()))) target.add(bill);
@@ -319,8 +347,8 @@ public class MailBills {
             changed.add(bill.row().id());
         }
         em.flush();
-        long open = all(me, boxes).stream().filter(Bill::open).count();
-        return new ChatSortDtos.BillsDone(open, changed);
+        List<Bill> after = all(me, boxes);
+        return new ChatSortDtos.BillsDone(after.stream().filter(Bill::open).count(), olderThan30(after), changed);
     }
 
     /* ================================================================== the ERP */

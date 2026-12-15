@@ -1712,6 +1712,8 @@ public class InboxChats {
         Map<Long, OutboxDtos.MessageSend> sent = sendParts(shells.stream().map(Shell::id).toList());
         /* Round 9 (be-legs, 9.1 L6): spansChats, one read when a row of the page has a leg, none otherwise. */
         Map<Long, Boolean> spans = ChatLegs.spans(em, shells.stream().map(Shell::threadId).distinct().toList());
+        /* 2026-12-15, B5: bill and asksPrice, from the reads of Betalingen and Verkoopkansen. */
+        Map<Long, ChatSortDtos.MessageSort> sorted = sortParts(shells);
         List<ChatMessage> messages = new ArrayList<>(shells.size());
         for (Shell shell : shells) {
             Object[] body = bodies.get(shell.id());
@@ -1735,9 +1737,23 @@ public class InboxChats {
                     body == null || !InboxMessageEntity.IN.equals(shell.direction()) ? null : (String) body[4],
                     cleaned.get(shell.id()), sent.get(shell.id()),
                     new ChatFastDtos.MessageFast(body != null && Boolean.TRUE.equals(hasHtml.get(shell.id()))),
-                    Boolean.TRUE.equals(spans.get(shell.threadId())) ? new ChatLegsDtos.MessageLegs(true) : ChatLegsDtos.MessageLegs.NONE));
+                    Boolean.TRUE.equals(spans.get(shell.threadId())) ? new ChatLegsDtos.MessageLegs(true) : ChatLegsDtos.MessageLegs.NONE,
+                    sorted.getOrDefault(shell.id(), ChatSortDtos.MessageSort.NONE)));
         }
         return messages;
+    }
+
+    /** MailBoard.messages for a page; nothing when it fails (logged): the mails then say null, as with the capability off. */
+    private Map<Long, ChatSortDtos.MessageSort> sortParts(List<Shell> shells) {
+        if (!board.on()) return Map.of();
+        try {
+            String me = inbox.me();
+            return board.messages(me, inbox.visibleMailboxes(me).stream().map(box -> box.id).toList(),
+                    shells.stream().map(Shell::id).toList());
+        } catch (RuntimeException failure) {
+            LOG.warnf("Inbox: the bills and price questions of the mails were not read (%s)", failure.getClass().getSimpleName());
+            return Map.of();
+        }
     }
 
     /**

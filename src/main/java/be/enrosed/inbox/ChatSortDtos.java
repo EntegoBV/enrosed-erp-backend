@@ -24,6 +24,19 @@ public final class ChatSortDtos {
     /** Summary counts.categories; null while the capability is off. payments: open bills; the others: chats. */
     public record CategoryCounts(long payments, long sales, long tica, long esta, long containers, long important, long other) {}
 
+    /**
+     * B5 (CONTRACT-MAIL "Claude" C2), flat in every ChatMessage: the bill this mail belongs to in the caller's Betalingen
+     * (null when none) and whether it asks for a price as Verkoopkansen reads it. Both null while the capability is off.
+     */
+    public record MessageSort(MessageBill bill, Boolean asksPrice) {
+        static final MessageSort NONE = new MessageSort(null, null);
+        static final MessageSort NOTHING = new MessageSort(null, false);
+    }
+
+    /** The bill of a mail, as its row in /bills says it; messageId: that row's mail. */
+    public record MessageBill(long messageId, String reference, String amount, boolean reminder, int mails, boolean open,
+                              String closedBy, Instant doneAt, String doneByName, BillErp erp) {}
+
     public record BillFile(long id, String fileName, String mimeType, long sizeBytes) {}
 
     /** state PAID, BOOKED or BANK; label "Kost", "PO-2026-021", ...; key as the invoice finder spells it ("cost:12", "pi:4"). */
@@ -35,11 +48,12 @@ public final class ChatSortDtos {
                        List<BillFile> files, boolean hasFiles, String reference, String amount, boolean reminder, int mails,
                        boolean notice, boolean open, String closedBy, Instant doneAt, String doneByName, BillErp erp) {}
 
-    public record BillPage(List<Bill> items, String nextCursor, long open, String stamp) {}
+    /** olderThan30 (EIGEN-BLIK 6): open bills whose newest mail is older than 30 days, as olderThanDays 30 would tick. */
+    public record BillPage(List<Bill> items, String nextCursor, long open, long olderThan30, String stamp) {}
 
-    /** POST /bills/done: messageIds (at most 100) or olderThanDays (with done true). */
+    /** POST /bills/done: messageIds (at most 1000) or olderThanDays (with done true). */
     public record BillsDoneInput(List<Long> messageIds, Integer olderThanDays, Boolean done) {}
 
-    /** open: open bills after the change; messageIds: the rows that changed, for undo. */
-    public record BillsDone(long open, List<Long> messageIds) {}
+    /** open: open bills after the change; olderThan30 as on BillPage; messageIds: the rows that changed, for undo. */
+    public record BillsDone(long open, long olderThan30, List<Long> messageIds) {}
 }

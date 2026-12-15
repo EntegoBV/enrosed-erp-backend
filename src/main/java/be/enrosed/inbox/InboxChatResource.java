@@ -126,7 +126,7 @@ public class InboxChatResource {
     public Response bills(@QueryParam("state") String state, @QueryParam("cursor") String cursor,
                           @QueryParam("limit") Integer limit, @QueryParam("stamp") String stamp, @Context UriInfo uri) {
         ChatSortDtos.BillPage page = bills.page(state, cursor, limit);
-        return stamped(page, asked(stamp, uri), digest -> new ChatSortDtos.BillPage(page.items(), page.nextCursor(), page.open(), digest));
+        return stamped(page, asked(stamp, uri), digest -> new ChatSortDtos.BillPage(page.items(), page.nextCursor(), page.open(), page.olderThan30(), digest));
     }
 
     /** Ticks bills off or back on, by mails or by age (CONTRACT-MAIL.md 4). */
