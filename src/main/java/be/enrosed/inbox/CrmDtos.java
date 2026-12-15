@@ -171,8 +171,11 @@ public final class CrmDtos {
      */
     public record AiTranslateTextInput(String text, String to, String key) {}
 
-    /** For standalone drafts. No mailbox, recipients, thread or ERP data. */
-    public record AiRewriteTextInput(String text, String to, String style) {}
+    /**
+     * For standalone drafts. No mailbox, recipients, thread or ERP data. wish (B1, optional, at most 300 characters):
+     * "Zelf zeggen", what the colleague wants changed, in their own words.
+     */
+    public record AiRewriteTextInput(String text, String to, String style, String wish) {}
 
     public record AiText(String text, boolean truncated) {}
 

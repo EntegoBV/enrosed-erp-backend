@@ -130,6 +130,14 @@ public class InboxCrmResource {
         return ai.draft(id, input);
     }
 
+    /** B2 (CONTRACT-MAIL "Claude" C5, capability "ai-draft-stream"): the same draft, as JSON lines while it is written. */
+    @POST
+    @Path("/threads/{id}/ai/draft/stream")
+    @Produces(JSON_LINES)
+    public Response draftStream(@PathParam("id") long id, CrmDtos.AiDraftInput input) {
+        return lines(ai.draftStreamed(id, input));
+    }
+
     /** UX round (be-contract.md 13.1, capability "ai-options"): what the Claude sheet offers for this conversation. */
     @GET
     @Path("/threads/{id}/ai/options")
