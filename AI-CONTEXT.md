@@ -6038,3 +6038,39 @@ stay in place. Search, agenda previews and automatic readings without translatio
   (`freightCredited`), so several credit notes can each give back a part; over what is left is a 409 at creation and on
   every save of the concept (`validateCreditNoteForSave`). The proposal adds `freightCreditedEur`; `freightAlreadyCredited`
   now means nothing is left.
+
+## ERP speed: lists and photos without changing a figure (be-snel, 2026-12-15)
+
+Why: production lists took 0.6 to 1.9 s and a grid of 120 product photos up to 10 s (work/mail-snel/notes/erp-traag.md,
+decisions in BESLUITEN-ERP.md). Every list answer stays byte for byte the same JSON (except the C1 order note below).
+- **Photos (P1-P4)**: `PhotoDeliveryService` keeps its 32 MB byte cap but no count cap (96 made a 120-photo grid miss
+  every time); a hit never waits: the memory cache sits under a short lock and only a real decode passes a fair
+  `Semaphore(2)`. The small copy is also stored in PostgreSQL: `photo_rendition` (`PhotoRenditionEntity`, bytea, key
+  `small-480-q85-u1:<source storage key>`, `same_as_source` rows keep no bytes), read by `StoredPhotoRenditions`;
+  migration `docs/migrations/2026-12-15/photo-rendition-postgresql.sql` (additive, in the pre-deploy runner and the
+  Dockerfile). Filled on the first miss and by `PhotoRenditionFiller` (45 s after start, one at a time, low priority,
+  only while no request decodes, stops when nothing is missing; hourly re-check; `enrosed.photos.small-copies.fill.enabled`).
+  `DatabasePhotoStorage.delete` deletes a blob's copies with it. Product renditions, family medium/custom and family
+  small/large answer `If-None-Match` with 304 (`shared/http/EntityTags`, weak comparison).
+- **EXIF**: on the ERP small/medium route (`PhotoRenditionService.upright`) a JPEG with EXIF orientation 2..8 is turned
+  upright and made small (as the browser shows the original), instead of serving the whole original. Website and
+  catalogue keep `small()`/`web()`. Bump `StoredPhotoRenditions.SMALL_POLICY` when the small copy is made differently.
+- **Sales list (S1-S3)**: `list()` prices with `priceAll` (credit links from the same map); `priceAll` reads each carrier
+  and the split terms once per page. `SalesListPreloads` (request scoped) reads receipts, split parts, advance quotes,
+  website messages, advance contents and settlements once; ONLY read paths fill it (the sales list, partner financing),
+  every other request reads per document as before. Never fill it on a request that writes sales data afterwards.
+- **Partner financing (F1-F3)**: containers by id (`PurchaseOrders.partnerContainerIds`), sales read once, one priceAll,
+  pricing and payment summaries memoised per document (`Reads`), settlement availability from what was read
+  (`SalesOrderService.partnerSettlementAvailability(purchase, all, reconciliation, pricing)`).
+- **Families (C1-C3)**: `ProductFamilyDtoFactory.fromAll` (list only): five reads for all families. Identifiers,
+  provenance and conflicts come in id order on the list; the single family keeps the database's own order (the same
+  unless rows were rewritten). `PublicLocalizationCompletenessService.Lookups`: categories and required copy once.
+- **Purchase list (O1)**: suppliers, payments, receipt movements (`StockLedger.byPurchaseOrder`) and supplier credits
+  (`PurchaseSupplierCreditService.listViews`, sorted as their own queries: day nulls last, then id) read once.
+- **HTTP**: gzip on (`quarkus.http.enable-compression`, level 5, text/JSON types only; build-time fixed). Answers that
+  carry a token or session are `@Uncompressed` (auth session, customer session/activation, inbox OAuth callback,
+  portal link, photo export prepare, public form configuration). `@ListETag` + `ListETagFilter` on the sixteen plain
+  GET lists: body serialised once with the app ObjectMapper, `ETag: W/"<sha-256 first 32 hex>"`,
+  `Cache-Control: private, no-store`, 304 on a match. CORS allows `If-None-Match`, exposes `ETag`.
+- Not done on purpose (decisions): change-stamp triggers, a cross-request answer cache, the photo pass in the URL, any
+  pool size change, a Vercel rewrite. Proof and numbers: work/mail-snel/notes/resultaat-be-snel.md.
