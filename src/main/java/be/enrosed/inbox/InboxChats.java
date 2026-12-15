@@ -1122,7 +1122,7 @@ public class InboxChats {
      * (in a mail of it, for the mails found). words are lower case; typed keeps the case, for a database whose
      * lower() only folds ASCII (Greek, É). Package-visible since round 9 (be-fast's search in one chat uses mailSql).
      */
-    record Search(List<String> words, List<String> typed) {
+    record Search(List<String> words, List<String> typed, List<List<String>> kin) {
         static Search of(String q) {
             String text = q == null ? "" : q.strip();
             if (text.length() < 2) return null;
@@ -1132,12 +1132,56 @@ public class InboxChats {
                 if (piece.length() >= 2 && typed.size() < MAX_WORDS && !typed.contains(piece)) typed.add(piece);
             }
             if (typed.isEmpty()) typed.add(text);
-            return new Search(typed.stream().map(word -> word.toLowerCase(Locale.ROOT)).toList(), List.copyOf(typed));
+            List<String> words = typed.stream().map(word -> word.toLowerCase(Locale.ROOT)).toList();
+            return new Search(words, List.copyOf(typed), words.stream().map(Search::kinOf).toList());
         }
 
         boolean cased(int index) {
             return !typed.get(index).equals(words.get(index));
         }
+
+        /** B4: the LIKE patterns of the words that name the same document as this one; empty for any other word. */
+        private static List<String> kinOf(String word) {
+            for (Map.Entry<Set<String>, List<String>> group : KIN.entrySet()) if (group.getKey().contains(word)) return group.getValue();
+            return List.of();
+        }
+
+        /** The words and their kin as plain words, for the excerpt around the first match. */
+        List<String> seen() {
+            List<String> seen = new ArrayList<>(words);
+            for (List<String> patterns : kin) {
+                for (String pattern : patterns) {
+                    String plain = pattern.replace("%", "").strip();
+                    if (!seen.contains(plain)) seen.add(plain);
+                }
+            }
+            return seen;
+        }
+    }
+
+    /**
+     * B4 (ai-ontwerp.md 8, CONTRACT-MAIL "Claude" C3): factuur, invoice, facture and rechnung, and offerte, quote, devis
+     * and angebot, are found for each other. Each group: its words (as typed, lower case) and the patterns they find.
+     * "facture" only where a word starts: "manufacturer" holds it.
+     */
+    private static final Map<Set<String>, List<String>> KIN = Map.of(
+            Set.of("factuur", "facturen", "invoice", "invoices", "facture", "factures", "rechnung", "rechnungen"),
+            List.of("%factuur%", "%facturen%", "%invoice%", "facture%", "% facture%", "%rechnung%"),
+            Set.of("offerte", "offertes", "quote", "quotes", "quotation", "quotations", "devis", "angebot", "angebote"),
+            List.of("%offerte%", "%quote%", "%quotation%", "%devis%", "%angebot%"));
+
+    /** column like the word number index (parameter prefix + index), or like one of its kin (prefix + index + "k" + n). */
+    static String likeWord(String column, String prefix, Search search, int index) {
+        StringBuilder sql = new StringBuilder(like(column, prefix + index));
+        for (int kin = 0; kin < search.kin().get(index).size(); kin++) sql.append(" or ").append(like(column, prefix + index + "k" + kin));
+        return sql.toString();
+    }
+
+    /** The patterns likeWord names: the word itself (lower case) and its kin. */
+    static void bindLower(Search search, int index, String prefix, Map<String, Object> params) {
+        params.put(prefix + index, "%" + InboxService.likeEscape(search.words().get(index)) + "%");
+        List<String> kin = search.kin().get(index);
+        for (int at = 0; at < kin.size(); at++) params.put(prefix + index + "k" + at, kin.get(at));
     }
 
     private static String like(String column, String parameter) {
@@ -1152,12 +1196,12 @@ public class InboxChats {
     static String mailSql(Search search, int index, Map<String, Object> params) {
         boolean text = search.words().get(index).length() >= TEXT_WORD;
         bindWord(search, index, params);
-        StringBuilder sql = new StringBuilder(like("lower(m.subject)", "w" + index)).append(" or ")
-                .append(like("lower(m.snippet)", "w" + index));
-        if (text) sql.append(" or ").append(like("lower(m.body_text)", "w" + index));
+        StringBuilder sql = new StringBuilder(likeWord("lower(m.subject)", "w", search, index)).append(" or ")
+                .append(likeWord("lower(m.snippet)", "w", search, index));
+        if (text) sql.append(" or ").append(likeWord("lower(m.body_text)", "w", search, index));
         /* Round 9 (be-clean C8, be-contract.md 3.8): the earlier mails a mail carries only when one of them is in no
            mailbox here (chain_loose), so a sentence is found once, in the mail that wrote it. */
-        if (text) sql.append(" or (m.chain_loose = true and ").append(like("lower(m.quoted_text)", "w" + index)).append(')');
+        if (text) sql.append(" or (m.chain_loose = true and (").append(likeWord("lower(m.quoted_text)", "w", search, index)).append("))");
         if (search.cased(index)) {
             sql.append(" or ").append(like("m.subject", "c" + index)).append(" or ").append(like("m.snippet", "c" + index));
             if (text) sql.append(" or ").append(like("m.body_text", "c" + index));
@@ -1168,7 +1212,7 @@ public class InboxChats {
 
     /** The patterns of word number index: w lower case, c as typed when that differs. */
     private static void bindWord(Search search, int index, Map<String, Object> params) {
-        params.put("w" + index, "%" + InboxService.likeEscape(search.words().get(index)) + "%");
+        bindLower(search, index, "w", params);
         if (search.cased(index)) params.put("c" + index, "%" + InboxService.likeEscape(search.typed().get(index)) + "%");
     }
 
@@ -1278,8 +1322,8 @@ public class InboxChats {
         for (int index = 0; index < search.words().size(); index++) {
             String word = search.words().get(index);
             bindWord(search, index, params);
-            StringBuilder one = new StringBuilder(like("lower(t.subject)", "w" + index)).append(" or ")
-                    .append(like("lower(t.snippet)", "w" + index)).append(" or ").append(like("lower(t.counterpart_name)", "w" + index))
+            StringBuilder one = new StringBuilder(likeWord("lower(t.subject)", "w", search, index)).append(" or ")
+                    .append(likeWord("lower(t.snippet)", "w", search, index)).append(" or ").append(like("lower(t.counterpart_name)", "w" + index))
                     .append(" or ").append(like("lower(t.counterpart_email)", "w" + index)).append(" or ")
                     .append(like("t.participants", "w" + index));
             if (search.cased(index)) {
@@ -1401,11 +1445,12 @@ public class InboxChats {
             /* Round 9 (be-clean C8): a word found only in an earlier mail the app does not have shows from there. */
             String text = (String) mail[4];
             String quoted = (String) mail[7];
-            if (Boolean.TRUE.equals(mail[8]) && quoted != null && holding(quoted, search.words()) > holding(text, search.words())) {
+            List<String> seen = search.seen();
+            if (Boolean.TRUE.equals(mail[8]) && quoted != null && holding(quoted, seen) > holding(text, seen)) {
                 text = quoted;
             }
             hits.add(new ChatHit(id, key, name, subject,
-                    excerpt(text, (String) mail[3], search.words()), (Instant) mail[5], (String) mail[6],
+                    excerpt(text, (String) mail[3], seen), (Instant) mail[5], (String) mail[6],
                     withPeople ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS));
         }
         return hits;

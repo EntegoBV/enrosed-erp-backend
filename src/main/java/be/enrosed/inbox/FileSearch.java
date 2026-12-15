@@ -27,8 +27,9 @@ import static be.enrosed.inbox.FileSearchDtos.invalid;
  * mailboxes the caller sees, newest first; Meldingen files too (their chat says where they stand). total counts up to
  * 500; the cursor is the last file's "sentAt|attachment id" (base64url), as GET /chat/files.
  *
- * Also the relations a question to Claude may name (POST /ai/search): candidates(), the chats the caller sees whose
- * name or address starts a word with a word of the question, at most 25. Names only, never a mail's text.
+ * Also the chats the person of a search question to Claude may be (POST /ai/search): candidates(), the chats the caller
+ * sees whose name or address starts a word with a word of the person Claude read. Matched here, after the question;
+ * none of it goes to Claude (B4).
  */
 @ApplicationScoped
 public class FileSearch {
@@ -37,7 +38,7 @@ public class FileSearch {
     private static final int MAX_TOTAL = 500;
     private static final int PERSON_MAX = 100;
     static final int MAX_CANDIDATES = 200;
-    /** Fix round: the most chats one search question names to Claude (the newest first). */
+    /** The most chats the person of one search question is matched against (the newest first). */
     static final int AI_CANDIDATES = 25;
     /**
      * Fix round: words of a question that never name a relation (Dutch, English, French): left out before the names are
@@ -260,8 +261,9 @@ public class FileSearch {
         if (words != null) {
             for (int index = 0; index < words.words().size(); index++) {
                 String lower = "w" + index;
-                params.put(lower, "%" + InboxService.likeEscape(words.words().get(index)) + "%");
-                sql.append(" and (").append(like(NAME, lower)).append(" or ").append(like("lower(m.subject)", lower))
+                InboxChats.bindLower(words, index, "w", params);
+                sql.append(" and (").append(InboxChats.likeWord(NAME, "w", words, index)).append(" or ")
+                        .append(InboxChats.likeWord("lower(m.subject)", "w", words, index))
                         .append(" or ").append(like("lower(m.from_name)", lower)).append(" or ").append(like("lower(m.from_email)", lower));
                 if (words.cased(index)) {
                     String cased = "c" + index;
@@ -322,18 +324,18 @@ public class FileSearch {
     /* ---------------------------------------------------------------- the names a question may mean (POST /ai/search) */
 
     /** A chat the caller sees that a question may be about: its key and its name (the relation's, else the person's). */
-    record Candidate(String key, String name, String email) {}
+    record Candidate(String key, String name) {}
 
     /**
      * The chats in the caller's mailboxes whose name, person or address has a word that starts with a word of the
-     * question (words of three characters or more that can be a name), the most recent first, at most 25 (fix round:
-     * fewer names leave for one question). Runs in the caller's transaction; never reads a mail.
+     * person (words of three characters or more that can be a name), the most recent first, at most 25. Runs in the
+     * caller's transaction; never reads a mail.
      */
     @SuppressWarnings("unchecked")
-    List<Candidate> candidates(String question, List<Long> boxes) {
+    List<Candidate> candidates(String person, List<Long> boxes) {
         if (boxes.isEmpty()) return List.of();
         List<String> words = new ArrayList<>();
-        for (String piece : question.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}@._-]+")) {
+        for (String piece : person.toLowerCase(Locale.ROOT).split("[^\\p{L}\\p{N}@._-]+")) {
             String word = piece.replaceAll("^[._-]+|[._-]+$", "");
             if (word.length() >= 3 && words.size() < 12 && !words.contains(word) && !NOT_A_NAME.contains(word)) words.add(word);
         }
@@ -397,8 +399,7 @@ public class FileSearch {
         for (Map.Entry<String, InboxThreadEntity> entry : newestOfChat.entrySet()) {
             InboxThreadEntity thread = entry.getValue();
             String name = names.get(thread.id);
-            found.add(new Candidate(entry.getKey(), name == null || name.isBlank() ? thread.counterpartEmail : name,
-                    thread.counterpartEmail));
+            found.add(new Candidate(entry.getKey(), name == null || name.isBlank() ? thread.counterpartEmail : name));
         }
         return found;
     }
