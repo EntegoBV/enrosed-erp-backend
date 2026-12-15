@@ -118,6 +118,10 @@ public interface SourcingRepositories {
 
     interface PurchaseOrders {
         List<PurchaseOrder> findAll();
+        /** The ids of the partner containers, in findAll's order (newest first), without mapping any order. */
+        default List<Long> partnerContainerIds() {
+            return findAll().stream().filter(order -> order.partnerCustomerId() != null).map(PurchaseOrder::id).toList();
+        }
         /** Deleted documents still reserve their original number for a safe restore. */
         default List<String> numbersIncludingDeleted() {
             return findAll().stream().map(PurchaseOrder::number).filter(java.util.Objects::nonNull).toList();

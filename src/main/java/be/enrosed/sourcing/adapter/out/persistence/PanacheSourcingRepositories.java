@@ -520,6 +520,16 @@ public final class PanacheSourcingRepositories {
         }
 
         @Override
+        public List<Long> partnerContainerIds() {
+            var builder = dao.getEntityManager().getCriteriaBuilder();
+            var query = builder.createQuery(Long.class);
+            var order = query.from(SourcingEntities.PurchaseOrderEntity.class);
+            query.select(order.get("id")).where(builder.isNotNull(order.get("partnerCustomerId")))
+                    .orderBy(builder.desc(order.get("id")));
+            return dao.getEntityManager().createQuery(query).getResultList();
+        }
+
+        @Override
         public List<String> numbersIncludingDeleted() {
             return dao.getEntityManager().createNativeQuery("select number from purchase_order where number is not null", String.class)
                     .getResultList();

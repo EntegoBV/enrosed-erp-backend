@@ -132,6 +132,11 @@ public class PurchaseOrderService {
         return orders.findAll();
     }
 
+    /** The partner containers' ids, newest first (as list()), read without the orders themselves. */
+    public List<Long> partnerContainerIds() {
+        return orders.partnerContainerIds();
+    }
+
     public PurchaseOrder lockForPartnerSettlement(long id) { return getForUpdate(id); }
 
     public PurchaseOrder get(long id) {

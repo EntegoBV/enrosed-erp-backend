@@ -1350,9 +1350,19 @@ public class SalesOrderService {
 
     public PartnerSettlementLedger.Availability partnerSettlementAvailability(long purchaseId) {
         PurchaseOrder purchase = purchaseOrders.get().get(purchaseId);
-        var linked = orders.findAll().stream().filter(order -> Objects.equals(purchaseId, order.linkedPurchaseOrderId())).toList();
-        return PartnerSettlementLedger.calculate(purchaseId, purchase.partnerCustomerId(), purchaseOrders.get().reconciliation(purchaseId),
-                linked, this::price, order -> partnerSettlements != null && partnerSettlements.isResolvable()
+        return partnerSettlementAvailability(purchase, orders.findAll(), purchaseOrders.get().reconciliation(purchaseId), this::price);
+    }
+
+    /**
+     * The same availability from what the caller already read (PartnerFinancingService, erp-traag.md F2): the
+     * container, every sales document (as list()), its reconciliation and a pricing that answers as price().
+     */
+    PartnerSettlementLedger.Availability partnerSettlementAvailability(PurchaseOrder purchase, List<SalesOrder> all,
+            be.enrosed.sourcing.domain.PurchaseReconciliation reconciliation, Function<SalesOrder, PricedOrder> pricing) {
+        long purchaseId = purchase.id();
+        var linked = all.stream().filter(order -> Objects.equals(purchaseId, order.linkedPurchaseOrderId())).toList();
+        return PartnerSettlementLedger.calculate(purchaseId, purchase.partnerCustomerId(), reconciliation,
+                linked, pricing, order -> partnerSettlements != null && partnerSettlements.isResolvable()
                         ? partnerSettlements.get().find(order.id()) : null);
     }
 

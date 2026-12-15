@@ -9,7 +9,10 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.Function;
 
 @ApplicationScoped
@@ -22,6 +25,7 @@ public class PartnerFinancingService {
     @Inject PartnerAdvanceScheduleService schedules;
     @Inject PartnerAdvanceSchedules advanceRows;
     @Inject jakarta.enterprise.inject.Instance<SalesEnrosedCost> enrosedCost;
+    @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
     private static final BigDecimal ZERO = new BigDecimal("0.00");
 
     public record Document(Long id, String number, SalesPurpose purpose, DocumentType docType, QuoteStatus status,
@@ -134,17 +138,51 @@ public class PartnerFinancingService {
         }
     }
 
+    /**
+     * Every partner container (erp-traag.md F1-F3, 2026-12-15): the containers by id only, the sales documents read
+     * once and every document priced once for all of them; each summary is the same pure function of the same reads.
+     */
     public List<Summary> list() {
-        return purchases.list().stream().filter(order -> order.partnerCustomerId() != null).map(order -> get(order.id())).toList();
+        List<Long> ids = purchases.partnerContainerIds();
+        if (ids.isEmpty()) return List.of();
+        if (preloads != null && preloads.isResolvable()) preloads.get().fill();
+        if (enrosedCost != null && enrosedCost.isResolvable()) enrosedCost.get().preloadForRequest();
+        List<SalesOrder> all = sales.list();
+        Set<Long> containers = Set.copyOf(ids);
+        List<SalesOrder> linked = all.stream().filter(order -> order.id() != null && order.linkedPurchaseOrderId() != null
+                && containers.contains(order.linkedPurchaseOrderId())).toList();
+        Reads reads = new Reads(all);
+        List<PricedOrder> priced = sales.priceAll(linked);
+        for (int i = 0; i < linked.size(); i++) reads.priced.put(linked.get(i).id(), priced.get(i));
+        return ids.stream().map(id -> get(id, reads)).toList();
     }
 
     public Summary get(long id) {
+        return get(id, new Reads(sales.list()));
+    }
+
+    /** What one request reads once: every sales document, each document's pricing and payment summary. */
+    private final class Reads {
+        final List<SalesOrder> all;
+        final Map<Long, PricedOrder> priced = new HashMap<>();
+        final Map<Long, SalesPaymentSummary> summaries = new HashMap<>();
+        Reads(List<SalesOrder> all) { this.all = all; }
+        PricedOrder price(SalesOrder order) {
+            return order.id() == null ? sales.price(order) : priced.computeIfAbsent(order.id(), key -> sales.price(order));
+        }
+        SalesPaymentSummary summary(SalesOrder order) {
+            return order.id() == null ? incoming.summary(order, price(order))
+                    : summaries.computeIfAbsent(order.id(), key -> incoming.summary(order, price(order)));
+        }
+    }
+
+    private Summary get(long id, Reads reads) {
         var purchase = purchases.get(id);
         var reconciliation = purchases.reconciliation(id);
-        var docs = sales.list().stream().filter(order -> order.isPartnerDeal()
+        var docs = reads.all.stream().filter(order -> order.isPartnerDeal()
                 && Long.valueOf(id).equals(order.linkedPurchaseOrderId())).toList();
         List<Document> documents = docs.stream().map(order -> {
-            var summary = incoming.summary(order, sales.price(order));
+            var summary = reads.summary(order);
             return new Document(order.id(), order.number(), order.purpose(), order.docType(), order.status(),
                     summary.invoiceTotalEur(), summary.receivedEur(), summary.remainingEur(), summary.creditEur(),
                     order.creditedInvoiceId());
@@ -159,25 +197,25 @@ public class PartnerFinancingService {
             var snapshot = settlements.find(order.id());
             return snapshot == null || snapshot.finalSettlement();
         }).findFirst().orElse(null);
-        BigDecimal invoiced = sum(advances, order -> sales.price(order).totals().total())
-                .subtract(sum(advanceCredits, order -> sales.price(order).totals().total()));
-        BigDecimal receivedAdvance = sum(docs.stream().filter(SalesOrder::isPartnerAdvance).toList(), order -> incoming.summary(order, sales.price(order)).receivedEur());
-        BigDecimal openAdvance = sum(advances, order -> incoming.summary(order, sales.price(order)).remainingEur());
-        BigDecimal finalAmount = sum(finals, order -> sales.price(order).totals().total())
-                .subtract(sum(settlementCredits, order -> sales.price(order).totals().total()));
-        BigDecimal creditNotesEur = sum(creditNotes, order -> sales.price(order).totals().totalInclVat());
-        BigDecimal receivedFinal = sum(docs.stream().filter(order -> order.purpose() == SalesPurpose.PARTNER_SETTLEMENT).toList(), order -> incoming.summary(order, sales.price(order)).receivedEur());
+        BigDecimal invoiced = sum(advances, order -> reads.price(order).totals().total())
+                .subtract(sum(advanceCredits, order -> reads.price(order).totals().total()));
+        BigDecimal receivedAdvance = sum(docs.stream().filter(SalesOrder::isPartnerAdvance).toList(), order -> reads.summary(order).receivedEur());
+        BigDecimal openAdvance = sum(advances, order -> reads.summary(order).remainingEur());
+        BigDecimal finalAmount = sum(finals, order -> reads.price(order).totals().total())
+                .subtract(sum(settlementCredits, order -> reads.price(order).totals().total()));
+        BigDecimal creditNotesEur = sum(creditNotes, order -> reads.price(order).totals().totalInclVat());
+        BigDecimal receivedFinal = sum(docs.stream().filter(order -> order.purpose() == SalesPurpose.PARTNER_SETTLEMENT).toList(), order -> reads.summary(order).receivedEur());
         BigDecimal openFinal = sum(finals.stream().filter(PartnerFinancingService::issued).toList(),
-                order -> incoming.summary(order, sales.price(order)).remainingEur());
+                order -> reads.summary(order).remainingEur());
         BigDecimal credit = sum(docs.stream().filter(PartnerFinancingService::issued).toList(),
-                order -> incoming.summary(order, sales.price(order)).refundableEur());
+                order -> reads.summary(order).refundableEur());
         BigDecimal totalReceived = receivedAdvance.add(receivedFinal);
         List<IncomingPaymentService.IncomingPayment> payments = docs.stream().flatMap(order -> incoming.forOrder(order.id()).stream()
                 .map(payment -> incoming.enrich(payment, order))).toList();
-        BigDecimal revenue = sum(docs, order -> accounting(order, sales.price(order)).recognizedRevenueEur());
-        BigDecimal cost = sum(docs, order -> accounting(order, sales.price(order)).recognizedCostEur());
+        BigDecimal revenue = sum(docs, order -> accounting(order, reads.price(order)).recognizedRevenueEur());
+        BigDecimal cost = sum(docs, order -> accounting(order, reads.price(order)).recognizedCostEur());
         String name = purchase.partnerCustomerId() == null ? null : customers.get(purchase.partnerCustomerId()).company();
-        var availability = sales.partnerSettlementAvailability(id);
+        var availability = sales.partnerSettlementAvailability(purchase, reads.all, reconciliation, reads::price);
         int remainingQuantity = availability.lines().stream().mapToInt(PartnerSettlementLedger.Line::remainingQuantity).sum();
         int settledQuantity = availability.lines().stream().mapToInt(PartnerSettlementLedger.Line::settledQuantity).sum();
         boolean settlementComplete = !availability.settlements().isEmpty() && remainingQuantity == 0
