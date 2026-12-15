@@ -17,6 +17,11 @@ public interface StockLedger {
     /** Every line that names this container: the damage and shortages reported after receipt. */
     List<StockMovement> forPurchaseOrder(long purchaseOrderId);
 
+    /** forPurchaseOrder for every container at once, each in the same order (the purchase list, 2026-12-15). */
+    default java.util.Map<Long, List<StockMovement>> byPurchaseOrder() {
+        return java.util.Map.of();
+    }
+
     /**
      * Strikes one line from the book; the stock figure itself stays. For
      * cleaning up a mistaken entry, not for changing history.

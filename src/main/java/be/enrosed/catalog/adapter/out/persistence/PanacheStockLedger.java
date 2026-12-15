@@ -58,6 +58,14 @@ public class PanacheStockLedger implements StockLedger, PanacheRepository<StockM
     }
 
     @Override
+    public java.util.Map<Long, List<StockMovement>> byPurchaseOrder() {
+        java.util.Map<Long, List<StockMovement>> grouped = new java.util.HashMap<>();
+        for (StockMovementEntity row : list("purchaseOrderId is not null order by at desc, id desc"))
+            grouped.computeIfAbsent(row.purchaseOrderId, id -> new java.util.ArrayList<>()).add(toDomain(row));
+        return grouped;
+    }
+
+    @Override
     public List<StockMovement> forPurchaseOrder(long purchaseOrderId) {
         return list("purchaseOrderId = ?1 order by at desc, id desc", purchaseOrderId).stream()
                 .map(PanacheStockLedger::toDomain)

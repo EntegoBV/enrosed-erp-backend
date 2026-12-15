@@ -216,13 +216,21 @@ public class SourcingResource {
                 : invoices.invoiceDocuments(allInvoices).stream().collect(java.util.stream.Collectors.groupingBy(
                         PurchaseDocument::orderId));
         Map<Long, ArrivalPlanStore.Plan> plans = arrivals == null ? Map.of() : arrivals.all();
+        /* Suppliers, payments, receipt movements and supplier credits once for the whole list (erp-traag.md O1). */
+        ListReads reads = new ListReads(suppliers.list().stream().filter(supplier -> supplier.id() != null)
+                .collect(java.util.stream.Collectors.toMap(Supplier::id, supplier -> supplier, (left, right) -> left)),
+                purchaseOrders.listReads(), supplierCredits == null ? null : supplierCredits.listViews());
         return purchaseOrders.list().stream()
                 .map(order -> view(order, purchaseOrders.calculate(order, products), List.of(),
                         invoicesByOrder.getOrDefault(order.id(), List.of()),
                         invoiceDocsByOrder.getOrDefault(order.id(), List.of()), products,
-                        plans.getOrDefault(order.id(), ArrivalPlanStore.Plan.NONE)))
+                        plans.getOrDefault(order.id(), ArrivalPlanStore.Plan.NONE), reads))
                 .toList();
     }
+
+    /** The list's shared reads; every lookup falls back to its own read for what is not in them. */
+    private record ListReads(Map<Long, Supplier> suppliers, PurchaseOrderService.ListReads purchase,
+                             PurchaseSupplierCreditService.ListViews credits) {}
 
     /** Historical damaged and short receipts, with stable purchase-value metrics. */
     @GET
@@ -993,20 +1001,36 @@ public class SourcingResource {
                                    List<PurchaseDocument> invoiceDocsOfOrder,
                                    Map<Long, be.enrosed.catalog.domain.Product> productsById,
                                    ArrivalPlanStore.Plan arrivalPlan) {
-        Supplier supplier = order.supplierId() == null ? null : suppliers.find(order.supplierId());
+        return view(order, costing, adjustments, invoicesOfOrder, invoiceDocsOfOrder, productsById, arrivalPlan, null);
+    }
+
+    private PurchaseOrderView view(PurchaseOrder order, LandedCost costing,
+                                   List<PurchaseOrderService.CartonAdjustment> adjustments,
+                                   List<be.enrosed.sourcing.domain.PurchaseInvoice> invoicesOfOrder,
+                                   List<PurchaseDocument> invoiceDocsOfOrder,
+                                   Map<Long, be.enrosed.catalog.domain.Product> productsById,
+                                   ArrivalPlanStore.Plan arrivalPlan, ListReads reads) {
+        Supplier supplier = order.supplierId() == null ? null
+                : reads != null && reads.suppliers().containsKey(order.supplierId()) ? reads.suppliers().get(order.supplierId())
+                : suppliers.find(order.supplierId());
         PurchaseOrderService.Payable payable = purchaseOrders.payable(order, costing,
                 supplier == null ? null : supplier.incoterm());
         boolean credits = supplierCredits != null && order.id() != null;
-        List<PurchasePayment> recorded = order.id() == null ? List.of() : purchaseOrders.payments(order.id());
+        List<PurchasePayment> recorded = order.id() == null ? List.of()
+                : reads != null ? reads.purchase().payments().getOrDefault(order.id(), List.of())
+                : purchaseOrders.payments(order.id());
         /* One reconciliation for the tab and the attention list, so both read the same netted terms. */
         PurchaseReconciliation reconciliation = purchaseOrders.reconciliation(order, costing, recorded, productsById);
         return new PurchaseOrderView(order, costing, adjustments,
                 PurchaseCostLabels.forOrder(order, supplier), payable, purchaseOrders.attention(order, reconciliation),
                 purchaseOrders.receiptVarianceSummary(order),
-                order.createdBy(), order.createdAt(), purchaseOrders.receiptReports(order),
+                order.createdBy(), order.createdAt(),
+                purchaseOrders.receiptReports(order, reads == null ? null : reads.purchase()),
                 reconciliation,
-                credits ? supplierCredits.views(order.id()) : List.of(),
-                credits ? supplierCredits.offsetsOnto(order.id()) : List.of(),
+                !credits ? List.of() : reads != null && reads.credits() != null
+                        ? reads.credits().views().getOrDefault(order.id(), List.of()) : supplierCredits.views(order.id()),
+                !credits ? List.of() : reads != null && reads.credits() != null
+                        ? reads.credits().offsets().getOrDefault(order.id(), List.of()) : supplierCredits.offsetsOnto(order.id()),
                 PurchaseInvoiceService.views(order, invoicesOfOrder, recorded, invoiceDocsOfOrder),
                 PurchaseInvoiceService.files(invoicesOfOrder, recorded, invoiceDocsOfOrder),
                 ArrivalPlanStore.View.of(arrivalPlan));

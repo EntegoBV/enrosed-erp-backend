@@ -359,6 +359,11 @@ public class StockService {
         return ledger.forPurchaseOrder(purchaseOrderId);
     }
 
+    /** movementsForPurchaseOrder for every container in one read. */
+    public java.util.Map<Long, List<StockMovement>> movementsByPurchaseOrder() {
+        return ledger.byPurchaseOrder();
+    }
+
     /** Every line booked from one moment up to another, oldest first. */
     public List<StockMovement> movementsBetween(Instant fromInclusive, Instant toExclusive) {
         return ledger.between(fromInclusive, toExclusive);

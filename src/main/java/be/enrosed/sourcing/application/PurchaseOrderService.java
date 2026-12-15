@@ -2893,6 +2893,24 @@ public class PurchaseOrderService {
                                 LocalDate on, int damaged, int missing, String note, String actor) {}
 
     public List<ReceiptReport> receiptReports(PurchaseOrder order) {
+        return receiptReports(order, null);
+    }
+
+    /** What the purchase list reads once for every container (erp-traag.md O1); each lookup answers as its own read. */
+    public record ListReads(Map<Long, List<PurchasePayment>> payments,
+                            Map<Long, List<be.enrosed.catalog.domain.StockMovement>> movements) {}
+
+    public ListReads listReads() {
+        Map<Long, List<PurchasePayment>> byOrder = new HashMap<>();
+        if (payments != null && payments.isResolvable())
+            for (PurchasePayment payment : payments.get().since(null))
+                byOrder.computeIfAbsent(payment.orderId(), id -> new ArrayList<>()).add(payment);
+        return new ListReads(byOrder, locationNames != null && locationNames.isResolvable()
+                ? locationNames.get().movementsByPurchaseOrder() : null);
+    }
+
+    /** {@code reads}: the list's one read of the movements; null reads this container's own. */
+    public List<ReceiptReport> receiptReports(PurchaseOrder order, ListReads reads) {
         List<ReceiptReport> reports = new ArrayList<>();
         for (PurchaseOrderLine line : order.lines()) {
             if (line.productId() == null || (line.damaged() == 0 && line.missing() == 0)) continue;
@@ -2902,7 +2920,9 @@ public class PurchaseOrderService {
                     order.receivedOn(), line.damaged(), line.missing(), line.issueNote(), null));
         }
         if (order.id() != null && locationNames != null && locationNames.isResolvable()) {
-            for (be.enrosed.catalog.domain.StockMovement move : locationNames.get().movementsForPurchaseOrder(order.id())) {
+            for (be.enrosed.catalog.domain.StockMovement move : reads != null && reads.movements() != null
+                    ? reads.movements().getOrDefault(order.id(), List.of())
+                    : locationNames.get().movementsForPurchaseOrder(order.id())) {
                 if (!move.kind().isReceiptIssue()) continue;
                 Product product = productOrNull(move.productId());
                 int pieces = Math.abs(move.delta());

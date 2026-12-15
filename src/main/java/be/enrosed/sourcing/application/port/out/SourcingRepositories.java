@@ -64,6 +64,8 @@ public interface SourcingRepositories {
         List<be.enrosed.sourcing.domain.PurchaseSupplierCredit> forOrder(long orderId);
         /** The credits of other orders that were offset as a payment on this one. */
         List<be.enrosed.sourcing.domain.PurchaseSupplierCredit> offsetOnto(long orderId);
+        /** Every credit on every order, in no particular order; null when the adapter cannot list them. */
+        default List<be.enrosed.sourcing.domain.PurchaseSupplierCredit> all() { return null; }
         Optional<be.enrosed.sourcing.domain.PurchaseSupplierCredit> find(long orderId, long creditId);
         /** The credit an offset payment settles, if any. */
         Optional<be.enrosed.sourcing.domain.PurchaseSupplierCredit> forOffsetPayment(long paymentId);

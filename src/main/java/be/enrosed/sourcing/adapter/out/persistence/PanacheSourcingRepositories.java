@@ -131,6 +131,11 @@ public final class PanacheSourcingRepositories {
         }
 
         @Override
+        public List<PurchaseSupplierCredit> all() {
+            return dao.listAll().stream().map(SupplierCreditAdapter::toDomain).toList();
+        }
+
+        @Override
         public List<PurchaseSupplierCredit> offsetOnto(long orderId) {
             return dao.list("offsetOrderId = ?1 order by settledOn, id", orderId).stream()
                     .map(SupplierCreditAdapter::toDomain).toList();

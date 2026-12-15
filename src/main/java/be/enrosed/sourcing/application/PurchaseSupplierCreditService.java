@@ -28,6 +28,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -89,16 +90,47 @@ public class PurchaseSupplierCreditService {
                                    BigDecimal amountEur) {}
 
     public List<CreditView> views(long orderId) {
-        return credits.forOrder(orderId).stream().map(credit -> new CreditView(credit.id(), credit.notedOn(),
+        return credits.forOrder(orderId).stream().map(this::view).toList();
+    }
+
+    private CreditView view(PurchaseSupplierCredit credit) {
+        return new CreditView(credit.id(), credit.notedOn(),
                 credit.amount(), credit.currency(), credit.amountEur(), credit.reason(), credit.note(),
                 credit.status(), credit.settledOn(), credit.offsetOrderId(),
                 credit.offsetOrderId() == null ? null : number(credit.offsetOrderId()),
-                credit.offsetPaymentId(), credit.recordedAt(), credit.actor())).toList();
+                credit.offsetPaymentId(), credit.recordedAt(), credit.actor());
+    }
+
+    /**
+     * views and offsetsOnto of every order from one read (the purchase list, erp-traag.md O1); each list in the order
+     * its own query gives (noted, resp. settled day, then id; an empty day last, as PostgreSQL sorts it).
+     */
+    public record ListViews(Map<Long, List<CreditView>> views, Map<Long, List<CreditOffsetView>> offsets) {}
+
+    public ListViews listViews() {
+        List<PurchaseSupplierCredit> all = credits.all();
+        if (all == null) return null;
+        Map<Long, List<CreditView>> views = new java.util.HashMap<>();
+        Map<Long, List<CreditOffsetView>> offsets = new java.util.HashMap<>();
+        all.stream().sorted(java.util.Comparator.comparing(PurchaseSupplierCredit::notedOn,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                        .thenComparing(PurchaseSupplierCredit::id, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                .forEach(credit -> views.computeIfAbsent(credit.orderId(), id -> new java.util.ArrayList<>()).add(view(credit)));
+        all.stream().filter(credit -> credit.offsetOrderId() != null)
+                .sorted(java.util.Comparator.comparing(PurchaseSupplierCredit::settledOn,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()))
+                        .thenComparing(PurchaseSupplierCredit::id, java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())))
+                .forEach(credit -> offsets.computeIfAbsent(credit.offsetOrderId(), id -> new java.util.ArrayList<>()).add(offset(credit)));
+        return new ListViews(views, offsets);
     }
 
     public List<CreditOffsetView> offsetsOnto(long orderId) {
-        return credits.offsetOnto(orderId).stream().map(credit -> new CreditOffsetView(credit.id(),
-                credit.orderId(), number(credit.orderId()), credit.offsetPaymentId(), credit.amountEur())).toList();
+        return credits.offsetOnto(orderId).stream().map(this::offset).toList();
+    }
+
+    private CreditOffsetView offset(PurchaseSupplierCredit credit) {
+        return new CreditOffsetView(credit.id(), credit.orderId(), number(credit.orderId()), credit.offsetPaymentId(),
+                credit.amountEur());
     }
 
     @Transactional
