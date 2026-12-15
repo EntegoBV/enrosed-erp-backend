@@ -6089,5 +6089,9 @@ decisions `BESLUITEN-AI.md` 6-7. All additive.
   `reply`, `replyDutch`, `replyLanguage` because the SDK's schema lists properties alphabetically and the model writes
   them in that order. Internal notes only with `useNotes: true` here (BESLUITEN-AI 2); `/ai/draft` keeps its old
   default. Capability `ai-draft-stream`. Strong model without fallbacks, one at a time per person until the last line.
+  A screen that leaves before Claude's first words never gets its body written: `InboxCrmResource.lines` adds a close
+  handler (`ServerHttpResponse.addCloseHandler`, plus a `closed()` check) that calls `Lines.abandon()`, which closes
+  the answer and frees the one-at-a-time lock. `InboxAi.once` makes write and abandon exclusive. Without it the lock
+  stayed until a restart (409 "Claude is nog met je vorige vraag bezig." for every later draft and summary).
 - Local check without a real call: `work/mail-snel/run/be-ai/fake-anthropic.mjs` (127.0.0.1, `INBOX_AI_BASE_URL`)
   logs every request body. Report: `work/mail-snel/notes/resultaat-be-ai.md`.
