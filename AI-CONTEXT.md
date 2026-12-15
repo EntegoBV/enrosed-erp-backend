@@ -6074,3 +6074,11 @@ decisions in BESLUITEN-ERP.md). Every list answer stays byte for byte the same J
   `Cache-Control: private, no-store`, 304 on a match. CORS allows `If-None-Match`, exposes `ETag`.
 - Not done on purpose (decisions): change-stamp triggers, a cross-request answer cache, the photo pass in the URL, any
   pool size change, a Vercel rewrite. Proof and numbers: work/mail-snel/notes/resultaat-be-snel.md.
+
+### Review fixes (2026-12-15)
+- `SalesListPreloads.held()` read `held.payments` on the CDI client proxy (always null), so the preloads were filled
+  but never used. It now reads through `self()` (the contextual object). `/api/sales-orders` on the local copy:
+  216 statements (was 943 with the bug, 7,486 before the round); `/api/partner-financing` 166. Answers byte-equal.
+  Rule: never read fields of a request-scoped bean through `Instance.get()`; use a method.
+- `@Uncompressed` also on every `/api/media-assets` JSON answer (Summary/Detail carry the public share token) and on
+  `POST /api/inbox/mailboxes/google/start` (sign-in URL with the state token).
