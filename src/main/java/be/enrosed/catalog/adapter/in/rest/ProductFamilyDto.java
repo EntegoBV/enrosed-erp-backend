@@ -410,11 +410,20 @@ public record ProductFamilyDto(
         return List.copyOf(issues);
     }
 
+    /** The projection holds no state of its own: one per ObjectMapper, not two per family (erp-traag.md C3). */
+    private static volatile PublicFamilyPhotoProjection sharedPhotos;
+    private static volatile ObjectMapper sharedPhotosJson;
+
     private static PublicFamilyPhotoProjection publicPhotos(ObjectMapper json) {
+        PublicFamilyPhotoProjection shared = sharedPhotos;
+        if (shared != null && sharedPhotosJson == json) return shared;
         FamilyPhotoVariantResolver photoVariants = new FamilyPhotoVariantResolver();
-        return new PublicFamilyPhotoProjection(
+        PublicFamilyPhotoProjection made = new PublicFamilyPhotoProjection(
                 new FamilyPhotoPublicationPolicy(photoVariants, json), photoVariants,
                 new PublicProductNameResolver(), json);
+        sharedPhotos = made;
+        sharedPhotosJson = json;
+        return made;
     }
 
     private static void channelPhotoIssue(

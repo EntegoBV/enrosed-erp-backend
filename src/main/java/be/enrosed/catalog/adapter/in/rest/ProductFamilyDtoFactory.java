@@ -48,4 +48,38 @@ public class ProductFamilyDtoFactory {
         return localization == null ? result
                 : result.withAdditionalPublicationIssues(localization.issues(family, members));
     }
+
+    /**
+     * The list (erp-traag.md C1/C2, 2026-12-15): the same projection as {@link #from} per family, from five reads for
+     * all families instead of five per family, and the family-independent part of the publication check read once.
+     * Identifiers, provenance and conflicts come in id order; a single family reads them in the database's own order,
+     * which is the same order unless rows were rewritten.
+     */
+    public java.util.List<ProductFamilyDto> fromAll(java.util.List<ProductFamilyEntity> families) {
+        var members = grouped(products.list("familyId is not null order by variantPosition, id"), member -> member.familyId);
+        var familyIdentifiers = grouped(identifiers.list("ownerType = ?1 and familyId is not null order by id", "FAMILY"),
+                row -> row.familyId);
+        var familyPrices = grouped(prices.list("familyId is not null order by id"), row -> row.familyId);
+        var familyProvenance = grouped(provenance.list("ownerType = ?1 and familyId is not null order by id", "FAMILY"),
+                row -> row.familyId);
+        var familyConflicts = grouped(conflicts.list("familyKey is not null order by id"), row -> row.familyKey);
+        var lookups = localization == null ? null : localization.lookups();
+        return families.stream().map(family -> {
+            var own = members.getOrDefault(family.id, java.util.List.of());
+            ProductFamilyDto result = ProductFamilyDto.from(family,
+                    familyIdentifiers.getOrDefault(family.id, java.util.List.of()),
+                    familyPrices.getOrDefault(family.id, java.util.List.of()),
+                    familyProvenance.getOrDefault(family.id, java.util.List.of()),
+                    family.familyKey == null ? java.util.List.of() : familyConflicts.getOrDefault(family.familyKey, java.util.List.of()),
+                    own, json);
+            return lookups == null ? result
+                    : result.withAdditionalPublicationIssues(localization.issues(family, own, lookups));
+        }).toList();
+    }
+
+    private static <K, T> java.util.Map<K, java.util.List<T>> grouped(java.util.List<T> rows, java.util.function.Function<T, K> key) {
+        java.util.Map<K, java.util.List<T>> map = new java.util.HashMap<>();
+        for (T row : rows) map.computeIfAbsent(key.apply(row), k -> new java.util.ArrayList<>()).add(row);
+        return map;
+    }
 }

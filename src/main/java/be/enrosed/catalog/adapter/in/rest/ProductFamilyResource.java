@@ -133,11 +133,11 @@ public class ProductFamilyResource {
 
     @GET
     public List<ProductFamilyDto> list() {
-        return families.findAll().list().stream()
+        return familyDtos.fromAll(families.findAll().list().stream()
                 .sorted(Comparator.comparingInt((ProductFamilyEntity item) -> item.categoryPosition)
                         .thenComparingInt(item -> item.productPosition)
                         .thenComparing(item -> safe(item.name), String.CASE_INSENSITIVE_ORDER))
-                .map(this::dto).toList();
+                .toList());
     }
 
     @GET @Path("/{id}")

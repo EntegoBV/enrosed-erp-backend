@@ -5,6 +5,7 @@ import be.enrosed.catalog.adapter.out.persistence.CanonicalCatalogDaos;
 import be.enrosed.catalog.adapter.out.persistence.CatalogDaos;
 import be.enrosed.catalog.adapter.out.persistence.CategoryEntity;
 import be.enrosed.catalog.adapter.out.persistence.CategoryTextEntity;
+import be.enrosed.catalog.adapter.out.persistence.ContentTranslationEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductFamilyEntity;
 import be.enrosed.catalog.adapter.out.persistence.ProductFamilyTextEntity;
@@ -48,26 +49,64 @@ public class PublicLocalizationCompletenessService {
         this.json = json;
     }
 
+    /**
+     * What the check reads that does not depend on the family: the categories and the required copy per scope and
+     * language. {@link #lookups()} reads it lazily, each part once (the family list, erp-traag.md C2); a lone check
+     * makes its own.
+     */
+    public final class Lookups {
+        private List<CategoryEntity> categories;
+        private final java.util.Map<ContentScope, List<ContentTranslationEntity>> copy = new java.util.EnumMap<>(ContentScope.class);
+        private final java.util.Map<String, List<String>> missingCopy = new java.util.HashMap<>();
+
+        List<CategoryEntity> categories() {
+            if (categories == null) categories = PublicLocalizationCompletenessService.this.categories.listAll();
+            return categories;
+        }
+
+        /** content.missingRequired(scope, language), from one read of the scope. */
+        List<String> missingCopy(ContentScope scope, Language language) {
+            return missingCopy.computeIfAbsent(scope.name() + ':' + language.name(), key ->
+                    copy.computeIfAbsent(scope, content::list).stream()
+                            .filter(entity -> entity.required)
+                            .filter(entity -> entity.texts.stream().noneMatch(text ->
+                                    text.language == language && text.value != null && !text.value.isBlank()))
+                            .map(entity -> entity.key)
+                            .toList());
+        }
+    }
+
+    public Lookups lookups() { return new Lookups(); }
+
     public List<String> issues(ProductFamilyEntity family, List<ProductEntity> members) {
+        return issues(family, members, null);
+    }
+
+    public List<String> issues(ProductFamilyEntity family, List<ProductEntity> members, Lookups lookups) {
         List<String> issues = new ArrayList<>();
         if (ready(family.websiteStatus)) {
-            issues.addAll(missing(family, members, CatalogChannel.WEBSITE));
+            issues.addAll(missing(family, members, CatalogChannel.WEBSITE, lookups));
         }
         if (ready(family.catalogueStatus)) {
-            issues.addAll(missing(family, members, CatalogChannel.CATALOGUE));
+            issues.addAll(missing(family, members, CatalogChannel.CATALOGUE, lookups));
         }
         return List.copyOf(issues);
     }
 
     public List<String> missing(
             ProductFamilyEntity family, List<ProductEntity> members, CatalogChannel channel) {
+        return missing(family, members, channel, null);
+    }
+
+    private List<String> missing(
+            ProductFamilyEntity family, List<ProductEntity> members, CatalogChannel channel, Lookups lookups) {
         ContentScope scope = channel == CatalogChannel.WEBSITE
                 ? ContentScope.WEBSITE : ContentScope.CATALOG;
         String channelKey = channel == CatalogChannel.WEBSITE ? "website" : "catalog";
         String familyKey = blank(family.publicHandle) ? family.familyKey : family.publicHandle;
         String prefix = channelKey + ".families." + familyKey;
         List<String> missing = new ArrayList<>();
-        CategoryEntity category = categories.listAll().stream()
+        CategoryEntity category = (lookups == null ? categories.listAll() : lookups.categories()).stream()
                 .filter(item -> Objects.equals(item.id, family.categoryId)
                         || Objects.equals(CategoryPublicKey.from(item.code),
                                 CategoryPublicKey.from(family.categoryKey)))
@@ -160,7 +199,7 @@ public class PublicLocalizationCompletenessService {
                         }
                     });
 
-            content.missingRequired(scope, language).forEach(key ->
+            (lookups == null ? content.missingRequired(scope, language) : lookups.missingCopy(scope, language)).forEach(key ->
                     missing.add(channelKey + ".copy." + locale + "." + key));
         }
         return List.copyOf(missing);
