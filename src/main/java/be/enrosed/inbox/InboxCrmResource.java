@@ -15,6 +15,9 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 
+import org.jboss.resteasy.reactive.server.core.CurrentRequestManager;
+import org.jboss.resteasy.reactive.server.spi.ServerHttpResponse;
+
 import java.util.Map;
 
 import static be.enrosed.inbox.CrmDtos.DismissInput;
@@ -210,9 +213,14 @@ public class InboxCrmResource {
 
     /**
      * The answer was opened before this point, so every refusal up to the model's first words left as an ordinary
-     * error. From here each line goes out as it is written; nothing on the way may hold it back or keep it.
+     * error. From here each line goes out as it is written; nothing on the way may hold it back or keep it. A screen
+     * that left while Claude was still thinking never gets its body written, so the close of the connection lets
+     * the answer (and the strong route's one-at-a-time) go instead.
      */
     private static Response lines(InboxAi.Lines lines) {
+        ServerHttpResponse response = CurrentRequestManager.get().serverResponse();
+        response.addCloseHandler(lines::abandon);
+        if (response.closed()) lines.abandon();
         StreamingOutput body = lines::write;
         return Response.ok(body).type(JSON_LINES)
                 .header("Cache-Control", "no-store, no-transform")

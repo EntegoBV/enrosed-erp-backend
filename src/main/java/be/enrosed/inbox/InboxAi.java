@@ -60,6 +60,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -208,6 +209,25 @@ public class InboxAi {
     @FunctionalInterface
     public interface Lines {
         void write(OutputStream out) throws IOException;
+
+        /** The screen went away before the first byte, so write never runs: what the answer holds is let go here. */
+        default void abandon() {}
+    }
+
+    /** Lines written once, or let go once when the screen left first: never both, so nothing is released twice. */
+    private static Lines once(Lines body, Runnable abandoned) {
+        AtomicBoolean taken = new AtomicBoolean();
+        return new Lines() {
+            @Override
+            public void write(OutputStream out) throws IOException {
+                if (taken.compareAndSet(false, true)) body.write(out);
+            }
+
+            @Override
+            public void abandon() {
+                if (taken.compareAndSet(false, true)) abandoned.run();
+            }
+        };
     }
 
     /** Whether the server has a key: without one the screens offer none of this. */
@@ -322,7 +342,7 @@ public class InboxAi {
 
     /** The reply's words as delta lines while the JSON comes in, then the whole draft, Dutch reading included. */
     private Lines draftLines(TextAnswer answer, Prompt prompt, Runnable after) {
-        return out -> {
+        return once(out -> {
             try (answer) {
                 ReplyPicker picker = new ReplyPicker("reply");
                 for (String piece = answer.next(); piece != null; piece = answer.next()) {
@@ -346,7 +366,10 @@ public class InboxAi {
             } finally {
                 after.run();
             }
-        };
+        }, () -> {
+            answer.close();
+            after.run();
+        });
     }
 
     /**
@@ -1734,7 +1757,7 @@ public class InboxAi {
      * is done. After the first line nothing can become an HTTP error any more: what fails is one "error" line.
      */
     private Lines lines(TextAnswer answer, String language, boolean truncated, Consumer<String> kept) {
-        return out -> {
+        return once(out -> {
             try (answer) {
                 for (String piece = answer.next(); piece != null; piece = answer.next()) line(out, delta(piece));
                 String text = answer.finish();
@@ -1746,7 +1769,7 @@ public class InboxAi {
                 LOG.warnf("Inbox AI: a streamed answer broke off (%s)", failure.getClass().getSimpleName());
                 line(out, error("De AI-vraag is mislukt. Probeer het opnieuw."));
             }
-        };
+        }, answer::close);
     }
 
     private ObjectNode delta(String piece) {
