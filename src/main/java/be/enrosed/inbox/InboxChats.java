@@ -512,6 +512,11 @@ public class InboxChats {
 
     /** 2026-12-15: withHits, a sales list: each row also names the mail that asked (RowSort.hit). */
     private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope, boolean withHits) {
+        return rows(aggs, boxes, scope, withHits, null);
+    }
+
+    /** 2026-12-15: view, the board a category list read already (null: read the rows' own). */
+    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope, boolean withHits, MailBoard.View view) {
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
         if (ids.isEmpty()) return List.of();
         /* Round 9 fix (EE-14): a Meldingen row of a chat that also has a conversation with people has the chat's kind
@@ -527,7 +532,7 @@ public class InboxChats {
         Supplier<ThreadStore.Own> own = ownOnce();
         /* Round 9: what waits in the outbox, asked once for the whole answer. */
         Map<String, OutboxDtos.RowSend> pending = pending(boxes, aggs.stream().map(Agg::key).toList());
-        Map<String, ChatSortDtos.RowSort> sorts = sorts(boxes, scope, aggs.stream().map(Agg::key).toList(), withHits);
+        Map<String, ChatSortDtos.RowSort> sorts = sorts(boxes, scope, aggs.stream().map(Agg::key).toList(), withHits, view);
         List<ChatRow> rows = new ArrayList<>(aggs.size());
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
@@ -539,10 +544,11 @@ public class InboxChats {
     }
 
     /** 2026-12-15: the rows' tags (MailBoard); none while the capability is off or when they cannot be read. */
-    private Map<String, ChatSortDtos.RowSort> sorts(List<Long> boxes, String scope, List<String> keys, boolean withHits) {
+    private Map<String, ChatSortDtos.RowSort> sorts(List<Long> boxes, String scope, List<String> keys, boolean withHits,
+                                                    MailBoard.View view) {
         if (!board.on() || keys.isEmpty()) return Map.of();
         try {
-            return board.sorts(inbox.me(), boxes, SCOPE_PEOPLE.equals(scope) ? PEOPLE : NOTIFICATIONS, keys, withHits);
+            return board.sorts(inbox.me(), boxes, SCOPE_PEOPLE.equals(scope) ? PEOPLE : NOTIFICATIONS, keys, withHits, view);
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox: the tags of the rows were not read (%s)", failure.getClass().getSimpleName());
             return Map.of();
@@ -951,8 +957,10 @@ public class InboxChats {
             }
         }
         if (search != null) filters.append(" and g.hit_n = 1");
+        MailBoard.View view = null;
         if (category != null) {
-            Set<String> keys = board.keys(me, boxes, kinds, category, done);
+            view = board.view(me, boxes, kinds);
+            Set<String> keys = board.keys(view, category, done);
             if (keys.isEmpty()) return new ChatPage(List.of(), null, List.of(), List.of(), List.of(), null);
             /* Verkoopkansen answered: also the Afgehandeld ones. */
             if (done && "sales".equals(category) && "ALL".equals(filter)) {
@@ -993,7 +1001,8 @@ public class InboxChats {
         List<ChatRow> pinned = Boolean.TRUE.equals(withPinned) && SCOPE_PEOPLE.equals(scope) && "ALL".equals(filter)
                 && search == null && partyKind == null && mailboxId == null && position == null ? pinnedRows(boxes) : List.of();
         /* changedAt over every conversation of each chat, not only this scope's (changedAcross). */
-        return new ChatPage(rows(changedAcross(aggs, boxes), boxes, scope, "sales".equals(category)), next, hits, notices, pinned, null);
+        return new ChatPage(rows(changedAcross(aggs, boxes), boxes, scope, "sales".equals(category), view), next, hits, notices,
+                pinned, null);
     }
 
     /**
@@ -2037,6 +2046,30 @@ public class InboxChats {
     }
 
     /** The mails with these ids that sit in mailboxes the caller may see, in the order asked. */
+    /**
+     * 2026-12-15, categories (MailBillBodies): one conversation read from its mailbox exactly as opening it does (the
+     * path of bodies(): read outside a transaction, stored with Origin.OPEN, unread marks kept). False when it failed.
+     */
+    boolean readConversation(InboxMailboxEntity mailbox, long threadId, String remoteId) {
+        try {
+            RemoteMail.Thread remote = providers.of(mailbox).loadThread(mailbox, remoteId);
+            if (remote != null) txOnce(() -> store.store(mailbox, keepRead(remote, readHere(threadId)), ThreadStore.Origin.OPEN));
+            return true;
+        } catch (GmailException failure) {
+            if (failure.code() == GmailException.Code.NOT_FOUND) {
+                tx(() -> {
+                    ThreadStore.deleteConversationOf(threadId);
+                    return null;
+                });
+                return true;
+            }
+            providers.failed(mailbox.id, failure);
+            return false;
+        } catch (RuntimeException failure) {
+            return false;
+        }
+    }
+
     private List<Shell> shells(List<Long> ids, Set<Long> boxes) {
         if (ids.isEmpty()) return List.of();
         Map<Long, Shell> found = new HashMap<>();

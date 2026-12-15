@@ -286,7 +286,7 @@ public class MailBills {
         boolean byAge = input.olderThanDays() != null;
         List<Long> asked = input.messageIds() == null ? List.of() : input.messageIds().stream().filter(Objects::nonNull).distinct().toList();
         if (byAge == !asked.isEmpty()) throw new BadRequestException("Kies betalingen of een aantal dagen.");
-        if (asked.size() > 100) throw new BadRequestException("Maximaal 100 betalingen tegelijk.");
+        if (asked.size() > 1000) throw new BadRequestException("Maximaal 1000 betalingen tegelijk.");
         if (byAge && (!done || input.olderThanDays() < 1 || input.olderThanDays() > 365)) {
             throw new BadRequestException("Ongeldig aantal dagen.");
         }
@@ -307,14 +307,15 @@ public class MailBills {
             InboxBillEntity mark = InboxBillEntity.findById(bill.key());
             if (done && !bill.open()) continue;
             if (!done && (mark == null || mark.doneAt == null)) continue;
-            if (mark == null) {
+            boolean fresh = mark == null;
+            if (fresh) {
                 mark = new InboxBillEntity();
                 mark.billKey = bill.key();
-                mark.persist();
             }
             mark.doneAt = done ? now : null;
             mark.doneBy = done ? me : null;
             mark.updatedAt = now;
+            if (fresh) mark.persist();
             changed.add(bill.row().id());
         }
         em.flush();

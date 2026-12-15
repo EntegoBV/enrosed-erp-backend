@@ -187,7 +187,8 @@ public class InboxService {
            and what the server offers (offer, above). The token's value therefore differs once from round 8's: a client
            that held the old one reads everything once. */
         String outbox = outboxMark(ids, fell);
-        String sorted = boardMark(me, ids, fell);
+        MailBoard.Mark sortMark = boardMark(me, ids, fell);
+        String sorted = sortMark == null ? "" : sortMark.digest();
         String input = me + "|" + threads[0] + "|" + threads[1] + "|" + chatRows[0] + "|" + chatRows[1] + "|" + boxesPart
                 + "|" + today + "|" + moments.changeMark() + "|" + crm + (outbox.isEmpty() ? "" : "|" + outbox)
                 + (sorted.isEmpty() ? "" : "|" + sorted) + offer;
@@ -208,7 +209,7 @@ public class InboxService {
             fell[0] = true;
             figures = InboxChats.Counts.NONE;
         }
-        ChatSortDtos.CategoryCounts categories = categoryCounts(me, ids, fell);
+        ChatSortDtos.CategoryCounts categories = categoryCounts(me, ids, sortMark, fell);
         OutboxDtos.SummarySend outboxPart = outboxSummary(me, fell);
         String changeToken = fell[0] ? token(input + PARTIAL) : token(input);
         return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
@@ -274,22 +275,22 @@ public class InboxService {
      * 2026-12-15, categories: the open bills and the caller's two settings as a digest (MailBoard.mark), so a bill paid
      * in the ERP or ticked by a colleague moves the token. "" while the capability is off; a failure sets fell[0].
      */
-    private String boardMark(String me, List<Long> mailboxIds, boolean[] fell) {
-        if (!board.on()) return "";
+    private MailBoard.Mark boardMark(String me, List<Long> mailboxIds, boolean[] fell) {
+        if (!board.on()) return null;
         try {
             return QuarkusTransaction.requiringNew().call(() -> board.mark(me, mailboxIds));
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox: the bills' change mark failed (%s); left out", failure.getClass().getSimpleName());
             fell[0] = true;
-            return "";
+            return null;
         }
     }
 
     /** The category figures (MailBoard.counts); null while off or when they failed (then fell[0]). */
-    private ChatSortDtos.CategoryCounts categoryCounts(String me, List<Long> mailboxIds, boolean[] fell) {
+    private ChatSortDtos.CategoryCounts categoryCounts(String me, List<Long> mailboxIds, MailBoard.Mark mark, boolean[] fell) {
         if (!board.on()) return null;
         try {
-            return QuarkusTransaction.requiringNew().call(() -> board.counts(me, mailboxIds, InboxChats.PEOPLE));
+            return QuarkusTransaction.requiringNew().call(() -> board.counts(me, mailboxIds, InboxChats.PEOPLE, mark));
         } catch (RuntimeException failure) {
             LOG.warnf("Inbox: the category figures failed (%s); left out", failure.getClass().getSimpleName());
             fell[0] = true;

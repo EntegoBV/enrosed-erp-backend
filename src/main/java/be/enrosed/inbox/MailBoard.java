@@ -58,7 +58,10 @@ public class MailBoard {
     record Caller(Map<String, String> manual, Set<String> hidden, Set<String> billChats, long openBills, List<Long> openIds) {}
 
     Caller caller(String me, List<Long> boxes) {
-        List<MailBills.Bill> all = bills.all(me, boxes);
+        return callerOf(me, bills.all(me, boxes));
+    }
+
+    private Caller callerOf(String me, List<MailBills.Bill> all) {
         Set<String> billChats = new HashSet<>();
         for (MailBills.Bill bill : all) if (bill.open()) billChats.add(bill.row().chatKey());
         List<Long> openIds = MailBills.openIds(all);
@@ -151,13 +154,15 @@ public class MailBoard {
 
     /** The tags of these chats (rows of any list), null when the capability is off; with hits for a sales list. */
     Map<String, ChatSortDtos.RowSort> sorts(String me, List<Long> boxes, List<String> kinds, Collection<String> keys,
-                                            boolean withHits) {
+                                            boolean withHits, View view) {
         if (!on() || keys.isEmpty()) return Map.of();
-        Caller caller = caller(me, boxes);
+        Caller caller = view != null ? view.caller() : caller(me, boxes);
         Instant since = Instant.now().minus(MailBills.WINDOW);
         Map<String, ChatSortDtos.SortHit> hits = withHits ? hits(boxes, kinds, keys) : Map.of();
         Map<String, ChatSortDtos.RowSort> sorts = new HashMap<>();
-        for (Facts chat : facts(boxes, kinds, keys)) {
+        List<Facts> chats = view == null ? facts(boxes, kinds, keys)
+                : keys.stream().map(view.facts()::get).filter(java.util.Objects::nonNull).toList();
+        for (Facts chat : chats) {
             List<String> tags = tags(chat, caller.manual().get(chat.key()), caller.billChats().contains(chat.key()), since);
             sorts.put(chat.key(), new ChatSortDtos.RowSort(tags, tags.contains("sales") ? hits.get(chat.key()) : null));
         }
@@ -191,11 +196,20 @@ public class MailBoard {
      * scope with that tag, without the caller's hidden senders. done: for sales the answered ones, else all (the list's
      * filter takes the Afgehandeld ones out or in).
      */
-    Set<String> keys(String me, List<Long> boxes, List<String> kinds, String category, boolean done) {
-        Caller caller = caller(me, boxes);
+    /** One read of the board for a list: the caller's part and every chat of the scope. */
+    record View(Caller caller, Map<String, Facts> facts) {}
+
+    View view(String me, List<Long> boxes, List<String> kinds) {
+        Map<String, Facts> facts = new HashMap<>();
+        for (Facts chat : facts(boxes, kinds, null)) facts.put(chat.key(), chat);
+        return new View(caller(me, boxes), facts);
+    }
+
+    Set<String> keys(View view, String category, boolean done) {
+        Caller caller = view.caller();
         Instant since = Instant.now().minus(MailBills.WINDOW);
         Set<String> keys = new HashSet<>();
-        for (Facts chat : facts(boxes, kinds, null)) {
+        for (Facts chat : view.facts().values()) {
             if (hidden(chat, caller)) continue;
             if ("sales".equals(category) && done) {
                 if (answered(chat, since) && !"other".equals(caller.manual().get(chat.key()))) keys.add(chat.key());
@@ -209,9 +223,9 @@ public class MailBoard {
     }
 
     /** The figures of the category buttons (people, not Afgehandeld; payments: open bills); null while off. */
-    ChatSortDtos.CategoryCounts counts(String me, List<Long> boxes, List<String> kinds) {
+    ChatSortDtos.CategoryCounts counts(String me, List<Long> boxes, List<String> kinds, Mark mark) {
         if (!on()) return null;
-        Caller caller = caller(me, boxes);
+        Caller caller = callerOf(me, mark != null ? mark.bills() : bills.all(me, boxes));
         Instant since = Instant.now().minus(MailBills.WINDOW);
         Map<String, Long> counts = new HashMap<>();
         for (Facts chat : facts(boxes, kinds, null)) {
@@ -229,8 +243,11 @@ public class MailBoard {
      * The change token's part: the open bills' rows and the caller's two settings, as a digest. A bill paid in the ERP,
      * ticked by a colleague or sorted again moves it. "" while off.
      */
-    String mark(String me, List<Long> boxes) {
-        if (!on()) return "";
+    /** The token's part, with the bills it was made from (the summary counts from the same read). */
+    record Mark(String digest, List<MailBills.Bill> bills) {}
+
+    Mark mark(String me, List<Long> boxes) {
+        if (!on()) return new Mark("", List.of());
         List<MailBills.Bill> all = bills.all(me, boxes);
         StringBuilder input = new StringBuilder();
         for (Long id : MailBills.openIds(all)) input.append(id).append(',');
@@ -238,7 +255,7 @@ public class MailBoard {
                 .append(String.join("\n", HiddenSendersResource.of(em, me)));
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(input.toString().getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest, 0, 8);
+            return new Mark(HexFormat.of().formatHex(digest, 0, 8), all);
         } catch (NoSuchAlgorithmException impossible) {
             throw new IllegalStateException(impossible);
         }

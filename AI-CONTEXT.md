@@ -6038,3 +6038,31 @@ stay in place. Search, agenda previews and automatic readings without translatio
   (`freightCredited`), so several credit notes can each give back a part; over what is left is a 409 at creation and on
   every save of the concept (`validateCreditNoteForSave`). The proposal adds `freightCreditedEur`; `freightAlreadyCredited`
   now means nothing is left.
+
+## Mail categories: Betalingen, Verkoopkansen, figures from the server (be-mail, 2026-12-15)
+
+Contract: `work/mail-snel/notes/CONTRACT-MAIL.md` (capability word `categories`). Decisions: `BESLUITEN-MAIL.md`.
+
+- Migration `docs/migrations/2026-12-15/inbox-mail-sort-postgresql.sql` (rerunnable; in the Dockerfile and the migration
+  script after `inbox-unsubscribe`): nine nullable columns on `inbox_message` (`sort_v`, `sort_body`, `topics`, `ask`,
+  `bill`, `bill_key`, `bill_ref`, `bill_amount`, `bill_reminder`), three on `inbox_thread` (`topics`, `ask_at`,
+  `ask_message_id`), table `inbox_bill` (the team's tick per bill), two partial indexes (not named in the entities).
+- `MailSort`: the rules for one incoming mail (topics tica/esta/containers, bill 0/1/2, ask 0/1/2, reference, amount).
+  A mail "ter info" or a doorleverfactuur is no bill. Raise `VERSION` when a rule changes: the pass sorts again.
+- `MailSortListener` (StoreListener) sorts new mail as it is stored; `MailSortPass` (every 60 s, 5 s after start)
+  sorts what waits, batch by batch, JDBC writes, never moves `updated_at`. `POST /api/inbox/maintenance/sort` runs it
+  by hand. `INBOX_SORT_ENABLED` (true), `INBOX_SORT_BATCH` (500). `CategoriesCapability` turns on once at most 200
+  incoming mails wait and stays on.
+- `MailBills`: one row per bill (`bill_key` = sender domain + blind number, else the Message-ID's digest), 90 days,
+  Chats and Meldingen. Open unless ticked since its newest mail or PAID in the ERP (`company_cost.paid_on`, a purchase
+  invoice settled by its payments). BOOKED and BANK are only words. A chat's Afgehandeld never closes a bill; no start
+  date. Hidden senders and personal "Overig" left out; personal "Betaling" without a bill adds its newest mail.
+  `GET /api/inbox/bills`, `POST /api/inbox/bills/done` (`messageIds` up to 1000, or `olderThanDays`; answers the ids
+  that changed for undo).
+- `MailBoard`: one predicate for tags, category lists and `counts.categories`; `GET /chats?category=&state=`;
+  `tags`/`hit` on every ChatRow (`ChatSortDtos.RowSort`). The summary's change token holds the open bills and the
+  caller's categories and hidden senders.
+- `MailBillBodies`: open bills stored as headers only get their conversation read like a click (10 a minute,
+  respects SyncBackoff, marks nothing read).
+- Local proof (invented mail, 2,665 mails): sorting everything 0.3 to 0.8 s; summary +5 ms, a poll +1.3 ms, a
+  category page 11 to 19 ms, a bills page 4 ms. Report: `work/mail-snel/notes/resultaat-be-mail.md`.
