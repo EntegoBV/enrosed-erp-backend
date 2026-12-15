@@ -11,6 +11,7 @@ import java.util.List;
 @ApplicationScoped
 public class PartnerSettlements {
     @Inject EntityManager entities;
+    @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
     public record Line(Long productId, int quantity, BigDecimal proceedsEur, BigDecimal costEur,
                        BigDecimal revenueEur, BigDecimal advanceEur) {}
     public record Snapshot(BigDecimal revenueEur, BigDecimal costEur, BigDecimal advanceEur,
@@ -20,11 +21,13 @@ public class PartnerSettlements {
         }
     }
     public Snapshot find(long id) {
-        var row = entities.find(PartnerSettlementEntity.class, id);
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        var row = held != null ? held.settlements.get(id) : entities.find(PartnerSettlementEntity.class, id);
         return row == null ? null : new Snapshot(row.revenueEur, row.costEur, row.advanceEur,
                 row.finalSettlement == null || row.finalSettlement,
-                entities.createQuery("from PartnerSettlementLineEntity l where l.salesOrderId=:id order by l.id", PartnerSettlementLineEntity.class)
-                        .setParameter("id", id).getResultList().stream().map(line -> new Line(line.productId, line.quantity,
+                (held != null ? held.settlementLines.getOrDefault(id, List.<PartnerSettlementLineEntity>of())
+                        : entities.createQuery("from PartnerSettlementLineEntity l where l.salesOrderId=:id order by l.id", PartnerSettlementLineEntity.class)
+                        .setParameter("id", id).getResultList()).stream().map(line -> new Line(line.productId, line.quantity,
                                 line.proceedsEur, line.costEur, line.revenueEur, line.advanceEur)).toList());
     }
     public void save(long id, long purchaseId, BigDecimal revenue, BigDecimal cost, BigDecimal advance) {

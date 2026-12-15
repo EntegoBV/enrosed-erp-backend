@@ -17,8 +17,11 @@ public class SalesCustomerMessages {
         public Message(boolean readonly, String text) { this(readonly, text, null); }
     }
     @Inject EntityManager entities;
+    @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
     public Message find(SalesOrder order) {
-        var stored = order.id() == null ? null : entities.find(SalesCustomerMessageEntity.class, order.id());
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        var stored = order.id() == null ? null : held != null ? held.messages.get(order.id())
+                : entities.find(SalesCustomerMessageEntity.class, order.id());
         return stored != null ? new Message(true, stored.message, stored.pricesShown)
                 : website(order) ? new Message(true, order.notes()) : new Message(false, null);
     }

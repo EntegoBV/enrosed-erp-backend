@@ -46,6 +46,7 @@ public class SalesOrderResource {
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerService customers;
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerAddressTakeover addressTakeover;
     @jakarta.inject.Inject be.enrosed.sales.application.SalesLoadRecords loadRecords;
+    @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.sales.application.SalesListPreloads> listPreloads;
 
     public SalesOrderResource(SalesOrderService salesOrders, QuoteService quotes) {
         this.salesOrders = salesOrders;
@@ -392,6 +393,8 @@ public class SalesOrderResource {
     @GET
     public List<OrderView> list() {
         List<SalesOrder> all = salesOrders.list();
+        /* Receipts, split parts and the other side rows: each table once for the whole list (erp-traag.md S2). */
+        if (listPreloads != null && listPreloads.isResolvable()) listPreloads.get().fill();
         java.util.Set<Long> awaiting = quotes.awaitsResendIds(all);
         Links links = Links.of(all);
         /* One read names every container on the list; no purchase order is loaded with its lines. */
@@ -408,8 +411,15 @@ public class SalesOrderResource {
         java.util.Map<Long, be.enrosed.sales.domain.Customer> customerRecords = new java.util.HashMap<>();
         /* One read says which documents came from partner meldingen and what those booked. */
         java.util.Map<Long, java.util.Map<Long, Integer>> reportBooked = salesOrders.reportBookedQuantities(all);
+        /* One read of the catalogue, the tiers and the pallet rules prices the whole list (erp-traag.md S1); the
+           same priceSplit as price(), so every figure is the one it was. Credit notes come from the same map. */
+        java.util.Map<Long, PricedOrder> pricedById = new java.util.HashMap<>();
+        List<PricedOrder> priced = salesOrders.priceAll(all);
+        for (int i = 0; i < all.size(); i++) if (all.get(i).id() != null) pricedById.put(all.get(i).id(), priced.get(i));
+        java.util.function.Function<SalesOrder, PricedOrder> pricing = order -> order.id() == null ? salesOrders.price(order)
+                : pricedById.computeIfAbsent(order.id(), id -> salesOrders.price(order));
         return all.stream()
-                .map(order -> webOrderBlocks(links.withCreditLinks(enrich(links.view(order, salesOrders.price(order), awaiting.contains(order.id()))), salesOrders::price)
+                .map(order -> webOrderBlocks(links.withCreditLinks(enrich(links.view(order, pricing.apply(order), awaiting.contains(order.id()))), pricing)
                         .withContainer(order.linkedPurchaseOrderId() == null ? null : containers.get(order.linkedPurchaseOrderId()))
                         .withAdvanceBilling(advances),
                         order.id() == null ? null : webOrderRows.get(order.id()), false, invoicedQuoteIds, customerRecords)

@@ -30,6 +30,7 @@ import java.util.function.Function;
 @ApplicationScoped
 public class PartnerAdvanceContents {
     @Inject EntityManager entities;
+    @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
     @Inject ObjectMapper json;
     @Inject SalesRepositories.Orders orders;
     @Inject SourcingRepositories.PurchaseOrders purchases;
@@ -60,7 +61,8 @@ public class PartnerAdvanceContents {
     }
 
     public Optional<Snapshot> find(long orderId) {
-        var entity = entities.find(PartnerAdvanceContentsEntity.class, orderId);
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        var entity = held != null ? held.advanceContents.get(orderId) : entities.find(PartnerAdvanceContentsEntity.class, orderId);
         if (entity == null) return Optional.empty();
         try {
             return Optional.of(json.readValue(entity.snapshotJson, Snapshot.class));

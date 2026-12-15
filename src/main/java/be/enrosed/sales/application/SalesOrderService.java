@@ -311,18 +311,22 @@ public class SalesOrderService {
         if (orders == null || orders.isEmpty()) return List.of();
         PageLookups page = new PageLookups(products.list().stream().collect(Collectors.toMap(Product::id, Function.identity())),
                 tiers.list(TierScope.LINE), tiers.list(TierScope.ORDER), new HashMap<>(), new HashMap<>(),
-                this.orders.palletCountRules());
+                this.orders.palletCountRules(), new HashMap<>());
         if (deliveries() != null) deliveries().preloadForRequest();
+        /* The split terms of the page in one read, not one per document (2026-12-15). */
+        Map<Long, SalesSplitPricing> splitTerms = splitOrders != null && splitOrders.isResolvable()
+                ? splitOrders.get().pricingFor(orders) : Map.of();
         List<PricedOrder> priced = new java.util.ArrayList<>(orders.size());
         for (SalesOrder order : orders)
-            priced.add(priceSplit(order, splitOrders != null && splitOrders.isResolvable() ? splitOrders.get().pricing(order) : null, page));
+            priced.add(priceSplit(order, order.id() == null ? null : splitTerms.get(order.id()), page));
         return priced;
     }
 
-    /** What every document of one page is priced with; customers and countries are read once each. */
+    /** What every document of one page is priced with; customers, countries and carriers are read once each. */
     private record PageLookups(Map<Long, Product> products, List<DiscountTier> lineTiers, List<DiscountTier> orderTiers,
                                Map<Long, Customer> customers, Map<String, Optional<Country>> countries,
-                               Map<Long, PalletCountRule> palletRules) {}
+                               Map<Long, PalletCountRule> palletRules,
+                               Map<Long, Optional<be.enrosed.shipping.domain.Carrier>> carriers) {}
 
     PricedOrder priceSplit(SalesOrder order, SalesSplitPricing splitPricing) {
         return priceSplit(order, splitPricing, (PageLookups) null);
@@ -366,8 +370,10 @@ public class SalesOrderService {
                 : page == null ? customers.get(order.customerId())
                 : page.customers().computeIfAbsent(order.customerId(), customers::get);
 
-        be.enrosed.shipping.domain.Carrier carrier = order.freightCarrierId() == null
-                ? null : shippingCarriers.findById(order.freightCarrierId()).orElse(null);
+        /* A carrier with its lanes, zones and tiers is several reads: a page reads each one once (2026-12-15). */
+        be.enrosed.shipping.domain.Carrier carrier = order.freightCarrierId() == null ? null
+                : page == null ? shippingCarriers.findById(order.freightCarrierId()).orElse(null)
+                : page.carriers().computeIfAbsent(order.freightCarrierId(), shippingCarriers::findById).orElse(null);
         PalletCountRule palletRule = givenRule != null ? givenRule
                 : page != null && order.id() != null && page.palletRules().containsKey(order.id())
                 ? page.palletRules().get(order.id()) : palletRule(order);

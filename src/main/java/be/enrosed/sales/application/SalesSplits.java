@@ -67,6 +67,7 @@ public class SalesSplits {
     @Inject SalesRepositories.Revisions revisions;
     @Inject IncomingPaymentService incoming;
     @Inject EntityManager entities;
+    @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
     @Inject ObjectMapper json;
     @Inject CatalogMutationLock catalogLock;
     @Inject ActivityLogService activity;
@@ -141,6 +142,24 @@ public class SalesSplits {
         return part == null ? null : read(part.pricingJson);
     }
 
+    /** pricing(order) for a whole page with one read (erp-traag.md S3); only documents that are a split part appear. */
+    public Map<Long, SalesSplitPricing> pricingFor(List<SalesOrder> orders) {
+        List<Long> ids = orders.stream().map(SalesOrder::id).filter(Objects::nonNull).distinct().toList();
+        Map<Long, SalesSplitPricing> found = new java.util.HashMap<>();
+        if (ids.isEmpty()) return found;
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        if (held != null) {
+            for (Long id : ids) { var part = held.splitParts.get(id); if (part != null) found.put(id, read(part.pricingJson)); }
+            return found;
+        }
+        for (int from = 0; from < ids.size(); from += 500) {
+            for (var part : entities.createQuery("from SalesSplitPartEntity p where p.salesOrderId in :ids", SalesSplitPartEntity.class)
+                    .setParameter("ids", ids.subList(from, Math.min(ids.size(), from + 500))).getResultList())
+                found.put(part.salesOrderId, read(part.pricingJson));
+        }
+        return found;
+    }
+
     public Integer allocatedQuantity(SalesOrder order, Long productId) {
         var terms = pricing(order);
         if (terms != null) {
@@ -192,7 +211,9 @@ public class SalesSplits {
     public Fulfillment fulfillment(SalesOrder order) {
         var own = order.id() == null ? null : part(order.id());
         if (own == null) return null;
-        List<SalesSplitPartEntity> family = entities.createQuery("from SalesSplitPartEntity p where p.group.id=:group", SalesSplitPartEntity.class)
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        List<SalesSplitPartEntity> family = held != null ? held.splitFamilies.getOrDefault(own.group.id, List.of())
+                : entities.createQuery("from SalesSplitPartEntity p where p.group.id=:group", SalesSplitPartEntity.class)
                 .setParameter("group", own.group.id).getResultList();
         SalesOrder sibling = family.stream().filter(p -> p.partNumber != own.partNumber)
                 .map(p -> orders.findById(p.salesOrderId).orElse(null)).filter(Objects::nonNull)
@@ -511,7 +532,10 @@ public class SalesSplits {
                 priced.lines().stream().filter(PricedOrder.Line::unavailable).mapToInt(line -> line.requestedQuantity() == null ? 0 : line.requestedQuantity()).sum());
     }
     private Map<Long, Product> catalog() { return products.list().stream().collect(Collectors.toMap(Product::id, Function.identity())); }
-    private SalesSplitPartEntity part(long id) { return entities.find(SalesSplitPartEntity.class, id); }
+    private SalesSplitPartEntity part(long id) {
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        return held != null ? held.splitParts.get(id) : entities.find(SalesSplitPartEntity.class, id);
+    }
     private void savePart(SalesOrder order, SalesSplitGroupEntity group, int number, boolean waiting, SalesSplitPricing pricing) {
         var part = new SalesSplitPartEntity(); part.salesOrderId = order.id(); part.order = entities.getReference(SalesEntities.SalesOrderEntity.class, order.id());
         part.group = group; part.partNumber = number; part.waitingForStock = waiting; part.pricingJson = write(pricing); entities.persist(part);

@@ -12,8 +12,11 @@ import java.util.List;
 @ApplicationScoped
 public class IncomingPayments {
     @Inject EntityManager entities;
+    @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
 
     public List<SalesPayment> forOrder(long id) {
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        if (held != null) return held.payments.getOrDefault(id, List.of()).stream().map(IncomingPayments::domain).toList();
         return entities.createQuery("from SalesPaymentEntity p where p.salesOrderId=:id and p.voidedAt is null order by p.receivedAt,p.id", SalesPaymentEntity.class)
                 .setParameter("id", id).getResultList().stream().map(IncomingPayments::domain).toList();
     }

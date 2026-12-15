@@ -13,6 +13,7 @@ import java.util.List;
 @ApplicationScoped
 public class PartnerAdvanceQuotes {
     @Inject EntityManager entities;
+    @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
 
     public record Row(Long scheduleRowId, String label, BigDecimal percentage, BigDecimal amountEur, LocalDate dueDate) {}
     public record Snapshot(long purchaseOrderId, BigDecimal financingPct, BigDecimal agreedAmountEur,
@@ -21,9 +22,11 @@ public class PartnerAdvanceQuotes {
     }
 
     public Snapshot find(long salesOrderId) {
-        var entity = entities.find(PartnerAdvanceQuoteEntity.class, salesOrderId);
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        var entity = held != null ? held.advanceQuotes.get(salesOrderId) : entities.find(PartnerAdvanceQuoteEntity.class, salesOrderId);
         if (entity == null) return null;
-        var rows = entities.createQuery("from PartnerAdvanceQuoteRowEntity r where r.salesOrderId=:id order by r.position,r.id",
+        var rows = held != null ? held.advanceQuoteRows.getOrDefault(salesOrderId, List.of())
+                : entities.createQuery("from PartnerAdvanceQuoteRowEntity r where r.salesOrderId=:id order by r.position,r.id",
                 PartnerAdvanceQuoteRowEntity.class).setParameter("id", salesOrderId).getResultList();
         return new Snapshot(entity.purchaseOrderId, entity.financingPct, entity.agreedAmountEur, entity.sharePct,
                 rows.stream().map(row -> new Row(row.scheduleRowId, row.label, row.percentage, row.amountEur, row.dueDate)).toList());
