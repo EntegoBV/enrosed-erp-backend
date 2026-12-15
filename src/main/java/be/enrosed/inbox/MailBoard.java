@@ -306,7 +306,7 @@ public class MailBoard {
         if (!on()) return new Mark("", List.of());
         List<MailBills.Bill> all = bills.all(me, boxes);
         StringBuilder input = new StringBuilder();
-        for (Long id : MailBills.openIds(all)) input.append(id).append(',');
+        for (String open : MailBills.openMarks(all)) input.append(open).append(',');
         input.append('|').append(ChatCategoryResource.mark(em, me)).append('|')
                 .append(String.join("\n", HiddenSendersResource.of(em, me)));
         try {

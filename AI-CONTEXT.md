@@ -6135,3 +6135,20 @@ decisions `BESLUITEN-AI.md` 6-7. All additive.
   default. Capability `ai-draft-stream`. Strong model without fallbacks, one at a time per person until the last line.
 - Local check without a real call: `work/mail-snel/run/be-ai/fake-anthropic.mjs` (127.0.0.1, `INBOX_AI_BASE_URL`)
   logs every request body. Report: `work/mail-snel/notes/resultaat-be-ai.md`.
+
+### Review fixes (be-mail, 2026-12-15)
+
+- ERP: a record matches a bill only when every word of its party (no legal form) stands in the sender's name, domain
+  or relation; a purchase invoice's party is the supplier, and only for payee SUPPLIER. A record without a party and a
+  number of 8+ that only it carries gives "Geboekt", never closes. `BANK`: a bank line names the number as a whole
+  (runs of letters/digits, up to four joined, 5+ characters), indexed once per 30 s read (no regex per bill per poll).
+- `done:false` also opens an ERP-closed bill: `inbox_bill` row with `done_at` null and `done_by` set = held open by
+  hand (the ERP no longer closes it, `erp` null on the row). Ticks are one upsert (two people at once: no 500).
+- `MailSort` VERSION 2: words in the text (PAID, "FYI", our own number, "credit note" in the subject) no longer drop a
+  mail with an invoice file or a request to pay; "ter info" in the text only in the invoice's sentence; a month,
+  currency or `PO-` after "Factuur" is no number; `amount` only when labelled. No-reply senders: the sender name is
+  part of `bill_key` (invoicing platforms).
+- Change token carries each open bill's ERP word. `MailBillBodies` picks only mailboxes that can be read now.
+  "Dit is een persoon" / "Naar Meldingen" sets `sort_v` null for that sender (sorted again within 60 s). A chat's
+  personal category moves along on link/unlink by hand (`ChatCategoryResource.move`). Personal "Betaling": the newest
+  mail with files that is not a bill already.

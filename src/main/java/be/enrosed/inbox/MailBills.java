@@ -93,14 +93,14 @@ public class MailBills {
         Map<String, String> manual = ChatCategoryResource.of(em, me);
         Set<String> hidden = HiddenSendersResource.of(em, me);
         Map<String, List<Mail>> byKey = new LinkedHashMap<>();
-        Set<String> chatsWithBill = new HashSet<>();
+        Set<Long> billMails = new HashSet<>();
         for (Object[] row : rows) {
             Mail mail = mail(row);
             if (hidden(mail, hidden) || "other".equals(manual.get(mail.chatKey()))) continue;
             byKey.computeIfAbsent(mail.key(), key -> new ArrayList<>()).add(mail);
-            chatsWithBill.add(mail.chatKey());
+            billMails.add(mail.id());
         }
-        List<Mail> chosen = chosen(manual, chatsWithBill, hidden, boxes, since);
+        List<Mail> chosen = chosen(manual, billMails, hidden, boxes, since);
         for (Mail mail : chosen) byKey.computeIfAbsent(mail.key(), key -> new ArrayList<>()).add(mail);
         ErpNumbers numbers = erpNumbers();
         List<Bill> bills = new ArrayList<>(byKey.size());
@@ -124,13 +124,14 @@ public class MailBills {
     }
 
     /**
-     * The chats put in "Betaling" by the caller that have no bill: one mail each, their newest incoming one of 90 days.
+     * The chats put in "Betaling" by the caller: one mail each, their newest incoming one of 90 days with files (else
+     * their newest), so a later plain mail does not take the invoice's place; none when that mail is a bill already.
      * Its key is the one that mail would have without a number, so a tick on it holds.
      */
     @SuppressWarnings("unchecked")
-    private List<Mail> chosen(Map<String, String> manual, Set<String> withBill, Set<String> hidden, List<Long> boxes, Instant since) {
+    private List<Mail> chosen(Map<String, String> manual, Set<Long> billMails, Set<String> hidden, List<Long> boxes, Instant since) {
         List<String> keys = manual.entrySet().stream().filter(entry -> "payments".equals(entry.getValue()))
-                .map(Map.Entry::getKey).filter(key -> !withBill.contains(key)).toList();
+                .map(Map.Entry::getKey).toList();
         if (keys.isEmpty()) return List.of();
         List<Object[]> rows = em.createNativeQuery("select x.id, x.thread_id, x.mailbox_id, x.sent_at, x.rfc_message_id, x.remote_id,"
                         + " x.subject, x.snippet, x.from_name, x.from_email, x.unread, x.has_attachments, x.party_type, x.party_id,"
@@ -138,21 +139,30 @@ public class MailBills {
                         + " m.sent_at, m.rfc_message_id, m.remote_id, m.subject, m.snippet, m.from_name, m.from_email, m.unread,"
                         + " m.has_attachments, t.party_type, t.party_id, t.counterpart_email, t.counterpart_name, t.kind, "
                         + InboxChats.KEY_SQL + " as chat_k, row_number() over (partition by " + InboxChats.KEY_SQL
-                        + " order by m.sent_at desc, m.id desc) as rank_n from inbox_message m join inbox_thread t on t.id = m.thread_id"
+                        + " order by m.has_attachments desc, m.sent_at desc, m.id desc) as rank_n from inbox_message m join inbox_thread t on t.id = m.thread_id"
                         + " where m.direction = 'IN' and m.sent_at >= :since and t.mailbox_id in (:boxes) and t.removed_as is null"
                         + " and t.kind <> 'INTERNAL') x where x.rank_n = 1 and x.chat_k in (:keys)")
                 .setParameter("since", since).setParameter("boxes", boxes).setParameter("keys", keys).getResultList();
         List<Mail> mails = new ArrayList<>();
         for (Object[] row : rows) {
-            String key = MailSortListener.key(null, null, (String) row[4], number(row[2]), (String) row[5]);
-            InboxBillEntity mark = InboxBillEntity.findById(key);
+            if (billMails.contains(number(row[0]))) continue;
+            String key = MailSortListener.key(null, null, null, (String) row[4], number(row[2]), (String) row[5]);
+            Object[] mark = marks(key);
             Mail mail = new Mail(number(row[0]), number(row[1]), number(row[2]), instant(row[3]), 0, key, null, null, false,
                     (String) row[6], (String) row[7], (String) row[8], (String) row[9], Boolean.TRUE.equals(row[10]),
                     Boolean.TRUE.equals(row[11]), (String) row[12], row[13] == null ? null : number(row[13]), (String) row[14],
-                    (String) row[15], (String) row[16], mark == null ? null : mark.doneAt, mark == null ? null : mark.doneBy);
+                    (String) row[15], (String) row[16], mark == null ? null : instant(mark[0]), mark == null ? null : (String) mark[1]);
             if (!hidden(mail, hidden)) mails.add(mail);
         }
         return mails;
+    }
+
+    /** done_at, done_by of a bill's mark (read, not loaded: the tick writes it with SQL). */
+    @SuppressWarnings("unchecked")
+    private Object[] marks(String key) {
+        List<Object[]> rows = em.createNativeQuery("select done_at, done_by from inbox_bill where bill_key = :key")
+                .setParameter("key", key).getResultList();
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     private Bill bill(String key, List<Mail> mails, ErpNumbers numbers) {
@@ -162,9 +172,14 @@ public class MailBills {
         String reference = row.ref() != null ? row.ref() : mails.stream().map(Mail::ref).filter(Objects::nonNull).findFirst().orElse(null);
         ChatSortDtos.BillErp erp = numbers.find(reference, row, directoryName(row));
         String closedBy = null;
+        /* A mark without done_at but with a name: opened again by hand, the ERP's PAID no longer closes it. */
+        boolean heldOpen = doneAt == null && newest.doneBy() != null;
         if (doneAt != null && !newest.sentAt().isAfter(doneAt)) closedBy = DONE;
-        else if (erp != null && "PAID".equals(erp.state())) closedBy = ERP;
-        return new Bill(key, mails, row, closedBy == null, closedBy, closedBy == null ? null : doneAt, newest.doneBy(), erp);
+        else if (erp != null && "PAID".equals(erp.state())) {
+            if (heldOpen) erp = null;
+            else closedBy = ERP;
+        }
+        return new Bill(key, mails, row, closedBy == null, closedBy, DONE.equals(closedBy) ? doneAt : null, newest.doneBy(), erp);
     }
 
     private String directoryName(Mail mail) {
@@ -183,9 +198,15 @@ public class MailBills {
         return bills.stream().filter(bill -> openOlderThan(bill, 30)).count();
     }
 
-    /** The open bills' row ids, for the change token and the counts. */
+    /** The open bills' row ids, for the counts. */
     static List<Long> openIds(List<Bill> bills) {
         return bills.stream().filter(Bill::open).map(bill -> bill.row().id()).toList();
+    }
+
+    /** The open bills' row ids with their ERP word, for the change token ("Geboekt", "Op de bank" move it too). */
+    static List<String> openMarks(List<Bill> bills) {
+        return bills.stream().filter(Bill::open).map(bill -> bill.row().id() + (bill.erp() == null ? ""
+                : ":" + bill.erp().state() + ":" + bill.erp().on())).toList();
     }
 
     /* ================================================================== the page */
@@ -332,55 +353,66 @@ public class MailBills {
         Instant now = Instant.now();
         List<Long> changed = new ArrayList<>();
         for (Bill bill : target) {
-            InboxBillEntity mark = InboxBillEntity.findById(bill.key());
-            if (done && !bill.open()) continue;
-            if (!done && (mark == null || mark.doneAt == null)) continue;
-            boolean fresh = mark == null;
-            if (fresh) {
-                mark = new InboxBillEntity();
-                mark.billKey = bill.key();
+            if (done == bill.open()) {
+                /* One statement, so two people ticking the same bill at once both succeed. */
+                em.createNativeQuery("insert into inbox_bill (bill_key, done_at, done_by, updated_at) values (:key, :now, :me, :now)"
+                                + " on conflict (bill_key) do update set done_at = excluded.done_at, done_by = excluded.done_by,"
+                                + " updated_at = excluded.updated_at")
+                        .setParameter("key", bill.key()).setParameter("now", now).setParameter("me", me).executeUpdate();
+                if (!done) {
+                    /* Open again: a bill the ERP finds paid keeps the name (held open by hand), a ticked one is plain. */
+                    boolean paid = bill.erp() != null && "PAID".equals(bill.erp().state());
+                    em.createNativeQuery("update inbox_bill set done_at = null" + (paid ? "" : ", done_by = null") + " where bill_key = :key")
+                            .setParameter("key", bill.key()).executeUpdate();
+                }
+                changed.add(bill.row().id());
             }
-            mark.doneAt = done ? now : null;
-            mark.doneBy = done ? me : null;
-            mark.updatedAt = now;
-            if (fresh) mark.persist();
-            changed.add(bill.row().id());
         }
-        em.flush();
         List<Bill> after = all(me, boxes);
         return new ChatSortDtos.BillsDone(after.stream().filter(Bill::open).count(), olderThan30(after), changed);
     }
 
     /* ================================================================== the ERP */
 
-    /** One ERP record a number may name. */
+    /** One ERP record a number may name; party: whom it was paid to, null when the ERP does not say. */
     private record Record(String state, String key, String label, LocalDate on, String party) {}
 
-    /** The ERP's numbers, blind ("26601234"), read at most every 30 seconds. */
-    private record ErpNumbers(Map<String, List<Record>> byNumber, List<Object[]> bank, Map<Long, Record> documents) {
-        static final ErpNumbers NONE = new ErpNumbers(Map.of(), List.of(), Map.of());
+    /**
+     * The ERP's numbers, blind ("26601234"), read at most every 30 seconds. bank: the dates of outgoing bank lines by each
+     * number their reference names as a whole (its runs of letters and digits, up to four joined: "F-2026/118" is
+     * f2026118, a number inside an IBAN is none), oldest first.
+     */
+    private record ErpNumbers(Map<String, List<Record>> byNumber, Map<String, List<Instant>> bank, Map<Long, Record> documents) {
+        static final ErpNumbers NONE = new ErpNumbers(Map.of(), Map.of(), Map.of());
 
+        /**
+         * A record only when its party is the bill's sender (every word of the party in the sender's names or domain);
+         * one without a party, for a number of 8 or more that only it carries, gives the word "Geboekt" and never closes
+         * the bill (BESLUITEN-MAIL 1 and 3). Two candidates: none.
+         */
         ChatSortDtos.BillErp find(String reference, Mail mail, String partyName) {
             Record found = null;
             String number = MailSort.blind(reference);
             if (number.length() >= 4) {
                 List<Record> candidates = byNumber.getOrDefault(number, List.of());
-                if (number.length() >= 8 && candidates.size() == 1) {
-                    found = candidates.get(0);
-                } else if (!candidates.isEmpty()) {
-                    Set<String> words = words(mail.fromName(), InboxDirectory.domainOf(mail.fromEmail()), mail.counterpartName(), partyName);
-                    List<Record> sharing = candidates.stream().filter(record -> shares(words, record.party())).toList();
-                    if (sharing.size() == 1) found = sharing.get(0);
+                if (!candidates.isEmpty()) {
+                    String sender = MailSort.blind(String.join(" ", Objects.toString(mail.fromName(), ""),
+                            Objects.toString(stem(InboxDirectory.domainOf(mail.fromEmail())), ""),
+                            Objects.toString(mail.counterpartName(), ""), Objects.toString(partyName, "")));
+                    List<Record> same = candidates.stream().filter(record -> sameParty(sender, record.party())).toList();
+                    if (same.size() == 1) found = same.get(0);
+                    else if (same.isEmpty() && number.length() >= 8 && candidates.size() == 1 && candidates.get(0).party() == null) {
+                        Record only = candidates.get(0);
+                        found = new Record("BOOKED", only.key(), only.label(), only.on(), null);
+                    }
                 }
             }
             Record document = documents.get(mail.id());
             if (found == null && document != null) found = document;
             if (found != null) return new ChatSortDtos.BillErp(found.state(), found.key(), found.label(), found.on());
-            if (number.length() >= 4) {
-                for (Object[] line : bank) {
-                    Instant booked = instant(line[1]);
-                    String text = MailSort.blind((String) line[0]);
-                    if (booked != null && mail.sentAt() != null && booked.isAfter(mail.sentAt()) && text.contains(number)) {
+            if (number.length() >= 5 && mail.sentAt() != null) {
+                for (Instant booked : bank.getOrDefault(number, List.of())) {
+                    if (booked.isAfter(mail.sentAt())) {
                         return new ChatSortDtos.BillErp("BANK", null, null, booked.atZone(InboxService.ZONE).toLocalDate());
                     }
                 }
@@ -389,22 +421,43 @@ public class MailBills {
         }
     }
 
-    private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]{4,}");
+    private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]{3,}");
+    private static final Set<String> LEGAL = Set.of("bv", "bvba", "nv", "vof", "cv", "srl", "sprl", "sa", "sas", "sarl", "ltd", "llc",
+            "inc", "gmbh", "ag", "kg", "co", "the", "van", "der", "den", "de", "het", "and", "en", "und", "et");
 
-    private static Set<String> words(String... values) {
-        Set<String> words = new HashSet<>();
-        for (String value : values) {
-            if (value == null) continue;
-            var matcher = WORD.matcher(value.toLowerCase(Locale.ROOT));
-            while (matcher.find()) words.add(matcher.group());
+    /** Every word of the party (3+ letters, no legal form) stands in the sender's names; at least one of 4+. */
+    private static boolean sameParty(String sender, String party) {
+        if (party == null || sender.isEmpty()) return false;
+        var matcher = WORD.matcher(party.toLowerCase(Locale.ROOT));
+        boolean any = false;
+        while (matcher.find()) {
+            String word = MailSort.blind(matcher.group());
+            if (word.length() < 3 || LEGAL.contains(word)) continue;
+            if (!sender.contains(word)) return false;
+            if (word.length() >= 4) any = true;
         }
-        return words;
+        return any;
     }
 
-    private static boolean shares(Set<String> words, String party) {
-        if (party == null || words.isEmpty()) return false;
-        for (String word : words(party)) if (words.contains(word)) return true;
-        return false;
+    /** "esta-logistics.example" -> "esta-logistics" (a public mail domain says nothing). */
+    private static String stem(String domain) {
+        if (domain == null || InboxDirectory.isPublicDomain(domain)) return null;
+        int dot = domain.lastIndexOf('.');
+        return dot > 0 ? domain.substring(0, dot) : domain;
+    }
+
+    /** Each run of letters and digits, and up to four runs joined, of 5+ characters. */
+    private static Set<String> numbersIn(String text) {
+        Set<String> found = new HashSet<>();
+        String[] runs = text.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+        for (int from = 0; from < runs.length; from++) {
+            StringBuilder joined = new StringBuilder();
+            for (int to = from; to < runs.length && to < from + 4; to++) {
+                joined.append(runs[to]);
+                if (joined.length() >= 5) found.add(joined.toString());
+            }
+        }
+        return found;
     }
 
     private ErpNumbers erpNumbers() {
@@ -446,8 +499,10 @@ public class MailBills {
                         paidByInvoice.get(invoice)[0].add((BigDecimal) row[1]);
             }
         }
-        for (Object[] row : (List<Object[]>) em.createNativeQuery("select i.id, i.number, i.amount, i.invoice_date, o.number, i.payee"
-                + " from purchase_invoice i left join purchase_order o on o.id = i.order_id where i.number is not null").getResultList()) {
+        /* payee is the payment stream: only the supplier's own invoice names whom it was paid to. */
+        for (Object[] row : (List<Object[]>) em.createNativeQuery("select i.id, i.number, i.amount, i.invoice_date, o.number,"
+                + " case when i.payee = 'SUPPLIER' then s.name end from purchase_invoice i left join purchase_order o on o.id = i.order_id"
+                + " left join supplier s on s.id = o.supplierid where i.number is not null").getResultList()) {
             String number = MailSort.blind((String) row[1]);
             if (number.length() < 4) continue;
             long id = number(row[0]);
@@ -468,9 +523,14 @@ public class MailBills {
                 /* A label of another shape names no mail. */
             }
         }
-        List<Object[]> bank = (List<Object[]>) em.createNativeQuery("select reference, booked_at from bank_statement_line"
-                        + " where reference is not null and amount_eur < 0 and booked_at >= :since")
-                .setParameter("since", Instant.now().minus(WINDOW.multipliedBy(2))).getResultList();
+        Map<String, List<Instant>> bank = new HashMap<>();
+        for (Object[] line : (List<Object[]>) em.createNativeQuery("select reference, booked_at from bank_statement_line"
+                        + " where reference is not null and amount_eur < 0 and booked_at >= :since order by booked_at")
+                .setParameter("since", Instant.now().minus(WINDOW.multipliedBy(2))).getResultList()) {
+            Instant booked = instant(line[1]);
+            if (booked == null) continue;
+            for (String number : numbersIn((String) line[0])) bank.computeIfAbsent(number, key -> new ArrayList<>()).add(booked);
+        }
         return new ErpNumbers(byNumber, bank, documents);
     }
 

@@ -72,6 +72,24 @@ public class ChatCategoryResource {
         return read(em.find(InboxSettingEntity.class, MailUserSetting.key("chat-categories", username)));
     }
 
+    /**
+     * 2026-12-15: every person's choice for a chat goes along when the chat's key changes (linked to a relation or
+     * taken off it); a choice already made for the new key stays.
+     */
+    static void move(EntityManager em, String from, String to) {
+        List<InboxSettingEntity> rows = em.createQuery("select s from InboxSettingEntity s where s.name like 'chat-categories:%'"
+                        + " and s.value like :line", InboxSettingEntity.class)
+                .setParameter("line", "%" + from.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "\t%")
+                .setLockMode(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE).getResultList();
+        for (InboxSettingEntity row : rows) {
+            Map<String, String> labels = read(row);
+            String category = labels.remove(from);
+            if (category == null) continue;
+            labels.putIfAbsent(to, category);
+            row.value = labels.entrySet().stream().map(e -> e.getKey() + "\t" + e.getValue()).collect(Collectors.joining("\n"));
+        }
+    }
+
     /** The stored value, for the change token. */
     static String mark(EntityManager em, String username) {
         InboxSettingEntity row = em.find(InboxSettingEntity.class, MailUserSetting.key("chat-categories", username));

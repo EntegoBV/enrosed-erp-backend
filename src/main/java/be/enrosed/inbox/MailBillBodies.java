@@ -58,15 +58,17 @@ public class MailBillBodies {
         }
     }
 
-    /** Up to 10 conversations of open bills with files whose body was never read, newest first. */
+    /** Up to 10 conversations of open bills with files whose body was never read, newest first, of mailboxes that can be read now. */
     @SuppressWarnings("unchecked")
     private List<Need> needs() {
         List<Object[]> rows = em.createNativeQuery("select t.mailbox_id, t.id, t.remote_id from inbox_message m"
-                        + " join inbox_thread t on t.id = m.thread_id left join inbox_bill b on b.bill_key = m.bill_key"
+                        + " join inbox_thread t on t.id = m.thread_id join inbox_mailbox x on x.id = t.mailbox_id"
+                        + " left join inbox_bill b on b.bill_key = m.bill_key"
                         + " where m.bill_key is not null and m.body_fetched_at is null and m.has_attachments = true"
                         + " and m.sent_at >= :since and t.removed_as is null and (b.done_at is null or b.done_at < m.sent_at)"
+                        + " and x.status = 'CONNECTED' and (x.sync_retry_at is null or x.sync_retry_at <= :now)"
                         + " order by m.sent_at desc")
-                .setParameter("since", Instant.now().minus(MailBills.WINDOW)).setMaxResults(PER_MINUTE * 3).getResultList();
+                .setParameter("since", Instant.now().minus(MailBills.WINDOW)).setParameter("now", Instant.now()).setMaxResults(PER_MINUTE * 3).getResultList();
         Map<Long, Need> needs = new LinkedHashMap<>();
         for (Object[] row : rows) {
             long thread = MailBills.number(row[1]);
