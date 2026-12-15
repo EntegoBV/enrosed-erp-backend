@@ -1,6 +1,7 @@
 package be.enrosed.inbox;
 
 import be.enrosed.sales.application.SalesOrderService;
+import be.enrosed.sales.domain.PricedOrder;
 import be.enrosed.sales.domain.SalesOrder;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
@@ -148,13 +149,29 @@ public class InboxPipeline {
         Map<Long, BigDecimal> totals = new HashMap<>();
         if (rows.isEmpty() || !sales.isResolvable()) return totals;
         SalesOrderService service = sales.get();
+        /* One read of the catalogue for the whole page (2026-12-15); a document apart only when the page cannot be priced. */
+        List<SalesOrder> documents = new ArrayList<>(rows.size());
         for (Row row : rows) {
             try {
-                SalesOrder document = service.get(row.id());
-                BigDecimal total = service.priceAll(List.of(document)).get(0).totals().total();
-                if (total != null) totals.put(row.id(), money(total));
+                documents.add(service.get(row.id()));
+            } catch (RuntimeException gone) {
+                LOG.debugf("Inbox: offerte %d in de pijplijn niet gelezen", row.id());
+            }
+        }
+        List<PricedOrder> priced = null;
+        try {
+            priced = service.priceAll(documents);
+        } catch (RuntimeException unpriced) {
+            LOG.debugf("Inbox: de pijplijn wordt per offerte geprijsd (%s)", unpriced.getClass().getSimpleName());
+        }
+        for (int index = 0; index < documents.size(); index++) {
+            SalesOrder document = documents.get(index);
+            try {
+                PricedOrder one = priced != null ? priced.get(index) : service.priceAll(List.of(document)).get(0);
+                BigDecimal total = one.totals().total();
+                if (total != null) totals.put(document.id(), money(total));
             } catch (RuntimeException unpriced) {
-                LOG.debugf("Inbox: offerte %d in de pijplijn zonder bedrag", row.id());
+                LOG.debugf("Inbox: offerte %d in de pijplijn zonder bedrag", document.id());
             }
         }
         return totals;
