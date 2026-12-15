@@ -16,11 +16,14 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
 public class PanacheCarrierRepository implements CarrierRepository {
+
+    @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
     @Override
     public List<Carrier> findAll() {
@@ -32,7 +35,8 @@ public class PanacheCarrierRepository implements CarrierRepository {
 
     @Override
     public Optional<Carrier> findById(long id) {
-        return Optional.ofNullable(CarrierEntity.<CarrierEntity>findById(id)).map(this::toDomain);
+        return be.enrosed.shared.http.RequestReads.once(reads, "carrier:" + id,
+                () -> Optional.ofNullable(CarrierEntity.<CarrierEntity>findById(id)).map(this::toDomain));
     }
 
     @Override
@@ -98,6 +102,7 @@ public class PanacheCarrierRepository implements CarrierRepository {
                 tierEntity.persist();
             }
         }
+        be.enrosed.shared.http.RequestReads.forget(reads);
         return findById(entity.id).orElseThrow();
     }
 
@@ -114,14 +119,21 @@ public class PanacheCarrierRepository implements CarrierRepository {
 
     private Carrier toDomain(CarrierEntity entity) {
         List<CarrierLane> lanes = new ArrayList<>();
-        for (CarrierLaneEntity lane : CarrierLaneEntity
-                .<CarrierLaneEntity>list("carrierId = ?1 order by countryCode", entity.id)) {
-            List<CarrierZone> zones = CarrierZoneEntity
-                    .<CarrierZoneEntity>list("laneId = ?1 order by position", lane.id).stream()
+        List<CarrierLaneEntity> laneRows = CarrierLaneEntity
+                .<CarrierLaneEntity>list("carrierId = ?1 order by countryCode", entity.id);
+        /* The zones and tiers of every country in two reads instead of two per country. */
+        List<Long> laneIds = laneRows.stream().map(lane -> lane.id).toList();
+        Map<Long, List<CarrierZoneEntity>> zoneRows = laneIds.isEmpty() ? Map.of()
+                : CarrierZoneEntity.<CarrierZoneEntity>list("laneId in ?1 order by position", laneIds).stream()
+                        .collect(Collectors.groupingBy(zone -> zone.laneId));
+        Map<Long, List<CarrierTierEntity>> tierRows = laneIds.isEmpty() ? Map.of()
+                : CarrierTierEntity.<CarrierTierEntity>list("laneId in ?1 order by position", laneIds).stream()
+                        .collect(Collectors.groupingBy(tier -> tier.laneId));
+        for (CarrierLaneEntity lane : laneRows) {
+            List<CarrierZone> zones = zoneRows.getOrDefault(lane.id, List.of()).stream()
                     .map(zone -> new CarrierZone(zone.id, zone.name, zone.postcodes, zone.position))
                     .toList();
-            List<CarrierTier> tiers = CarrierTierEntity
-                    .<CarrierTierEntity>list("laneId = ?1 order by position", lane.id).stream()
+            List<CarrierTier> tiers = tierRows.getOrDefault(lane.id, List.of()).stream()
                     .map(tier -> new CarrierTier(tier.id, tier.epMax, tier.bpMax, tier.ldmMax,
                             tier.kgMax, tier.position, parsePrices(tier.prices)))
                     .toList();

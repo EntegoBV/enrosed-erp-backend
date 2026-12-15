@@ -6162,3 +6162,15 @@ Emre saw "Eerder bericht · onbekend" in every Dutch chain. "Op ma 30 nov 2026 o
 Gmail's Dutch; `MailChain.saysWho` takes it as an attribution (verb, day with clock time, address last). The part then has its
 writer and date, its Message-ID lines up again and `CleanStore.match` finds the stored mail, so it is not drawn twice. The clean
 pass splits every stored mail again once (VERSION 8). Seed of 2,630 mails: own words, state and signature unchanged.
+
+### ERP reads ask the database once per request (2026-12-15)
+The lists were slow by the number of statements, not by one slow query (production: partner-financing 602 ms, purchase list 354 ms).
+- `shared/http/RequestReads` (@RequestScoped) keeps what one staff GET already read: `once(key, read)`, and `many(table, id, few)`
+  = read the whole small table from the next row on. On only for the paths in `RequestReadsFilter`; off inside a transaction
+  (it then drops what it held) and for writes, mail, portal, website and jobs. Nothing is kept between requests.
+  A repository that uses it calls `forget` after its own save. A new memo must give the same rows in the same order.
+- `quarkus.hibernate-orm.fetch.batch-size=128` (was the default 16): lines, pallets, texts, photos. All those lists have an @OrderBy.
+- Carrier zones/tiers, stock levels and planner attachments: one read per table. `ProductOverviewOrder` reads four columns.
+- ERP photo `renditions/medium`: an opaque PNG of 1280 px or narrower goes out as JPEG at the same size (2.3 MB -> 0.4 MB).
+- Statements before/after on the local seed: purchase list 542/25, notifications 244/18, sales list 215/~50, stock levels 142/5,
+  families 92/26. Proof: 1,994 answers byte-equal to the former jar (`work/mail-snel/run/perf`: capture.py, compare.py, home.py).

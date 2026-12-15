@@ -3,6 +3,7 @@ package be.enrosed.sales.adapter.out.persistence;
 import be.enrosed.sales.adapter.out.persistence.SalesEntities.*;
 import be.enrosed.sales.application.port.out.SalesRepositories;
 import be.enrosed.sales.domain.*;
+import be.enrosed.shared.http.RequestReads;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.LockModeType;
 
@@ -25,6 +26,7 @@ public final class PanacheSalesRepositories {
 
         private final SalesDaos.Customers dao;
         private final SalesDaos.CustomerTouchpoints touchpoints;
+        @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
         public CustomerAdapter(SalesDaos.Customers dao, SalesDaos.CustomerTouchpoints touchpoints) {
             this.dao = dao;
@@ -44,8 +46,22 @@ public final class PanacheSalesRepositories {
 
         @Override
         public Optional<Customer> findById(long id) {
-            return Optional.ofNullable(dao.findById(id))
-                    .map(entity -> SalesMapper.toDomain(entity, touchpointsOf(entity.id)));
+            /* A list of documents names a customer on every row: from the second customer on, all of them in two reads. */
+            if (RequestReads.many(reads, "customers", id, 1)) {
+                return Optional.ofNullable(RequestReads.once(reads, "customers", this::byId).get(id));
+            }
+            return RequestReads.once(reads, "customer:" + id, () -> Optional.ofNullable(dao.findById(id))
+                    .map(entity -> SalesMapper.toDomain(entity, touchpointsOf(entity.id))));
+        }
+
+        /** Every customer as findById gives it, the contact moments in the same order. */
+        private Map<Long, Customer> byId() {
+            Map<Long, List<CustomerTouchpointEntity>> moments = touchpoints.list("order by doneAt, id").stream()
+                    .collect(Collectors.groupingBy(row -> row.customerId));
+            Map<Long, Customer> rows = new java.util.HashMap<>();
+            for (CustomerEntity entity : dao.listAll())
+                rows.put(entity.id, SalesMapper.toDomain(entity, moments.getOrDefault(entity.id, List.of())));
+            return rows;
         }
 
         @Override
@@ -60,6 +76,7 @@ public final class PanacheSalesRepositories {
             if (entity.id == null) dao.persist(entity);
             dao.flush();
             if (customer.touchpoints() != null) reconcileTouchpoints(entity.id, customer.touchpoints());
+            RequestReads.forget(reads);
             return SalesMapper.toDomain(entity, touchpointsOf(entity.id));
         }
 
@@ -97,6 +114,7 @@ public final class PanacheSalesRepositories {
         public void deleteById(long id) {
             touchpoints.delete("customerId", id);
             dao.deleteById(id);
+            RequestReads.forget(reads);
         }
     }
 
@@ -104,6 +122,7 @@ public final class PanacheSalesRepositories {
     public static class CountryAdapter implements SalesRepositories.Countries {
 
         private final SalesDaos.Countries dao;
+        @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
         public CountryAdapter(SalesDaos.Countries dao) {
             this.dao = dao;
@@ -116,7 +135,12 @@ public final class PanacheSalesRepositories {
 
         @Override
         public Optional<Country> findByCode(String code) {
-            return Optional.ofNullable(dao.findById(code)).map(SalesMapper::toDomain);
+            if (code != null && RequestReads.many(reads, "countries", code, 1)) {
+                return Optional.ofNullable(RequestReads.once(reads, "countries", () -> findAll().stream()
+                        .collect(Collectors.toMap(Country::code, country -> country))).get(code));
+            }
+            return RequestReads.once(reads, "country:" + code,
+                    () -> Optional.ofNullable(dao.findById(code)).map(SalesMapper::toDomain));
         }
 
         @Override
@@ -130,12 +154,14 @@ public final class PanacheSalesRepositories {
                 SalesMapper.apply(country, entity);
             }
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
             return SalesMapper.toDomain(entity);
         }
 
         @Override
         public void deleteByCode(String code) {
             dao.deleteById(code);
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
     }
 
@@ -143,6 +169,7 @@ public final class PanacheSalesRepositories {
     public static class TierAdapter implements SalesRepositories.Tiers {
 
         private final SalesDaos.Tiers dao;
+        @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
         public TierAdapter(SalesDaos.Tiers dao) {
             this.dao = dao;
@@ -150,7 +177,8 @@ public final class PanacheSalesRepositories {
 
         @Override
         public List<DiscountTier> findByScope(TierScope scope) {
-            return dao.list("scope", scope).stream().map(SalesMapper::toDomain).toList();
+            return RequestReads.once(reads, "discount-tiers:" + scope,
+                    () -> dao.list("scope", scope).stream().map(SalesMapper::toDomain).toList());
         }
 
         @Override
@@ -172,6 +200,7 @@ public final class PanacheSalesRepositories {
                 dao.persist(entity);
             }
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         @Override
@@ -186,6 +215,7 @@ public final class PanacheSalesRepositories {
                 dao.persist(entity);
             }
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
     }
 
@@ -194,6 +224,7 @@ public final class PanacheSalesRepositories {
 
         private final SalesDaos.Orders dao;
         @jakarta.inject.Inject SalesNumberingLock numberingLock;
+        @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
         public OrderAdapter(SalesDaos.Orders dao) {
             this.dao = dao;
@@ -201,7 +232,8 @@ public final class PanacheSalesRepositories {
 
         @Override
         public List<SalesOrder> findAll() {
-            return dao.list("order by id desc").stream().map(SalesMapper::toDomain).toList();
+            return RequestReads.once(reads, "sales-orders",
+                    () -> dao.list("order by id desc").stream().map(SalesMapper::toDomain).toList());
         }
 
         @Override
@@ -224,7 +256,10 @@ public final class PanacheSalesRepositories {
 
         @Override
         public Optional<SalesOrder> findById(long id) {
-            return dao.find("id = ?1", id).firstResultOptional().map(SalesMapper::toDomain);
+            List<SalesOrder> all = RequestReads.known(reads, "sales-orders");
+            if (all != null) return all.stream().filter(order -> order.id() != null && order.id() == id).findFirst();
+            return RequestReads.once(reads, "sales-order:" + id,
+                    () -> dao.find("id = ?1", id).firstResultOptional().map(SalesMapper::toDomain));
         }
 
         @Override
@@ -266,6 +301,7 @@ public final class PanacheSalesRepositories {
             if (entity == null) throw new be.enrosed.shared.NotFoundException("Document", order.id());
             SalesMapper.apply(order, entity);
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
             return SalesMapper.toDomain(entity);
         }
 
@@ -279,6 +315,7 @@ public final class PanacheSalesRepositories {
             SalesMapper.apply(order, entity);
             dao.persist(entity);
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
             return SalesMapper.toDomain(entity);
         }
 
@@ -286,9 +323,15 @@ public final class PanacheSalesRepositories {
            commit, as the lock does, because save() and create() flush themselves. */
         @Override
         public PalletCountRule palletCountRule(long id) {
-            List<?> rows = dao.getEntityManager().createNativeQuery("select palletcountrule from sales_order where id = :id")
-                    .setParameter("id", id).setFlushMode(jakarta.persistence.FlushModeType.COMMIT).getResultList();
-            return PalletCountRule.stored(rows.isEmpty() ? null : (String) rows.getFirst());
+            if (RequestReads.many(reads, "pallet-rules", id, 1)) {
+                PalletCountRule known = RequestReads.once(reads, "pallet-rules", this::palletCountRules).get(id);
+                return known != null ? known : PalletCountRule.stored(null);
+            }
+            return RequestReads.once(reads, "pallet-rule:" + id, () -> {
+                List<?> rows = dao.getEntityManager().createNativeQuery("select palletcountrule from sales_order where id = :id")
+                        .setParameter("id", id).setFlushMode(jakarta.persistence.FlushModeType.COMMIT).getResultList();
+                return PalletCountRule.stored(rows.isEmpty() ? null : (String) rows.getFirst());
+            });
         }
 
         @Override
@@ -304,6 +347,7 @@ public final class PanacheSalesRepositories {
         @Override
         public void deleteById(long id) {
             dao.deleteById(id);
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         /* The archive moment is never written by save(): only this call moves it. */
@@ -314,6 +358,7 @@ public final class PanacheSalesRepositories {
             if (entity == null) return;
             entity.archivedAt = at;
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         /* On the managed line entities (no bulk update), so a later save of the managed order never writes a stale
@@ -328,6 +373,7 @@ public final class PanacheSalesRepositories {
                 }
             }
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
     }
 

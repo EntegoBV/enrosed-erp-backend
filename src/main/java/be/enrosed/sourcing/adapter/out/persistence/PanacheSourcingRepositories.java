@@ -3,6 +3,7 @@ package be.enrosed.sourcing.adapter.out.persistence;
 import be.enrosed.sourcing.adapter.out.persistence.SourcingEntities.*;
 import be.enrosed.sourcing.application.port.out.SourcingRepositories;
 import be.enrosed.sourcing.domain.*;
+import be.enrosed.shared.http.RequestReads;
 import be.enrosed.shared.security.ActorRef;
 import io.quarkus.hibernate.orm.panache.PanacheRepository;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -119,6 +120,7 @@ public final class PanacheSourcingRepositories {
     @ApplicationScoped
     public static class SupplierCreditAdapter implements SourcingRepositories.SupplierCredits {
         private final PurchaseSupplierCreditDao dao;
+        @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
         public SupplierCreditAdapter(PurchaseSupplierCreditDao dao) {
             this.dao = dao;
@@ -126,6 +128,13 @@ public final class PanacheSourcingRepositories {
 
         @Override
         public List<PurchaseSupplierCredit> forOrder(long orderId) {
+            /* The purchase list asks this for every container: all credits once, in the same order. */
+            if (RequestReads.many(reads, "supplier-credits", orderId, 1)) {
+                return RequestReads.once(reads, "supplier-credits", () -> dao.list("order by notedOn, id").stream()
+                        .map(SupplierCreditAdapter::toDomain)
+                        .collect(java.util.stream.Collectors.groupingBy(PurchaseSupplierCredit::orderId,
+                                java.util.stream.Collectors.toUnmodifiableList()))).getOrDefault(orderId, List.of());
+            }
             return dao.list("orderId = ?1 order by notedOn, id", orderId).stream()
                     .map(SupplierCreditAdapter::toDomain).toList();
         }
@@ -173,6 +182,7 @@ public final class PanacheSourcingRepositories {
             entity.recordedAt = credit.recordedAt();
             if (entity.id == null) dao.persist(entity);
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
             return toDomain(entity);
         }
 
@@ -287,6 +297,7 @@ public final class PanacheSourcingRepositories {
     public static class PaymentAdapter implements SourcingRepositories.Payments {
         @jakarta.inject.Inject jakarta.persistence.EntityManager em;
         private final PurchasePaymentDao dao;
+        @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
         public PaymentAdapter(PurchasePaymentDao dao) {
             this.dao = dao;
@@ -294,6 +305,11 @@ public final class PanacheSourcingRepositories {
 
         @Override
         public List<be.enrosed.sourcing.domain.PurchasePayment> forOrder(long orderId) {
+            if (RequestReads.many(reads, "purchase-payments", orderId, 1)) {
+                return RequestReads.once(reads, "purchase-payments", () -> since(null).stream()
+                        .collect(java.util.stream.Collectors.groupingBy(be.enrosed.sourcing.domain.PurchasePayment::orderId,
+                                java.util.stream.Collectors.toUnmodifiableList()))).getOrDefault(orderId, List.of());
+            }
             return domains(dao.list("orderId = ?1 order by paidOn, id", orderId));
         }
 
@@ -324,6 +340,7 @@ public final class PanacheSourcingRepositories {
             entity.invoiceId = payment.invoiceId();
             if (entity.id == null) dao.persist(entity);
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
             return toDomain(entity);
         }
 
@@ -346,6 +363,7 @@ public final class PanacheSourcingRepositories {
                 entity.invoiceId = null;
             }
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         @Override
@@ -355,6 +373,7 @@ public final class PanacheSourcingRepositories {
                 entity.invoiceId = invoiceId;
             }
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         @Override
@@ -364,6 +383,7 @@ public final class PanacheSourcingRepositories {
                 entity.groupId = groupId;
             }
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         @Override
@@ -514,6 +534,7 @@ public final class PanacheSourcingRepositories {
     public static class PurchaseOrderAdapter implements SourcingRepositories.PurchaseOrders {
 
         private final PurchaseOrderDao dao;
+        @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
         public PurchaseOrderAdapter(PurchaseOrderDao dao) {
             this.dao = dao;
@@ -521,7 +542,8 @@ public final class PanacheSourcingRepositories {
 
         @Override
         public List<PurchaseOrder> findAll() {
-            return dao.list("order by id desc").stream().map(PurchaseOrderAdapter::toDomain).toList();
+            return RequestReads.once(reads, "purchase-orders",
+                    () -> dao.list("order by id desc").stream().map(PurchaseOrderAdapter::toDomain).toList());
         }
 
         @Override
@@ -564,7 +586,13 @@ public final class PanacheSourcingRepositories {
 
         @Override
         public Optional<PurchaseOrder> findById(long id) {
-            return dao.find("id = ?1", id).firstResultOptional().filter(entity -> entity.deletedAt == null).map(PurchaseOrderAdapter::toDomain);
+            /* Partner financing opens every partner container: from the second on, all of them in one read. */
+            if (RequestReads.many(reads, "purchase-orders", id, 1)) {
+                return RequestReads.once(reads, "purchase-orders-by-id", () -> findAll().stream()
+                        .collect(java.util.stream.Collectors.toMap(PurchaseOrder::id, Optional::of))).getOrDefault(id, Optional.empty());
+            }
+            return RequestReads.once(reads, "purchase-order:" + id, () -> dao.find("id = ?1", id).firstResultOptional()
+                    .filter(entity -> entity.deletedAt == null).map(PurchaseOrderAdapter::toDomain));
         }
 
         /** Three columns per order: a sales list names its containers without loading their lines. */
@@ -720,12 +748,14 @@ public final class PanacheSourcingRepositories {
 
             if (entity.id == null) dao.persist(entity);
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
             return toDomain(entity);
         }
 
         @Override
         public void deleteById(long id) {
             dao.deleteById(id);
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         /* The archive moment is never written by save(): only this call moves it. */
@@ -735,6 +765,7 @@ public final class PanacheSourcingRepositories {
             if (entity == null) return;
             entity.archivedAt = at;
             dao.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
 
         static PurchaseOrder toDomain(PurchaseOrderEntity entity) {

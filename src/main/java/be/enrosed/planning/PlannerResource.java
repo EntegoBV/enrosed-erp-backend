@@ -86,13 +86,18 @@ public class PlannerResource {
 
     @GET
     public List<PlannerItem> list() {
+        /* The attachments of every point in one read; the same order per point as attachmentsOf. */
+        java.util.Map<Long, List<Attachment>> attachments = PlannerAttachmentEntity
+                .<PlannerAttachmentEntity>list("order by addedAt").stream()
+                .collect(java.util.stream.Collectors.groupingBy(entity -> entity.itemId,
+                        java.util.stream.Collectors.mapping(Attachment::from, java.util.stream.Collectors.toList())));
         return PlannerItemEntity.<PlannerItemEntity>listAll().stream()
                 .sorted(Comparator
                         .comparing((PlannerItemEntity item) -> item.onDate,
                                 Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(item -> item.atTime, Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(item -> item.createdAt))
-                .map(entity -> PlannerItem.from(entity, attachmentsOf(entity.id)))
+                .map(entity -> PlannerItem.from(entity, attachments.getOrDefault(entity.id, List.of())))
                 .toList();
     }
 

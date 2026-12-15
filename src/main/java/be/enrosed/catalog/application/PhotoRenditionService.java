@@ -91,7 +91,8 @@ public class PhotoRenditionService {
                 int height = reader.getHeight(0);
                 requireSafeDimensions(width, height);
                 if (!recompress && fits(width, height, maxWidth)) {
-                    return original(source, width, height, ReuseReason.ALREADY_SMALL);
+                    Rendition light = turnUpright ? lightPng(source, reader, width, height) : null;
+                    return light != null ? light : original(source, width, height, ReuseReason.ALREADY_SMALL);
                 }
                 int frameCount = frameCount(reader);
                 if (frameCount != 1) {
@@ -136,6 +137,40 @@ public class PhotoRenditionService {
             throw new InvalidPhotoException(
                     "De kleine fotoversie kon niet worden gemaakt", exception);
         }
+    }
+
+    /** From this size on an unscaled PNG is worth a second look; a smaller one is not what makes a screen wait. */
+    private static final int HEAVY_PNG_BYTES = 300_000;
+
+    /**
+     * The ERP's own copy of a PNG that already has the right width but weighs 1 to 2 MB (2026-12-15): the same
+     * pixels as a JPEG, only when no pixel is see-through and it gets at least a third lighter. Null: keep the original.
+     */
+    private static Rendition lightPng(ValidatedPhoto source, ImageReader reader, int width, int height) throws Exception {
+        if (!"image/png".equals(source.contentType()) || source.bytes().length < HEAVY_PNG_BYTES || frameCount(reader) != 1) return null;
+        BufferedImage decoded = reader.read(0);
+        if (decoded == null || !opaque(decoded)) return null;
+        BufferedImage plain = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = plain.createGraphics();
+        try {
+            graphics.drawImage(decoded, 0, 0, null);
+        } finally {
+            graphics.dispose();
+        }
+        byte[] bytes = jpeg(plain, 0.92f);
+        if (bytes.length == 0 || bytes.length > source.bytes().length * 2L / 3) return null;
+        return new Rendition(filename(source.originalFilename(), "image/jpeg"), "image/jpeg", bytes,
+                sha256(bytes), width, height, true, null);
+    }
+
+    private static boolean opaque(BufferedImage image) {
+        if (!image.getColorModel().hasAlpha()) return true;
+        int[] row = new int[image.getWidth()];
+        for (int y = 0; y < image.getHeight(); y++) {
+            image.getRGB(0, y, row.length, 1, row, 0, row.length);
+            for (int pixel : row) if ((pixel >>> 24) != 0xff) return false;
+        }
+        return true;
     }
 
     private static boolean fits(int width, int height, int maxWidth) {

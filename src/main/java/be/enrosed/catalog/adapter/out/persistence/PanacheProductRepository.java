@@ -16,6 +16,8 @@ import java.util.Optional;
 @ApplicationScoped
 public class PanacheProductRepository implements ProductRepository {
 
+    @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
+
     private final CatalogDaos.Products dao;
     private final EntityManager entityManager;
 
@@ -26,7 +28,8 @@ public class PanacheProductRepository implements ProductRepository {
 
     @Override
     public List<Product> findAll() {
-        return dao.listAll().stream().map(CatalogMapper::toDomain).toList();
+        return be.enrosed.shared.http.RequestReads.once(reads, "products",
+                () -> dao.listAll().stream().map(CatalogMapper::toDomain).toList());
     }
 
     @Override
@@ -121,6 +124,7 @@ public class PanacheProductRepository implements ProductRepository {
 
         if (entity.id == null) dao.persist(entity);
         dao.flush();
+        be.enrosed.shared.http.RequestReads.forget(reads);
         if (skuChanged) {
             ProductSkuCode.reserve(entityManager, previousSku, entity.id);
             ProductSkuCode.reserve(entityManager, entity.sku, entity.id);
@@ -137,6 +141,7 @@ public class PanacheProductRepository implements ProductRepository {
         // Photo actions must not trim legacy text, infer swatches or rewrite commercial data.
         CatalogMapper.applyPhotos(product, entity);
         dao.flush();
+        be.enrosed.shared.http.RequestReads.forget(reads);
         return CatalogMapper.toDomain(entity);
     }
 
@@ -192,6 +197,7 @@ public class PanacheProductRepository implements ProductRepository {
         entityManager.createQuery("update ProductSkuCode set productId = null where productId = :id")
                 .setParameter("id", id).executeUpdate();
         dao.deleteById(id);
+        be.enrosed.shared.http.RequestReads.forget(reads);
     }
 
     private void clearFeaturedReferences(long productId) {

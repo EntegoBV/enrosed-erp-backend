@@ -211,10 +211,13 @@ public class StockService {
     public List<StockLevel> allLevels() {
         Map<Long, StockLocation> byId = locations().stream()
                 .collect(Collectors.toMap(StockLocation::id, location -> location));
+        /* Every product once, with its texts and photos in batches, instead of two reads per line. */
+        Map<Long, Integer> pieces = products.listAll().stream().collect(Collectors.toMap(product -> product.id,
+                product -> product.packaging().soldAsDisplay() ? product.packaging().unitPieces() : 1));
         return levels.listAll().stream()
                 .filter(level -> byId.containsKey(level.locationId))
                 .map(level -> new StockLevel(level.productId, byId.get(level.locationId), level.quantity,
-                        loose(level), products.findById(level.productId) == null ? 1 : unitPieces(level.productId)))
+                        loose(level), pieces.getOrDefault(level.productId, 1)))
                 .toList();
     }
 

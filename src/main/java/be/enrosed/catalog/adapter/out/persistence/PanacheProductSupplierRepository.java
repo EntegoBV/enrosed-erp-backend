@@ -17,6 +17,7 @@ import java.util.Optional;
 public class PanacheProductSupplierRepository implements ProductSupplierRepository {
 
     private final EntityManager entities;
+    @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
     public PanacheProductSupplierRepository(EntityManager entities) {
         this.entities = entities;
@@ -32,10 +33,12 @@ public class PanacheProductSupplierRepository implements ProductSupplierReposito
 
     @Override
     public List<ProductSupplier> findBySupplier(long supplierId) {
-        return entities.createQuery("from ProductSupplierEntity s where s.supplierId = :supplierId "
+        /* Every container of one supplier asks these rows again: once per request. */
+        return be.enrosed.shared.http.RequestReads.once(reads, "product-suppliers-of:" + supplierId,
+                () -> entities.createQuery("from ProductSupplierEntity s where s.supplierId = :supplierId "
                         + "order by s.productId, s.id", ProductSupplierEntity.class)
                 .setParameter("supplierId", supplierId)
-                .getResultList().stream().map(PanacheProductSupplierRepository::toDomain).toList();
+                .getResultList().stream().map(PanacheProductSupplierRepository::toDomain).toList());
     }
 
     @Override
@@ -85,6 +88,7 @@ public class PanacheProductSupplierRepository implements ProductSupplierReposito
     public void clearPreferred(long productId) {
         /* Pending row changes go out first, so the refresh below cannot drop them. */
         entities.flush();
+        be.enrosed.shared.http.RequestReads.forget(reads);
         entities.createQuery("update ProductSupplierEntity set preferred = false "
                         + "where productId = :productId and preferred = true")
                 .setParameter("productId", productId)
@@ -99,6 +103,7 @@ public class PanacheProductSupplierRepository implements ProductSupplierReposito
     @Override
     public void flush() {
         entities.flush();
+        be.enrosed.shared.http.RequestReads.forget(reads);
     }
 
     @Override
@@ -107,12 +112,14 @@ public class PanacheProductSupplierRepository implements ProductSupplierReposito
         if (entity != null) {
             entities.remove(entity);
             entities.flush();
+            be.enrosed.shared.http.RequestReads.forget(reads);
         }
     }
 
     @Override
     public void deleteByProduct(long productId) {
         entities.flush();
+        be.enrosed.shared.http.RequestReads.forget(reads);
         entities.createQuery("delete from ProductSupplierEntity s where s.productId = :productId")
                 .setParameter("productId", productId)
                 .executeUpdate();

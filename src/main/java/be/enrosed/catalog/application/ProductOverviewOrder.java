@@ -1,8 +1,8 @@
 package be.enrosed.catalog.application;
 
 import be.enrosed.catalog.adapter.out.persistence.CanonicalCatalogDaos;
-import be.enrosed.catalog.adapter.out.persistence.ProductFamilyEntity;
 import be.enrosed.catalog.domain.Product;
+import be.enrosed.shared.http.RequestReads;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.text.Collator;
@@ -26,6 +26,7 @@ import java.util.stream.Collectors;
 public class ProductOverviewOrder {
 
     private final CanonicalCatalogDaos.Families families;
+    @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
 
     public ProductOverviewOrder(CanonicalCatalogDaos.Families families) {
         this.families = families;
@@ -43,12 +44,26 @@ public class ProductOverviewOrder {
                 .collect(Collectors.toSet());
         if (familyIds.isEmpty()) return fallbackComparator();
 
-        Map<Long, FamilyRank> ranks = new HashMap<>();
-        for (ProductFamilyEntity family : families.list("id in ?1", familyIds)) {
-            ranks.put(family.id, new FamilyRank(
-                    family.categoryPosition, family.productPosition, family.name));
+        /* A list of containers sorts the lines of each one: the ranks of every family once per request. */
+        if (RequestReads.many(reads, "family-ranks", familyIds, 1)) {
+            return comparator(RequestReads.once(reads, "family-ranks", () -> ranks(null)));
         }
-        return comparator(ranks);
+        return comparator(RequestReads.once(reads, "family-ranks:" + new java.util.TreeSet<>(familyIds),
+                () -> ranks(familyIds)));
+    }
+
+    /** Only the four columns the order needs, not the families with their texts and photos; null means all. */
+    private Map<Long, FamilyRank> ranks(Set<Long> familyIds) {
+        String rows = "select f.id, f.categoryPosition, f.productPosition, f.name from ProductFamilyEntity f";
+        var query = families.getEntityManager().createQuery(
+                familyIds == null ? rows : rows + " where f.id in :ids", Object[].class);
+        if (familyIds != null) query.setParameter("ids", familyIds);
+        Map<Long, FamilyRank> ranks = new HashMap<>();
+        for (Object[] row : query.getResultList()) {
+            ranks.put((Long) row[0], new FamilyRank(
+                    ((Number) row[1]).intValue(), ((Number) row[2]).intValue(), (String) row[3]));
+        }
+        return ranks;
     }
 
     /** Deterministic legacy fallback for products that are not in a canonical family yet. */
