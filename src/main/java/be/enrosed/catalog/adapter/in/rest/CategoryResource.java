@@ -74,6 +74,7 @@ public class CategoryResource {
     }
 
     @GET
+    @be.enrosed.shared.http.ListETag
     public List<Category> list() {
         return categories.list();
     }

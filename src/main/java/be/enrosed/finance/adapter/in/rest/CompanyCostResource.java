@@ -32,6 +32,7 @@ public class CompanyCostResource {
     }
 
     @GET
+    @be.enrosed.shared.http.ListETag
     public List<CostView> list(@QueryParam("from") String from, @QueryParam("to") String to) {
         return costs.views(costs.list(parse(from), parse(to)));
     }

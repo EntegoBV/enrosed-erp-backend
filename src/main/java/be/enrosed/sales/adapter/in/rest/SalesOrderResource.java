@@ -390,6 +390,7 @@ public class SalesOrderResource {
     }
     public record PortalLink(boolean available, String status, String url) {}
 
+    @be.enrosed.shared.http.ListETag
     @GET
     public List<OrderView> list() {
         List<SalesOrder> all = salesOrders.list();
@@ -1025,6 +1026,7 @@ public class SalesOrderResource {
                 includeTerms, false, false);
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @GET
     @Path("/{id}/portal-link")
     public PortalLink portalLink(@PathParam("id") long id) {

@@ -18,6 +18,7 @@ public class BankStatementResource {
     @Inject BankLineClassificationService classifications;
     @Inject BankLineUnlinkService unlinks;
     /** {@code from} (YYYY-MM-DD): the lines from that day on plus every older line still to link; without it every line. */
+    @be.enrosed.shared.http.ListETag
     @GET public List<BankStatementLineEntity> list(@QueryParam("from") String from){return service.list(from);}
     /** "Boeken als": an internal transfer, cancellation pair, VAT, a loan, capital, private money or something else. */
     @POST @Path("/{id}/classification") public BankLineClassificationService.Result classify(@PathParam("id") long id,BankLineClassificationService.Request request){return classifications.classify(id,request);}

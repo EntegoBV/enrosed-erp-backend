@@ -28,6 +28,7 @@ public class CountryResource {
     }
 
     @GET
+    @be.enrosed.shared.http.ListETag
     @Path("/countries")
     public List<Country> listCountries() {
         return countries.list();

@@ -25,6 +25,7 @@ public class PublicFormConfigurationResource {
         this.turnstile = turnstile;
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @GET
     @Path("/configuration")
     public Response configuration(

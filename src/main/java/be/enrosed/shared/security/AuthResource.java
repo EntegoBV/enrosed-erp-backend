@@ -62,6 +62,7 @@ public class AuthResource {
     public record MeResponse(String username, String displayName, List<String> roles, String phone) {}
 
     /** Exchanges the verified password for a signed, expiring browser key. */
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/session")
     @RolesAllowed({AdminIdentityProvider.ADMIN_ROLE, PartnerIdentity.ROLE})

@@ -24,6 +24,7 @@ public class BankBalanceResource {
     }
 
     @GET
+    @be.enrosed.shared.http.ListETag
     public List<BankBalance> list() {
         return balances.list();
     }

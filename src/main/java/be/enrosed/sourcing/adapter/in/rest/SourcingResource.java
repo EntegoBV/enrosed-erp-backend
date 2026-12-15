@@ -57,6 +57,7 @@ public class SourcingResource {
 
     /** Every payment on every container from a day on: what left the bank for purchasing. */
     @GET
+    @be.enrosed.shared.http.ListETag
     @Path("/purchase-payments")
     public List<PurchaseOrderService.PaymentRow> purchasePayments(@QueryParam("from") String from) {
         return purchaseOrders.paymentsSince(from == null || from.isBlank() ? null : java.time.LocalDate.parse(from.strip()));
@@ -167,6 +168,7 @@ public class SourcingResource {
     /* ------------------------------------------------------ leveranciers */
 
     @GET
+    @be.enrosed.shared.http.ListETag
     @Path("/suppliers")
     public List<Supplier> listSuppliers() {
         return suppliers.list();
@@ -206,6 +208,7 @@ public class SourcingResource {
      * Kosten &amp; bank reads this list too.
      */
     @GET
+    @be.enrosed.shared.http.ListETag
     @Path("/purchase-orders")
     public List<PurchaseOrderView> listPurchaseOrders() {
         Map<Long, be.enrosed.catalog.domain.Product> products = purchaseOrders.productsById();

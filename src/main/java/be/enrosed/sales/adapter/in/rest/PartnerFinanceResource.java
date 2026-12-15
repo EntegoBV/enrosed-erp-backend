@@ -29,11 +29,13 @@ public class PartnerFinanceResource {
             be.enrosed.sales.application.PartnerContainerDeletionService.Request request) {
         return deletion.delete(id, request);
     }
+    @be.enrosed.shared.http.ListETag
     @GET @Path("/incoming-payments")
     public List<IncomingPaymentService.IncomingPayment> incoming(@QueryParam("from") String from) {
         try { return incoming.list(from == null || from.isBlank() ? null : LocalDate.parse(from)); }
         catch (java.time.format.DateTimeParseException invalid) { throw new BusinessRuleException("Begindatum moet JJJJ-MM-DD zijn"); }
     }
+    @be.enrosed.shared.http.ListETag
     @GET @Path("/partner-financing")
     public List<PartnerFinancingService.Summary> list() { return partner.list(); }
     @GET @Path("/purchase-orders/{id}/partner-financing")

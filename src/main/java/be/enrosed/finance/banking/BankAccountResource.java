@@ -11,6 +11,7 @@ import java.util.List;
 @RolesAllowed(AdminIdentityProvider.ADMIN_ROLE)
 public class BankAccountResource {
     @Inject BankAccountService service;
+    @be.enrosed.shared.http.ListETag
     @GET public List<BankAccountService.Account> list(){return service.list();}
     @PUT @Path("/{key}") public BankAccountService.Account update(@PathParam("key") String key,BankAccountService.Update request){return service.update(key,request);}
     @DELETE @Path("/{key}") public void archive(@PathParam("key") String key){service.archive(key);}

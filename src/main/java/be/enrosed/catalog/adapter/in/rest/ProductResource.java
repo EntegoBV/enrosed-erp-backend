@@ -98,6 +98,7 @@ public class ProductResource {
      * preferred. Inactive offers stay in, so existing purchase lines keep their name, carton and stock.
      */
     @GET
+    @be.enrosed.shared.http.ListETag
     public List<ProductDto> list(@QueryParam("supplierId") Long supplierId) {
         if (supplierId == null) return products.list().stream().map(ProductDto::from).toList();
         List<ProductService.Offered> offered = products.offeredBy(supplierId);
@@ -340,6 +341,7 @@ public class ProductResource {
      * prices, and answers with a short-lived download link. Nothing is
      * built yet: the ZIP streams when the browser follows the link.
      */
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/photo-export")
     public PhotoExportPrepared preparePhotoExport(PhotoExportRequest body) {

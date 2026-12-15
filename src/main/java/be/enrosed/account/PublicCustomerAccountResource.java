@@ -62,6 +62,7 @@ public class PublicCustomerAccountResource {
         this.identities = identities;
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/session")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -82,6 +83,7 @@ public class PublicCustomerAccountResource {
         return noStore(Response.ok(session));
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @GET
     @Path("/session")
     public Response session() {
@@ -99,6 +101,7 @@ public class PublicCustomerAccountResource {
         return noStore(Response.noContent());
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/activation/inspect")
     @Consumes(MediaType.APPLICATION_JSON)
@@ -109,6 +112,7 @@ public class PublicCustomerAccountResource {
     }
 
     /** No form token and no challenge: the link carries 256 random bits and redeeming needs a POST. */
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @POST
     @Path("/activation")
     @Consumes(MediaType.APPLICATION_JSON)

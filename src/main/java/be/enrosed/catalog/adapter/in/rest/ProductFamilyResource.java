@@ -131,6 +131,7 @@ public class ProductFamilyResource {
         this.json = json;
     }
 
+    @be.enrosed.shared.http.ListETag
     @GET
     public List<ProductFamilyDto> list() {
         return familyDtos.fromAll(families.findAll().list().stream()

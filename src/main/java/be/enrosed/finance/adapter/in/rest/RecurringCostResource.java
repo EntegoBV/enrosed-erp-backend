@@ -29,6 +29,7 @@ public class RecurringCostResource {
     }
 
     @GET
+    @be.enrosed.shared.http.ListETag
     public List<RecurringCost> list() {
         return recurring.list();
     }

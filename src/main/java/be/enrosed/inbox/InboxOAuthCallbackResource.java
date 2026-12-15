@@ -24,6 +24,7 @@ public class InboxOAuthCallbackResource {
         this.config = config;
     }
 
+    @io.quarkus.vertx.http.Uncompressed // carries a token or session: never compressed (BREACH)
     @GET
     @Path("/callback")
     public Response callback(@QueryParam("code") String code, @QueryParam("state") String state,

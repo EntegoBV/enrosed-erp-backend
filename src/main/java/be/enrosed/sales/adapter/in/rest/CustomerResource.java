@@ -26,6 +26,7 @@ public class CustomerResource {
 
     /** Every customer; a customer a partner added in the partner portal carries partnerOrigin (additive). */
     @GET
+    @be.enrosed.shared.http.ListETag
     public List<CustomerView> list() {
         return customers.listViews();
     }
