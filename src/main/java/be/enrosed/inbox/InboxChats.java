@@ -2365,6 +2365,7 @@ public class InboxChats {
      */
     private void follow(Key from, Key to) {
         if (from.text().equals(to.text())) return;
+        ChatCategoryResource.move(em, from.text(), to.text());
         Instant now = Instant.now();
         InboxChatEntity old = own(from, now);
         old.updatedAt = now;
@@ -2554,6 +2555,9 @@ public class InboxChats {
                         .setParameter("ids", chunk).executeUpdate();
             }
         }
+        /* 2026-12-15: whether such a mail asks to buy was judged with the old flag; MailSortPass sorts them again. */
+        em.createQuery("update InboxMessageEntity m set m.sortV = null where lower(m.fromEmail) = :email and m.direction = 'IN'"
+                + UNLINKED_MAIL).setParameter("email", email).executeUpdate();
         /* The bulk updates bypassed the session (everything before them is flushed): what it holds of these mails is
            read again from here on. */
         em.flush();
