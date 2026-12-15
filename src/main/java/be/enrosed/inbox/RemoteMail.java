@@ -32,9 +32,9 @@ public final class RemoteMail {
     public record Sent(Thread thread, String messageRemoteId) {}
 
     /**
-     * A mail to send, provider-neutral. The Gmail provider turns it into MIME; the example mailbox stores it. bcc: the
-     * office copy of an ERP customer mail (MailboxRoute), or the blind copies of a mail sent through the outbox (round
-     * 9); empty otherwise. messageId (round 9): the Message-ID the mail leaves with ("&lt;r9.uuid@domain&gt;"), so a send
+     * A mail to send, provider-neutral. The Gmail provider turns it into MIME; the example mailbox stores it. bcc holds
+     * blind copies explicitly selected in the outbox. ERP document mail leaves it empty.
+     * messageId (round 9): the Message-ID the mail leaves with ("&lt;r9.uuid@domain&gt;"), so a send
      * whose outcome is unknown can be found again in a sync; null: the mail library makes one up, as before.
      */
     public record Outgoing(String fromName, String fromEmail, List<Address> to, List<Address> cc, List<Address> bcc,

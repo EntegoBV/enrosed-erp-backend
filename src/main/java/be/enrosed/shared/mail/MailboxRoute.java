@@ -18,7 +18,7 @@ public interface MailboxRoute {
 
     /**
      * What the ERP would send anyway: the same addresses, subject, HTML body and files. to and cc may hold several
-     * addresses separated by ";" or ","; bcc is the office copy or null. documentId and customerId tie the mail to its
+     * addresses separated by ";" or ","; ERP customer mails leave bcc empty. documentId and customerId tie the mail to its
      * sales document and customer (null when the sender does not know them: then the number is looked up);
      * awaitAnswer: the conversation waits for the customer (a quote), otherwise it stands as handled until they answer.
      */

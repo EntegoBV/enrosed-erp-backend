@@ -108,11 +108,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     @ConfigProperty(name = "enrosed.mail.internal-recipient", defaultValue = "verkoop@enrosed.be")
     String internalRecipient;
 
-    /** Every customer mail is blind-copied here, so the office keeps what went out without the customer seeing it. */
-    @ConfigProperty(name = "enrosed.mail.customer-bcc", defaultValue = "admin@enrosed.com")
-    Optional<String> customerCc;
-
-    /** Every quotation that leaves is announced here with its PDF, as a readable summary for the team. */
+    /** Every emailed sales document is announced here with its PDF, as a readable summary for the team. */
     @ConfigProperty(name = "enrosed.mail.sales-copy", defaultValue = "hello@enrosed.com")
     Optional<String> salesCopy;
 
@@ -151,7 +147,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     @Override
     public void sendInvoice(SalesOrder order, Customer customer,
                             QuoteDocumentRenderer.Document document, String personalMessage,
-                            String paymentSentence) {
+                            String paymentSentence, Summary summary) {
         Language language = customer.language();
         Map<String, String> text = DocumentText.of(language);
 
@@ -176,13 +172,15 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .render();
 
         String subject = text.get(order.isCreditNote() ? "mailSubjectCreditNote" : invoiceSubjectKey(order)).formatted(order.number());
-        if (throughMailbox(customer.email(), null, subject, body, document, order, customer, order.number(), false)) return;
-        deliver(customer, subject, body, document, order.number());
+        if (!throughMailbox(customer.email(), null, subject, body, document, order, customer, order.number(), false)) {
+            deliver(customer, subject, body, document, order.number());
+        }
+        sendSalesCopy(order, customer, null, document, personalMessage, List.of(), summary);
     }
 
     /**
      * Offers a customer mail to the mailbox chosen in the mail app first (MailboxRoute): true when it left that way,
-     * with the same addresses, office copy, subject, body and file the routes below would use. order and customer may
+     * with the same customer addresses, subject, body and file the routes below would use. order and customer may
      * be null (a website order mail knows only its number).
      */
     private boolean throughMailbox(String to, String cc, String subject, String body, QuoteDocumentRenderer.Document document,
@@ -192,7 +190,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 : List.of(new be.enrosed.shared.mail.MailboxRoute.Attachment(document.filename(), document.content(),
                         document.contentType()));
         Long customerId = order != null && order.customerId() != null ? order.customerId() : customer == null ? null : customer.id();
-        boolean sent = mailboxRoute.get().send(new be.enrosed.shared.mail.MailboxRoute.Outgoing(to, cc, copyFor(to),
+        boolean sent = mailboxRoute.get().send(new be.enrosed.shared.mail.MailboxRoute.Outgoing(to, cc, null,
                 subject, body, files, order == null ? null : order.id(), customerId, number, awaitAnswer), mock);
         if (sent) LOG.infof("Klantmail voor %s via de gekozen mailbox van de mail-app verstuurd", number);
         return sent;
@@ -217,7 +215,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     private void deliver(Customer customer, String subject, String body,
                          QuoteDocumentRenderer.Document document, String number) {
         if (mock) {
-            mailer.send(customerMail(customer.email(), subject, body)
+            mailer.send(Mail.withHtml(customer.email(), subject, body)
                     .addAttachment(document.filename(), document.content(), document.contentType()));
             LOG.warnf("MAILER STAAT IN TESTMODUS - er vertrok GEEN klantmail voor %s.", number);
             return;
@@ -239,7 +237,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
             throw new BusinessRuleException(
                     "Er is geen mailserver ingesteld; de mail kan niet vertrekken.");
         }
-        mailer.send(customerMail(customer.email(), subject, body)
+        mailer.send(Mail.withHtml(customer.email(), subject, body)
                 .addAttachment(document.filename(), document.content(), document.contentType()));
     }
 
@@ -356,7 +354,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         String brevoKey = brevoApiKey.orElse("").trim();
         if (!brevoKey.isEmpty()) {
             try {
-                sendViaBrevo(addressee.to(), addressee.cc(), subject, body, null, document, true);
+                sendViaBrevo(addressee.to(), addressee.cc(), subject, body, null, document);
             } catch (Exception e) {
                 LOG.errorf(e, "Klantmail voor offerte %s via Brevo mislukt", order.number());
                 throw new BusinessRuleException(
@@ -392,11 +390,15 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         LOG.infof("Offerte %s verstuurd (portaallink opgenomen)", order.number());
     }
 
+    private static String documentName(SalesOrder order) {
+        return order.isCreditNote() ? "Creditnota" : order.isInvoice() ? "Factuur" : "Offerte";
+    }
+
     /**
-     * The team's copy of a quotation that just left: who got it, what is in
+     * The team's copy of a document that just left: who got it, what is in
      * it and for how much, with the same PDF attached. Its failure is logged
      * and never reaches the user: the customer mail already went out and
-     * the quote must not look unsent because of a second, internal mail.
+     * the document must not look unsent because of a second, internal mail.
      */
     void sendSalesCopy(SalesOrder order, Customer customer, String portalUrl,
                        QuoteDocumentRenderer.Document document, String personalMessage,
@@ -410,19 +412,19 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         String recipient = salesCopy.map(String::strip).filter(value -> !value.isEmpty()).orElse(null);
         if (recipient == null) return;
         try {
-            String subject = "Offerte " + order.numberOrConcept() + " verzonden naar "
+            String subject = documentName(order) + " " + order.numberOrConcept() + " verzonden naar "
                     + (notBlank(customer.company()) ? customer.company() : customer.email());
             String html = salesCopyHtml(order, customer, portalUrl, personalMessage, extraMessage, deliveryLines,
                     summary == null ? Summary.none() : summary);
             if (!mock && !brevoApiKey.orElse("").isBlank()) {
-                sendViaBrevo(recipient, subject, html, null, document, false);
+                sendViaBrevo(recipient, subject, html, null, document);
             } else {
                 mailer.send(Mail.withHtml(recipient, subject, html)
                         .addAttachment(document.filename(), document.content(), document.contentType()));
             }
-            LOG.infof("Teamkopie van offerte %s naar %s", order.number(), recipient);
+            LOG.infof("Teamkopie van %s %s naar %s", documentName(order), order.number(), recipient);
         } catch (Exception exception) {
-            LOG.errorf(exception, "Teamkopie van offerte %s kon niet gemaild worden", order.number());
+            LOG.errorf(exception, "Teamkopie van %s %s kon niet gemaild worden", documentName(order), order.number());
         }
     }
 
@@ -433,14 +435,24 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
 
     String salesCopyHtml(SalesOrder order, Customer customer, String portalUrl, String personalMessage,
                          String extraMessage, List<DeliveryLine> deliveryLines, Summary summary) {
-        List<Map<String, String>> lines = summary.lines().stream().map(line -> Map.of(
+        List<Map<String, String>> lines = new ArrayList<>();
+        for (var line : summary.lines()) lines.add(Map.of(
                 "description", line.description() == null ? "" : line.description(),
                 "quantity", line.unavailable() ? "-" : DocumentFormat.amount(java.math.BigDecimal.valueOf(line.quantity())),
                 "net", line.unavailable() ? "-" : line.net() == null ? "" : DocumentFormat.money(line.net()) + " EUR",
                 "unavailableText", line.unavailable() ? DocumentText.of(Language.NL).get("lineUnavailable") : "",
                 "requestedQuantityText", requestedQuantityText(line.unavailable(), line.requestedQuantity(),
-                        line.packaging(), Language.NL))).toList();
+                        line.packaging(), Language.NL)));
+        for (var extra : summary.extraLines()) lines.add(Map.of(
+                "description", Objects.toString(extra.description(), ""),
+                "quantity", extra.quantity() == null ? "" : extra.quantity().stripTrailingZeros().toPlainString().replace('.', ','),
+                "net", DocumentFormat.money(extra.total()) + " EUR",
+                "unavailableText", "", "requestedQuantityText", ""));
         return quoteSentInternalTemplate
+                .data("documentName", documentName(order))
+                .data("claim", order.isClaimDocument())
+                .data("creditedNumber", order.isCreditNote() ? creditedNumber(order) : null)
+                .data("creditReason", order.creditReason() == null ? null : order.creditReason().dutchLabel())
                 .data("logoUrl", BRAND_LOGO_URL)
                 .data("order", order)
                 .data("customer", customer)
@@ -459,7 +471,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .data("advanceAgreement", summary.advanceAgreement() != null)
                 .data("advanceSchedule", advanceRows(summary.advanceAgreement(), Language.NL))
                 .data("advanceSettlementNotice", advanceSettlementNotice(summary.advanceAgreement(), Language.NL))
-                .data("validUntil", order.validUntil() == null ? null : DocumentText.date(order.validUntil(), Language.NL))
+                .data("validUntil", order.isClaimDocument() || order.validUntil() == null ? null : DocumentText.date(order.validUntil(), Language.NL))
                 .data("sentAgain", order.sentAt() != null)
                 .render();
     }
@@ -573,7 +585,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     }
 
     /**
-     * Same route and office copy as the cancellation mail. In a deployed environment the mock
+     * Same route as the cancellation mail. In a deployed environment the mock
      * mailer refuses, so staff see on the order that nothing reached the customer.
      */
     private void sendOrderMail(CustomerOrderMailer.OrderMail mail, boolean received) {
@@ -672,7 +684,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         String brevoKey = brevoApiKey.orElse("").trim();
         if (!brevoKey.isEmpty()) {
             try {
-                sendViaBrevo(to, cc, subject, body, null, null, true);
+                sendViaBrevo(to, cc, subject, body, null, null);
             } catch (Exception e) {
                 LOG.errorf(e, "Klantmail voor %s via Brevo mislukt", number);
                 throw new BusinessRuleException(
@@ -706,7 +718,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         String brevoKey = brevoApiKey.orElse("").trim();
         if (!brevoKey.isEmpty()) {
             try {
-                sendViaBrevo(invitation.to(), subject, body, null, null, false);
+                sendViaBrevo(invitation.to(), subject, body, null, null);
             } catch (Exception e) {
                 /* Never the provider's own words for this mail: staff read this text and it is
                    stored, and an answer that echoes the request would carry the one-time link. */
@@ -757,27 +769,11 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .render();
     }
 
-    /** A customer mail with the office in blind copy; internal mail carries no copy of itself. */
-    private Mail customerMail(String to, String subject, String body) {
-        Mail mail = Mail.withHtml(to, subject, body);
-        String copy = copyFor(to);
-        if (copy != null) mail.addBcc(copy);
-        return mail;
-    }
-
-    /** The same, with the customer record in visible copy when a website order went to the login that ordered. */
+    /** A website order can copy the customer's other address. The team gets its own separate notices. */
     private Mail customerMail(String to, String cc, String subject, String body) {
-        Mail mail = customerMail(to, subject, body);
+        Mail mail = Mail.withHtml(to, subject, body);
         if (cc != null) mail.addCc(cc);
         return mail;
-    }
-
-    /** The copy address for a mail to this recipient, or null when it would copy itself. */
-    String copyFor(String to) {
-        String copy = customerCc.map(String::strip).filter(value -> !value.isEmpty()).orElse(null);
-        if (copy == null || to == null) return null;
-        if (copy.equalsIgnoreCase(to.strip()) || to.strip().equalsIgnoreCase(internalRecipient)) return null;
-        return copy;
     }
 
     private static String escape(String value) {
@@ -806,7 +802,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         try {
             String html = teamNoticeHtml(notice);
             if (!mock && !brevoApiKey.orElse("").isBlank()) {
-                sendViaBrevo(recipient, notice.subject(), html, null, null, false);
+                sendViaBrevo(recipient, notice.subject(), html, null, null);
             } else {
                 mailer.send(Mail.withHtml(recipient, notice.subject(), html)
                         .setText(notice.textFallback() == null ? "" : notice.textFallback()));
@@ -846,17 +842,12 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
      */
     private void sendViaBrevo(String to, String subject, String html, String text,
                               QuoteDocumentRenderer.Document attachment) throws Exception {
-        sendViaBrevo(to, subject, html, text, attachment, true);
-    }
-
-    private void sendViaBrevo(String to, String subject, String html, String text,
-                              QuoteDocumentRenderer.Document attachment, boolean withOfficeCopy) throws Exception {
-        sendViaBrevo(to, null, subject, html, text, attachment, withOfficeCopy);
+        sendViaBrevo(to, null, subject, html, text, attachment);
     }
 
     private void sendViaBrevo(String to, String cc, String subject, String html, String text,
-                              QuoteDocumentRenderer.Document attachment, boolean withOfficeCopy) throws Exception {
-        Map<String, Object> payload = brevoPayload(to, subject, html, text, attachment, withOfficeCopy);
+                              QuoteDocumentRenderer.Document attachment) throws Exception {
+        Map<String, Object> payload = brevoPayload(to, subject, html, text, attachment);
         /* The visible copy of a website order's mail; every other mail has none. */
         if (cc != null) payload.put("cc", List.of(Map.of("email", cc)));
 
@@ -898,14 +889,11 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         }
     }
 
-    /** The office copy travels as bcc: the customer never sees which address reads along. */
     protected Map<String, Object> brevoPayload(String to, String subject, String html, String text,
-                                               QuoteDocumentRenderer.Document attachment, boolean withOfficeCopy) {
+                                               QuoteDocumentRenderer.Document attachment) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("sender", Map.of("name", senderName(), "email", senderEmail()));
         payload.put("to", List.of(Map.of("email", to)));
-        String copy = withOfficeCopy ? copyFor(to) : null;
-        if (copy != null) payload.put("bcc", List.of(Map.of("email", copy)));
         payload.put("subject", subject);
         if (html != null) {
             payload.put("htmlContent", html);

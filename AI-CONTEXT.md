@@ -4609,7 +4609,8 @@ stay for the CRM screens, the ERP and old links, and behave as described here.
   (implemented by `inbox/InboxErpRoute` → `InboxService.sendForErp`). `SmtpQuoteMailer` offers it every customer
   document mail first — `sendCustomerQuote` (awaitAnswer → WAITING), `sendInvoice` (invoice, credit note, advance,
   settlement), `sendCancellation`, the two website order mails (before their test-mode refusal) — with the same
-  To/Cc, office Bcc (`copyFor`), subject, HTML and PDF; never the login invitation (one-time link) nor the internal
+  customer To/Cc, subject, HTML and PDF. No automatic office Bcc since 2026-12-14. The mailbox route excludes
+  the login invitation (one-time link) and the internal
   copies. False (nothing chosen; chosen mailbox not CONNECTED; mailer mock and not the example mailbox) → the old
   route as before. Tried and failed → `BusinessRuleException` in the ERP's words (the document stays unsent, nothing
   goes twice; "mogelijk toch vertrokken" on a timeout). The provider call runs with the ERP's transaction suspended;
@@ -6017,3 +6018,23 @@ and pictures: `work/mail-r9/run/sq/RESULT.md`. No migration; additive only.
 On a CONCEPT (2026-12-11) the laadindeling must also match the order's own pallets one by one (3D Bewaren there makes
 its pallets the hand layout, so a later layout change or Automatisch wins); other statuses keep the totals rule.
 
+
+### Mail translations (2026-12-14)
+
+New translations use the main Inbox model (Claude Opus 5.5) without a provider fallback.
+This includes streaming, templates, multilingual writing and automatic readings requesting Dutch text.
+The per-user translation limits and automatic reading budget are unchanged. Existing saved translations
+stay in place. Search, agenda previews and automatic readings without translation keep the fast model.
+
+## Pakbon zonder pallets + vracht deels crediteren (2026-12-15)
+
+- **`GET /{id}/packing-slip?layout=plain`** (`SalesPdfOptions.packingSlipPlain`): `QuoteService.packingSlip` takes no units, so
+  every product comes once in the one list ("Inhoud", or "Losse dozen" on loose cartons); totals as on the other forms.
+  `PdfQuoteRenderer.onFewestPages` renders it at density 0 (as always), then 1 and 2 (smaller photos, name and spec on one
+  line) and 3 (no photos) until it is one page; a longer list takes the roomiest setting with the fewest pages. The body
+  class is `tight fit-n` in both templates; the other layouts always print density 0.
+- **Freight on a credit note in parts**: `CreditNoteRequest.freightEur` (excl. VAT; null = everything left, what an older
+  client sends). The credited part is the sum of the live credit notes' lines named `FREIGHT_CREDIT_PREFIX + number`
+  (`freightCredited`), so several credit notes can each give back a part; over what is left is a 409 at creation and on
+  every save of the concept (`validateCreditNoteForSave`). The proposal adds `freightCreditedEur`; `freightAlreadyCredited`
+  now means nothing is left.

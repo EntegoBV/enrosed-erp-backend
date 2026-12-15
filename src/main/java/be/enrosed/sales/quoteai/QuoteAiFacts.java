@@ -117,7 +117,7 @@ public class QuoteAiFacts {
         }
         Customer customer = order.customerId() == null ? null : customers.get(order.customerId());
         PricedOrder priced = salesOrders.price(order);
-        List<String> blockers = blockers(order, customer, priced);
+        List<String> blockers = blockers(order, customer);
         Language language = customer == null || customer.language() == null ? Language.NL : customer.language();
         Language names = namesIn == null ? language : namesIn;
         Map<Long, Product> byId = new HashMap<>();
@@ -292,7 +292,7 @@ public class QuoteAiFacts {
     }
 
     /** The send's own refusals, read without sending: what makes the plain send fail makes this one fail too. */
-    private List<String> blockers(SalesOrder order, Customer customer, PricedOrder priced) {
+    private List<String> blockers(SalesOrder order, Customer customer) {
         List<String> blockers = new ArrayList<>();
         QuoteStatus status = order.status();
         if (status != QuoteStatus.CONCEPT && status != QuoteStatus.VERZONDEN && status != QuoteStatus.BEKEKEN) {
@@ -309,10 +309,7 @@ public class QuoteAiFacts {
         } catch (BusinessRuleException refused) {
             blockers.add(refused.getMessage());
         }
-        if (!priced.validation().meetsMinimum()) {
-            blockers.add("De offerte haalt de minimum orderwaarde niet - er ontbreekt nog "
-                    + priced.validation().shortfall() + " EUR");
-        }
+        // A shortfall needs staff confirmation at send time, never at preview time.
         return blockers;
     }
 

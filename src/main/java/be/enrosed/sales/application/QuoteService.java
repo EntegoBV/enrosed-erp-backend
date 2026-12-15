@@ -131,7 +131,8 @@ public class QuoteService {
         QuoteDocumentRenderer.Document document = renderer.render(order, priced, customer, null);
 
         mailer.sendInvoice(order, customer, document, personalMessage, order.isCreditNote()
-                ? creditNoteSentence(order, priced, customer) : invoicePaymentSentence(order, priced, customer));
+                ? creditNoteSentence(order, priced, customer) : invoicePaymentSentence(order, priced, customer),
+                mailSummary(order, priced));
         /* SalesOrderService owns the single SENT audit + after-commit push for both
            this mail flow and the dashboard's manual 'mark sent' action. */
         return salesOrders.markInvoiceSent(order.id(), belowMinimumAccepted);
@@ -241,7 +242,8 @@ public class QuoteService {
         boolean kar = order.onKar();
         java.util.Map<String, String> text = be.enrosed.shared.DocumentText.of(language);
         String karType = kar ? text.get("karType") : null;
-        java.util.List<SlipUnit> units = slipUnits(order);
+        /* "Zonder pallets": nothing is on a pallet, so every product comes once, in the one list below. */
+        java.util.List<SlipUnit> units = options.packingSlipPlain() ? java.util.List.of() : slipUnits(order);
         for (int i = 0; i < units.size(); i++) {
             SlipUnit unit = units.get(i);
             java.util.List<QuoteDocumentRenderer.PackingItem> items = new java.util.ArrayList<>();
@@ -557,8 +559,7 @@ public class QuoteService {
     }
 
     /**
-     * The same; {@code belowMinimumAccepted} lets an invoice under the minimum order leave
-     * ("Toch versturen"). A quote stays held to the minimum.
+     * The same; {@code belowMinimumAccepted} allows this send below the minimum after staff confirmation.
      */
     @Transactional
     public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted) {
@@ -600,10 +601,9 @@ public class QuoteService {
         }
 
         PricedOrder priced = salesOrders.price(order);
-        if (!priced.validation().meetsMinimum()) {
-            throw new BusinessRuleException(
-                    "De offerte haalt de minimum orderwaarde niet - er ontbreekt nog "
-                            + priced.validation().shortfall() + " EUR");
+        boolean belowMinimum = !priced.validation().meetsMinimum();
+        if (belowMinimum && !belowMinimumAccepted) {
+            throw MinimumOrderNotMetException.forQuote(priced.validation());
         }
 
         /* The token survives a second sending: the customer already has the link.
@@ -633,7 +633,8 @@ public class QuoteService {
         ActorRef actor = staffActor();
         WebOrderRecipients.Recipient recipient = recipient(order, customer);
         record(order, QuoteEvent.Type.VERSTUURD, false, actor.displayName(),
-                order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd",
+                (order.sentAt() == null ? "Offerte verstuurd" : "Offerte opnieuw verstuurd")
+                        + (belowMinimum ? " · onder de minimumorder, € " + priced.validation().shortfall() + " tekort" : ""),
                 "Naar " + recipient.to() + (recipient.cc() == null ? "" : ", kopie aan " + recipient.cc())
                         + (extra == null ? "" : " · met extra bericht (AI)"));
         if (terms == DeliveryTermsState.AANGEVULD) {
@@ -740,7 +741,8 @@ public class QuoteService {
      * behind and the order stays as it was.
      */
     @Transactional
-    public SalesOrder invoiceWebOrder(long orderId, CustomerAgreement agreedVia, String personalMessage) {
+    public SalesOrder invoiceWebOrder(long orderId, CustomerAgreement agreedVia, String personalMessage,
+                                      boolean belowMinimumAccepted) {
         requireMessageLength(personalMessage);
         /* The staff gate first: a screen the customer has since overtaken is refused before anything is decided. */
         salesOrders.lockDocumentForMutation(orderId);
@@ -767,7 +769,7 @@ public class QuoteService {
                     + "Kies hoe de klant akkoord ging, of verstuur ze ter goedkeuring.");
         SalesOrder invoice = salesOrders.createInvoiceFrom(orderId, agreementNeeded,
                 agreementNeeded ? agreedVia.words() : null);
-        return sendInvoiceByMail(invoice, personalMessage, false);
+        return sendInvoiceByMail(invoice, personalMessage, belowMinimumAccepted);
     }
 
     /** Whom the mailer reaches for this document: the login that placed a website order, else the customer record. */
@@ -783,14 +785,16 @@ public class QuoteService {
         var agreement = snapshot == null ? null : new QuoteMailer.AdvanceAgreement(snapshot.sharePct(),
                 snapshot.rows().stream().map(row -> new QuoteMailer.AdvanceTerm(
                         row.label(), row.percentage(), row.amountEur(), row.dueDate())).toList());
-        return new QuoteMailer.Summary(priced.totals().pieces(), priced.lines().size(),
+        var extras = order.isClaimDocument() ? priced.extraLines() : List.<PricedOrder.ExtraLine>of();
+        BigDecimal total = order.isClaimDocument() ? priced.totals().totalInclVat() : priced.totals().total();
+        return new QuoteMailer.Summary(priced.totals().pieces(), priced.lines().size() + extras.size(),
                 agreement == null ? priced.totals().goodsTotal() : null,
                 agreement == null ? priced.totals().shippingTotal() : null,
-                agreement == null ? priced.totals().total() : null,
+                agreement == null ? total : null,
                 priced.lines().stream().map(line -> new QuoteMailer.SummaryLine(
                         line.description(), line.quantity(), agreement == null ? line.net() : null,
-                        line.unavailable(), line.requestedQuantity(), packagingOf(line.productId()))).toList(),
-                agreement);
+                        line.unavailable(), line.requestedQuantity(), line.unavailable() ? packagingOf(line.productId()) : null)).toList(),
+                agreement, extras);
     }
 
     /** What a line's quantity counts; a product that is gone reads as plain pieces. */

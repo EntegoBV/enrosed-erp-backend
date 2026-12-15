@@ -198,9 +198,37 @@
     .lang-el .unit-order { font-family: "Jost", "DejaVu Sans", sans-serif; }
     .lang-el .unit-big { font-size: 34pt; }
     .lang-el .unit-customer { font-weight: 400; }
+
+    /* "Zonder pallets" (2026-12-15): one list that belongs on one page. fit-0 is the slip as always; the renderer
+       goes on to fit-1 and fit-2 (smaller photos, name and spec on one line; "tight" is what all three share) and
+       fit-3 (no photos) only when it needs to. */
+    .tight .card.line { padding-top: .6mm; padding-bottom: .6mm; }
+    .tight .card.line .lgrid td { vertical-align: middle; }
+    .tight .pname, .tight .pspec { display: inline; }
+    .tight .pname:after { content: "\00a0\00a0 "; }
+    .tight .pname { font-size: 9.2pt; }
+    .tight .tcard { margin-top: 1.6mm; padding-top: 1.4mm; padding-bottom: 1.4mm; }
+    .tight .sign { padding-top: 2mm; padding-bottom: 2mm; }
+    .tight .sigs { margin-top: 0; }
+    .tight .sig-line { height: 11mm; }
+    .tight .pdet { margin-top: 0; font-size: 7pt; line-height: 1.2; }
+    .fit-1 .c-photo, .fit-1 .ph, .fit-1 .ph-empty { width: 7mm; }
+    .fit-1 .ph, .fit-1 .ph-empty { height: 7mm; }
+    .fit-1 .ph-empty { padding-top: 2mm; font-size: 6.5pt; }
+    .fit-2 .card.line, .fit-3 .card.line { padding-top: .45mm; padding-bottom: .45mm; }
+    .fit-2 .c-photo, .fit-2 .ph, .fit-2 .ph-empty { width: 5.4mm; }
+    .fit-2 .ph, .fit-2 .ph-empty { height: 5.4mm; }
+    .fit-2 .ph-empty { padding-top: 1.5mm; border-radius: 1mm; font-size: 5.5pt; letter-spacing: .5px; }
+    .fit-3 .c-photo { display: none; }
+    .fit-2 .pname, .fit-3 .pname { font-size: 8.8pt; line-height: 1.2; }
+    .fit-2 .pspec, .fit-3 .pspec { font-size: 8pt; line-height: 1.2; }
+    .fit-2 .fig, .fit-3 .fig { font-size: 9pt; }
+    .fit-2 .fig--main, .fit-3 .fig--main { font-size: 9.4pt; }
+    .fit-2 .tcard .fig, .fit-3 .tcard .fig { font-size: 11pt; }
+    .fit-2 .sig-line, .fit-3 .sig-line { height: 9mm; }
   </style>
 </head>
-<body class="lang-{lang}">
+<body class="lang-{lang} {fit}">
 {#fragment id=columns rendered=false}
     <div class="cols-wrap"><table class="cols"><tr>
       <td class="c-lead"><span class="no-head"></span>#</td>

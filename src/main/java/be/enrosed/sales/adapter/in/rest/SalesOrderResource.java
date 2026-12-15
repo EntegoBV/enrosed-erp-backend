@@ -55,7 +55,7 @@ public class SalesOrderResource {
     public record CreateRequest(long customerId, String countryCode, String incoterm,
                                 DocumentType docType) {}
     /**
-     * {@code belowMinimumAccepted}: staff answered "Toch versturen" to an invoice under the minimum order.
+     * {@code belowMinimumAccepted}: staff answered "Toch versturen" to a quote or invoice under the minimum order.
      * {@code extraMessage} ("Versturen met AI", a quote only): the extra words staff kept, printed after the mail's
      * opening sentence; absent, as from an older screen, the mail is the one it always was.
      */
@@ -534,7 +534,7 @@ public class SalesOrderResource {
     }
 
     /** How the customer agreed (only needed when the figures are not the ordered ones) and the personal message of the mail. */
-    public record WebOrderInvoiceRequest(QuoteService.CustomerAgreement agreedVia, String message) {}
+    public record WebOrderInvoiceRequest(QuoteService.CustomerAgreement agreedVia, String message, Boolean belowMinimumAccepted) {}
 
     /**
      * "Factuur versturen" on a website order: the invoice is made and mailed
@@ -545,7 +545,7 @@ public class SalesOrderResource {
     @Path("/{id}/web-order/invoice")
     public OrderView invoiceWebOrder(@PathParam("id") long id, WebOrderInvoiceRequest request) {
         return view(quotes.invoiceWebOrder(id, request == null ? null : request.agreedVia(),
-                request == null ? null : request.message()));
+                request == null ? null : request.message(), request != null && Boolean.TRUE.equals(request.belowMinimumAccepted())));
     }
 
     /** The address staff confirmed in "Leveradres overnemen": the server refuses when the delivery reads otherwise by now. */
@@ -875,7 +875,8 @@ public class SalesOrderResource {
     /**
      * The packing slip: the laadindeling, else the hand pallets, else the automatic pallets, plain lines when
      * nothing goes on pallets; {@code design=v2} prints its second design, {@code layout=per-pallet} an overview
-     * and then a page per pallet (any other value: one grouped pakbon).
+     * and then a page per pallet, {@code layout=plain} one list without pallets, on one page while it fits (any
+     * other value: one grouped pakbon).
      */
     @GET
     @Path("/{id}/packing-slip")
@@ -888,9 +889,11 @@ public class SalesOrderResource {
                                 @QueryParam("design") String design,
                                 @QueryParam("layout") String layout,
                                 @QueryParam("language") String language) {
+        boolean v2 = "v2".equalsIgnoreCase(design);
+        String form = layout == null ? "" : layout.strip();
         QuoteDocumentRenderer.Document document = quotes.packingSlip(id,
-                SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, "v2".equalsIgnoreCase(design),
-                        "per-pallet".equalsIgnoreCase(layout == null ? null : layout.strip())),
+                "plain".equalsIgnoreCase(form) ? SalesPdfOptions.forPlainPackingSlip(showOuterCarton, showBarcode, v2)
+                        : SalesPdfOptions.forPackingSlip(showOuterCarton, showBarcode, v2, "per-pallet".equalsIgnoreCase(form)),
                 language == null || language.isBlank() ? null : Language.of(language));
         return Response.ok(document.content())
                 .header("Content-Disposition", "inline; filename=" + document.filename())

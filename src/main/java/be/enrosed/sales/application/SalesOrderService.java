@@ -3166,10 +3166,18 @@ public class SalesOrderService {
     public record CreditLine(Long productId, int quantity, BigDecimal unitPriceEur) {}
     /** A free amount to credit, quantity one. */
     public record CreditAmount(String description, BigDecimal amountEur) {}
+    /**
+     * {@code creditFreight} gives freight and handling back: {@code freightEur} of it (2026-12-15, excl. VAT),
+     * or everything not yet credited when no amount is named.
+     */
     public record CreditNoteRequest(CreditReason reason, List<CreditLine> lines, List<CreditAmount> amounts,
-                                    boolean creditFreight, String note) {}
+                                    boolean creditFreight, String note, BigDecimal freightEur) {}
 
-    /** What the sheet prefills: the invoice's lines, what was already credited and the receipt shortage. */
+    /**
+     * What the sheet prefills: the invoice's lines, what was already credited and the receipt shortage.
+     * {@code freightEur} is the invoice's freight and handling, {@code freightCreditedEur} what its live credit
+     * notes already give back of it; {@code freightAlreadyCredited} only when nothing is left.
+     */
     public record CreditNoteProposal(long invoiceId, String invoiceNumber, LocalDate invoiceDate, Long customerId,
                                      SalesPurpose purpose, BigDecimal invoiceTotalInclVatEur,
                                      BigDecimal alreadyCreditedInclVatEur, BigDecimal maxCreditInclVatEur,
@@ -3177,7 +3185,8 @@ public class SalesOrderService {
                                      CreditReason suggestedReason, List<ProposalLine> lines, BigDecimal freightEur,
                                      boolean freightAlreadyCredited, List<ProposalExtraLine> extraLines,
                                      ProposalContainer container,
-                                     PartnerFinancingService.PartnerCreditProposal partnerShortfall) {
+                                     PartnerFinancingService.PartnerCreditProposal partnerShortfall,
+                                     BigDecimal freightCreditedEur) {
         public record ProposalLine(Long productId, String productName, String sku, String photoUrl, String unitLabel,
                                    int invoicedQuantity, int alreadyCreditedQuantity, int suggestedQuantity,
                                    BigDecimal netUnitPriceEur, BigDecimal unitCostEur) {}
@@ -3231,8 +3240,8 @@ public class SalesOrderService {
         BigDecimal total = Money.money(priced.totals().totalInclVat());
         BigDecimal alreadyCredited = existing.stream().map(note -> Money.money(price(note).totals().totalInclVat()))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
-        BigDecimal freight = Money.money(Money.nz(priced.totals().freight()).add(Money.nz(priced.totals().handling())));
-        boolean freightCredited = existing.stream().anyMatch(note -> hasFreightCredit(note, original.number()));
+        BigDecimal freight = invoicedFreight(priced);
+        BigDecimal freightCredited = freightCredited(existing, original);
         BigDecimal remaining = incomingPayments != null && incomingPayments.isResolvable()
                 ? incomingPayments.get().summary(original, priced).remainingEur() : total;
         CreditReason suggestedReason = original.purpose() == SalesPurpose.PARTNER_ADVANCE ? CreditReason.PARTNER_SHORTFALL
@@ -3246,13 +3255,14 @@ public class SalesOrderService {
                 creditableInclVat(original).subtract(alreadyCredited).max(BigDecimal.ZERO),
                 Money.money(remaining), Money.nz(priced.totals().vatRatePct()),
                 priced.totals().vatTreatment() != null && priced.totals().vatTreatment().isExempt(),
-                suggestedReason, List.copyOf(lines), freight, freightCredited,
+                suggestedReason, List.copyOf(lines), freight,
+                freightCredited.signum() > 0 && freightCredited.compareTo(freight) >= 0,
                 priced.extraLines().stream().map(extra -> new CreditNoteProposal.ProposalExtraLine(
                         extra.description(), extra.quantity(), extra.unitPrice(), extra.total())).toList(),
                 container == null ? null : new CreditNoteProposal.ProposalContainer(container.id, container.number,
                         container.received, container.missing.values().stream().mapToInt(Integer::intValue).sum(),
                         container.damaged.values().stream().mapToInt(Integer::intValue).sum(), container.name),
-                partnerShortfall);
+                partnerShortfall, freightCredited);
     }
 
     /**
@@ -3325,10 +3335,15 @@ public class SalesOrderService {
                     BigDecimal.ONE, Money.money(amount.amountEur())));
         }
         if (request.creditFreight()) {
-            if (existing.stream().anyMatch(note -> hasFreightCredit(note, original.number())))
-                throw new BusinessRuleException("De vracht van " + original.numberOrConcept() + " is al gecrediteerd");
-            BigDecimal freight = Money.money(Money.nz(priced.totals().freight()).add(Money.nz(priced.totals().handling())));
-            if (freight.signum() > 0) extras.add(new SalesExtraLine(FREIGHT_CREDIT_PREFIX + original.numberOrConcept(), BigDecimal.ONE, freight));
+            BigDecimal freight = invoicedFreight(priced);
+            BigDecimal left = freight.subtract(freightCredited(existing, original)).max(BigDecimal.ZERO);
+            if (freight.signum() > 0 && left.signum() == 0)
+                throw new BusinessRuleException("De vracht van " + original.numberOrConcept() + " is al volledig gecrediteerd");
+            BigDecimal asked = request.freightEur() == null ? left : Money.money(request.freightEur());
+            if (request.freightEur() != null && asked.signum() <= 0)
+                throw new BusinessRuleException("Een creditbedrag voor de vracht is groter dan nul");
+            if (asked.compareTo(left) > 0) throw freightOverLeft(original, left);
+            if (asked.signum() > 0) extras.add(new SalesExtraLine(FREIGHT_CREDIT_PREFIX + original.numberOrConcept(), BigDecimal.ONE, asked));
         }
         if (lines.isEmpty() && extras.isEmpty())
             throw new BusinessRuleException("Kies minstens één regel of bedrag om te crediteren");
@@ -3563,8 +3578,14 @@ public class SalesOrderService {
         Map<Long, PricedOrder.Line> invoiced = priced.lines().stream()
                 .filter(line -> line.productId() != null && !line.unavailable() && line.quantity() > 0)
                 .collect(Collectors.toMap(PricedOrder.Line::productId, Function.identity(), (left, right) -> left));
-        Map<Long, Integer> credited = creditedQuantities(liveCreditNotesOf(original.id()).stream()
-                .filter(note -> !Objects.equals(note.id(), creditNote.id())).toList());
+        List<SalesOrder> others = liveCreditNotesOf(original.id()).stream()
+                .filter(note -> !Objects.equals(note.id(), creditNote.id())).toList();
+        BigDecimal freight = freightCredited(List.of(creditNote), original);
+        if (freight.signum() > 0) {
+            BigDecimal left = invoicedFreight(priced).subtract(freightCredited(others, original)).max(BigDecimal.ZERO);
+            if (freight.compareTo(left) > 0) throw freightOverLeft(original, left);
+        }
+        Map<Long, Integer> credited = creditedQuantities(others);
         for (SalesOrderLine line : creditNote.lines()) {
             if (line == null || line.productId() == null) continue;
             PricedOrder.Line invoicedLine = invoiced.get(line.productId());
@@ -3597,9 +3618,22 @@ public class SalesOrderService {
         return credited;
     }
 
-    static boolean hasFreightCredit(SalesOrder creditNote, String originalNumber) {
-        return creditNote.extraLines().stream().anyMatch(line -> line.description() != null
-                && line.description().equals(FREIGHT_CREDIT_PREFIX + originalNumber));
+    /** Freight and handling as the invoice charged them, excl. VAT. */
+    private static BigDecimal invoicedFreight(PricedOrder priced) {
+        return Money.money(Money.nz(priced.totals().freight()).add(Money.nz(priced.totals().handling())));
+    }
+
+    /** What these credit notes give back of the invoice's freight: their own freight lines, by description. */
+    private static BigDecimal freightCredited(List<SalesOrder> creditNotes, SalesOrder original) {
+        String description = FREIGHT_CREDIT_PREFIX + original.numberOrConcept();
+        return Money.money(creditNotes.stream().flatMap(note -> note.extraLines().stream())
+                .filter(line -> description.equals(line.description()))
+                .map(SalesExtraLine::total).reduce(BigDecimal.ZERO, BigDecimal::add));
+    }
+
+    private static BusinessRuleException freightOverLeft(SalesOrder original, BigDecimal left) {
+        return new BusinessRuleException("Van de vracht van " + original.numberOrConcept() + " is nog € " + money(left)
+                + " excl. btw te crediteren");
     }
 
     /**
