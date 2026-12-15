@@ -64,9 +64,12 @@ public final class MailChain {
      * grouping, "+32 (0) 47" as "+32 47"); and knows Outlook's placeholders for a picture it did not send or blocked
      * ("[Afbeelding verwijderd door afzender.]"). The pass takes every row again. 7 (2026-12-11, the last mail version 6
      * kept whole "plain-only"): such a placeholder also counts after Gmail's picture word ("[image: Afbeelding verwijderd
-     * door afzender.]", Outlook quoting a Gmail chain). The pass takes every row again.
+     * door afzender.]", Outlook quoting a Gmail chain). The pass takes every row again. 8 (2026-12-15, "Eerder bericht ·
+     * onbekend" in every Dutch chain): Gmail's Dutch attribution line has no colon ("Op ma 30 nov 2026 om 12:32 schreef
+     * Anna Peeters <anna@x.example>"); it names the part again, so the part is found back among the stored mails and is
+     * not drawn a second time. The pass takes every row again.
      */
-    public static final int VERSION = 7;
+    public static final int VERSION = 8;
 
     public enum Kind { REPLY, FORWARD }
 
@@ -779,7 +782,8 @@ public final class MailChain {
 
     /**
      * The attribution a mail program puts in a box of its own above the quote (Gmail's gmail_attr, Thunderbird's
-     * moz-cite-prefix): one to three lines that end in a colon, whatever words they use ("Enrosed wrote:"). Null when
+     * moz-cite-prefix): one to three lines that end in a colon, whatever words they use ("Enrosed wrote:"), or that say
+     * who wrote when without one (saysWho). Null when
      * the box is another kind or says something else (a Gmail forward's box holds a separator and a header block).
      */
     private static Mark boxAttribution(List<Line> lines, Box box, String type) {
@@ -798,10 +802,27 @@ public final class MailChain {
             joined.append(line.text.strip());
         }
         String text = joined.toString();
-        if (first < 0 || text.length() > ATTRIBUTION_CHARS || !(text.endsWith(":") || text.endsWith("："))) return null;
+        if (first < 0 || text.length() > ATTRIBUTION_CHARS || !(colon(text) || saysWho(text))) return null;
         Mark mark = new Mark(Signal.ATTRIBUTION, first, last);
         attributionParts(mark, text);
         return mark;
+    }
+
+    private static boolean colon(String text) {
+        return text.endsWith(":") || text.endsWith("：");
+    }
+
+    /** The sender's address in brackets at the very end; Outlook writes its link target behind it once more. */
+    private static final Pattern ADDRESS_LAST = Pattern.compile("<\\s*(?:mailto:)?[^\\s<>@]+@[^\\s<>]+(?:\\s*<mailto:[^\\s<>]+>)?\\s*>$");
+
+    /**
+     * A whole attribution line without a colon, as Gmail writes it in Dutch: "Op ma 30 nov 2026 om 12:32 schreef Anna
+     * Peeters <anna@x.example>". A verb, a day with its clock time and the address as the last thing on it: no sentence of
+     * the writer's.
+     */
+    private static boolean saysWho(String text) {
+        return ADDRESS_LAST.matcher(text).find() && MailWords.hasWrote(text.toLowerCase(Locale.ROOT))
+                && MailWords.TIME.matcher(text).find() && (MailWords.YEAR.matcher(text).find() || MailWords.NUMERIC_DATE.matcher(text).find());
     }
 
     /** The first line with text from index on, looking at most max lines with text ahead; -1 when none. */
@@ -874,7 +895,8 @@ public final class MailChain {
     }
 
     /**
-     * An attribution line at index (be-threading 8.2 rule 4), wrapped over up to three lines: it ends in a colon and has
+     * An attribution line at index (be-threading 8.2 rule 4), wrapped over up to three lines: it ends in a colon (or says
+     * who wrote when without one, saysWho) and has
      * a known verb ("wrote", "schreef", "a écrit", …) with an address or a date; or it sits right above a quote and
      * holds an address. A wrapped one starts with a line that holds a date or an address, so own words above it are
      * never taken in.
@@ -888,7 +910,7 @@ public final class MailChain {
                 || MailWords.NUMERIC_DATE.matcher(first.text).find() || first.text.contains("@") || first.text.contains("<");
         for (int extra = 0; extra < 3; extra++) {
             String text = joined.toString();
-            if (text.endsWith(":") || text.endsWith("：")) break;
+            if (colon(text) || saysWho(text)) break;
             if (extra == 2 || !firstDated) return null;
             int next = end + 1;
             if (next >= lines.size()) return null;
@@ -899,7 +921,7 @@ public final class MailChain {
             if (joined.length() > ATTRIBUTION_CHARS) return null;
         }
         String text = joined.toString();
-        if (!(text.endsWith(":") || text.endsWith("："))) return null;
+        if (!(colon(text) || saysWho(text))) return null;
         String lower = text.toLowerCase(Locale.ROOT);
         boolean verb = MailWords.hasWrote(lower);
         Matcher email = MailWords.EMAIL.matcher(text);

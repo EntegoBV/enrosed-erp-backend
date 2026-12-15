@@ -6156,3 +6156,9 @@ decisions `BESLUITEN-AI.md` 6-7. All additive.
   "Dit is een persoon" / "Naar Meldingen" sets `sort_v` null for that sender (sorted again within 60 s). A chat's
   personal category moves along on link/unlink by hand (`ChatCategoryResource.move`). Personal "Betaling": the newest
   mail with files that is not a bill already.
+
+### Dutch Gmail writes its attribution without a colon (2026-12-15, MailChain VERSION 8)
+Emre saw "Eerder bericht · onbekend" in every Dutch chain. "Op ma 30 nov 2026 om 12:32 schreef Naam <adres>" has no colon in
+Gmail's Dutch; `MailChain.saysWho` takes it as an attribution (verb, day with clock time, address last). The part then has its
+writer and date, its Message-ID lines up again and `CleanStore.match` finds the stored mail, so it is not drawn twice. The clean
+pass splits every stored mail again once (VERSION 8). Seed of 2,630 mails: own words, state and signature unchanged.
