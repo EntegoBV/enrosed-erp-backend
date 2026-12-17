@@ -54,6 +54,12 @@ public class CartonLabelPdf {
                         Integer piecesPerCarton, BigDecimal weightKg,
                         /** Cartons on the purchase order; null outside an order. */
                         Integer cartons, long productId, String photoKey, Packaging packaging) {
+        // The approved sleeve print follows the photographed 5 × 2 tray. The commercial
+        // display count in the catalogue is independent of this artwork.
+        boolean sleevedStem() {
+            return "stem-slv".equals(CartonDrawing.modelForSku(sku));
+        }
+
         boolean measured() {
             return positive(widthCm) && positive(depthCm) && positive(heightCm);
         }
@@ -283,6 +289,9 @@ public class CartonLabelPdf {
 
     private static String description(Label label) {
         String name = label.name() == null ? "" : label.name().strip();
+        if (label.sleevedStem()) {
+            name = name.replaceFirst("(?i)\\s*[-–·]?\\s*\\bdisplay of \\d+\\b", "").strip();
+        }
         String colour = label.colour() == null ? "" : label.colour().strip();
         if (colour.isEmpty() || name.toLowerCase().contains(colour.toLowerCase())) return name;
         return name.isEmpty() ? colour : name + " · " + colour;
@@ -325,7 +334,9 @@ public class CartonLabelPdf {
         var pack = label.packaging();
         boolean showContents = pack.soldAsDisplay() && label.piecesPerCarton() != null
                 && pack.piecesPerUnit() != null && pack.piecesPerUnit() > 0;
-        if (showContents) {
+        if (label.sleevedStem()) {
+            centered(cs, f.bold, 3.65f, ROSE, "Display artwork  /  5 roses across, 2 rows deep", 105, 223);
+        } else if (showContents) {
             int displays = label.piecesPerCarton();
             int pieces = pack.piecesPerUnit();
             String contents = displays + (displays == 1 ? " display" : " displays") + " × "
@@ -333,7 +344,7 @@ public class CartonLabelPdf {
                     + UnitNames.count(pack.unitKey(), (long) displays * pieces, Language.EN) + " per carton";
             centered(cs, f.bold, fit(f.bold, contents, 3.65f, 177), ROSE, contents, 105, 223);
         }
-        contain(cs, box, 24, 112, 162, showContents ? 108 : 115);
+        contain(cs, box, 24, 112, 162, label.sleevedStem() || showContents ? 108 : 115);
         if (!label.measured()) {
             centered(cs, f.bold, 3.1f, ROSE, "Example only. Confirm the carton dimensions before printing.", 105, 107);
         } else if (!fitsSticker(label)) {

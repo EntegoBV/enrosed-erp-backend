@@ -18,16 +18,20 @@ import java.util.Locale;
 
 /** The print master is shared by colours. Only local, bundled SVGs can be rendered. */
 record CartonDrawing(byte[] svg) {
-    static CartonDrawing forSku(String sku) throws IOException {
+    static String modelForSku(String sku) {
         String variant = sku.strip().toLowerCase(Locale.ROOT);
         String model = variant.replaceFirst("-[a-z]{2}$", "");
-        String name = switch (model) {
+        return switch (model) {
             case "fb-25" -> "fb";
             case "fbh-25", "fbh-40" -> variant.endsWith("-pd") ? "fbh-pd" : "fbh";
             case "fhh-25", "fhh-40" -> "fhh";
             case "dom-12x25-nb" -> "dom-12x25";
             default -> model;
         };
+    }
+
+    static CartonDrawing forSku(String sku) throws IOException {
+        String name = modelForSku(sku);
         if (!name.matches("[a-z0-9-]{1,60}")) return new CartonDrawing(null);
         try (InputStream source = CartonDrawing.class.getResourceAsStream("/carton-art/" + name + ".svg")) {
             return new CartonDrawing(source == null ? null : source.readAllBytes());
