@@ -6199,7 +6199,10 @@ zodat onze leverancier deze kan printen en plakken".
   The display wordmark is the single-ink contour of `catalog-assets/logo-gold-print.png`, including LONDON.
   Narrow ribbons and the guide header use the compact wordmark from `seed-images/logo.png`.
   Keep the logo as geometry in the illustration's even-odd path: the kraft paper shows through dark trays.
-  No label-printer layout or product photo changes.
+  No label-printer layout or product photo changes. STEM-BOX and STEM-SLV show all twelve flowers,
+  four across and three deep. The legacy sales photo is for colour reference. For products sold by
+  display, the guide breaks down displays × pieces per display using the current packaging, without
+  changing the order quantities or the label count.
 - **Saved artwork**: `carton_artwork` stores one set of images per product, with cascading delete. First export
   writes the preview, sketch and document photo rendition. A SHA-256 fingerprint covers label content,
   dimensions, immutable photo key, SVG and layout version. Bump that version when changing the preview layout.

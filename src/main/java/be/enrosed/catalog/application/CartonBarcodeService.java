@@ -150,6 +150,6 @@ public class CartonBarcodeService {
                 size == null ? null : size.lengthCm(), size == null ? null : size.widthCm(),
                 size == null ? null : size.heightCm(), perCarton <= 0 ? null : perCarton,
                 carton == null ? null : carton.weightKg(), cartons, product.id(),
-                photo == null ? null : photo.storageKey());
+                photo == null ? null : photo.storageKey(), product.packaging());
     }
 }

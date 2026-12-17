@@ -3,6 +3,9 @@ package be.enrosed.catalog.adapter.out.document;
 import be.enrosed.catalog.adapter.out.storage.CartonArtworkStore;
 import be.enrosed.catalog.application.Ean13Image;
 import be.enrosed.catalog.application.PhotoRenditionService;
+import be.enrosed.catalog.domain.Packaging;
+import be.enrosed.shared.Language;
+import be.enrosed.shared.UnitNames;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -50,7 +53,7 @@ public class CartonLabelPdf {
                         BigDecimal widthCm, BigDecimal depthCm, BigDecimal heightCm,
                         Integer piecesPerCarton, BigDecimal weightKg,
                         /** Cartons on the purchase order; null outside an order. */
-                        Integer cartons, long productId, String photoKey) {
+                        Integer cartons, long productId, String photoKey, Packaging packaging) {
         boolean measured() {
             return positive(widthCm) && positive(depthCm) && positive(heightCm);
         }
@@ -318,7 +321,19 @@ public class CartonLabelPdf {
                                   PDImageXObject sketch, boolean traced) throws IOException {
         facts(cs, f, label, 15, 242);
         stroke(cs, LINE, .25f, 15, 231, 195, 231);
-        contain(cs, box, 24, 112, 162, 115);
+        // For sales by display the carton quantity counts displays, not individual flowers.
+        var pack = label.packaging();
+        boolean showContents = pack.soldAsDisplay() && label.piecesPerCarton() != null
+                && pack.piecesPerUnit() != null && pack.piecesPerUnit() > 0;
+        if (showContents) {
+            int displays = label.piecesPerCarton();
+            int pieces = pack.piecesPerUnit();
+            String contents = displays + (displays == 1 ? " display" : " displays") + " × "
+                    + UnitNames.count(pack.unitKey(), pieces, Language.EN) + " per display = "
+                    + UnitNames.count(pack.unitKey(), (long) displays * pieces, Language.EN) + " per carton";
+            centered(cs, f.bold, fit(f.bold, contents, 3.65f, 177), ROSE, contents, 105, 223);
+        }
+        contain(cs, box, 24, 112, 162, showContents ? 108 : 115);
         if (!label.measured()) {
             centered(cs, f.bold, 3.1f, ROSE, "Example only. Confirm the carton dimensions before printing.", 105, 107);
         } else if (!fitsSticker(label)) {
@@ -357,7 +372,8 @@ public class CartonLabelPdf {
         else centered(cs, f.regular, 3.4f, MUTED, "No photo for this colour", 57, 187);
         if (sketch != null) contain(cs, sketch, 112, 149, 82, 79);
         else centered(cs, f.regular, 3.4f, MUTED, "Drawing unavailable", 153, 187);
-        text(cs, f.regular, 3.05f, MUTED, "Reference only", 15, 139);
+        text(cs, f.regular, 3.05f, MUTED, label.packaging().soldAsDisplay()
+                ? "Colour reference only. See artwork for layout." : "Reference only", 15, 139);
         if (sketch != null) {
             String dimensions = size == null ? "Confirm size" : size.width + " × " + size.height + " mm";
             String spec = "Both ends  /  Black ink  /  " + dimensions;
@@ -435,7 +451,10 @@ public class CartonLabelPdf {
             facts.add(new String[]{"Carton W × D × H", number(label.widthCm()) + " × " + number(label.depthCm())
                     + " × " + number(label.heightCm()) + " cm"});
         }
-        if (label.piecesPerCarton() != null) facts.add(new String[]{"Pieces per carton", label.piecesPerCarton().toString()});
+        if (label.piecesPerCarton() != null) {
+            String units = label.packaging().soldAsDisplay() ? "Displays per carton" : "Pieces per carton";
+            facts.add(new String[]{units, label.piecesPerCarton().toString()});
+        }
         if (positive(label.weightKg())) facts.add(new String[]{"Gross weight", number(label.weightKg()) + " kg"});
         if (label.cartons() != null) facts.add(new String[]{"Labels needed", label.cartons().toString()});
         float step = 180f / facts.size();
