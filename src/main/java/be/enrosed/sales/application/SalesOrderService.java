@@ -5,6 +5,8 @@ import be.enrosed.catalog.domain.Carton;
 import be.enrosed.catalog.domain.Dimensions;
 import be.enrosed.catalog.domain.OrderSteps;
 import be.enrosed.catalog.domain.Product;
+import be.enrosed.catalog.domain.StockBatchContext;
+import be.enrosed.sales.application.ShipmentCorrectionRequired.Change;
 import be.enrosed.sales.application.port.out.SalesRepositories;
 import be.enrosed.sales.domain.*;
 import be.enrosed.sourcing.domain.LandedCost;
@@ -48,6 +50,7 @@ import be.enrosed.shared.Money;
  */
 @ApplicationScoped
 public class SalesOrderService {
+    @Inject be.enrosed.finance.odoo.OdooOutboxStore odooOutbox;
     @Inject Instance<SalesSplits> splitOrders;
     @Inject Instance<SalesCustomerMessages> customerMessages;
     @Inject be.enrosed.shared.trash.DeletedItemsService deletedItems;
@@ -173,7 +176,7 @@ public class SalesOrderService {
            used. Nothing is saved here. */
         boolean exact = keepsExactQuantities(stored, proposed);
         List<SalesOrderLine> chosen = withPerPieceChoices(normalized.lines(), stored.lines(), !exact);
-        List<SalesOrderLine> lines = exact ? withStoredOrderSteps(chosen, stored.lines()) : stampOrderSteps(chosen);
+        List<SalesOrderLine> lines = exact ? withStoredOrderSteps(chosen, stored.lines()) : stepsForEdit(stored, chosen, false);
         /* Under the stored document's id, whatever id the client sent: the draft counts its pallets
            by that document's rule and shows its links. Its lines get the prices a save would pin. */
         return withPriceSources(stored, normalized.withLinesAndPallets(lines, normalized.pallets()).withId(stored.id()));
@@ -1724,6 +1727,8 @@ public class SalesOrderService {
         SalesOrder order = get(id);
         if (linking && webOrders() != null) webOrders().requireNoPartnerDeal(order);
         if (order.isCreditNote()) throw new BusinessRuleException("De partnerkoppeling van een creditnota volgt de factuur");
+        if (order.goodsShippedAt() != null && order.status() == QuoteStatus.CONCEPT)
+            throw new BusinessRuleException("De container van een verzonden bestelling ligt vast.");
         if (advanceBilling() != null && (advanceBilling().hasBilling(order) || advanceBilling().hasLiveAdvances(order)))
             throw new BusinessRuleException("Een offerte met voorschotfacturen en haar voorschot- en slotfacturen worden geen partnerdocument");
         if (splitOrders != null && splitOrders.isResolvable() && splitOrders.get().fulfillment(order) != null)
@@ -1820,8 +1825,7 @@ public class SalesOrderService {
         Instant shippedAt = Instant.now();
         boolean historicalShipment = false;
         boolean entirelyHistorical = false;
-        Map<Long, Integer> quantitiesToBook = invoice.lines().stream().filter(line -> !line.isUnavailable() && line.quantity() > 0)
-                .collect(Collectors.toMap(SalesOrderLine::productId, SalesOrderLine::quantity, Integer::sum));
+        Map<Long, Integer> quantitiesToBook = shippedQuantities(invoice);
         /* A partly report-backed document (its lines are frozen, so only defensively) books only the rest. */
         if (reportBooked != null) reportBooked.forEach((productId, booked) ->
                 quantitiesToBook.computeIfPresent(productId, (key, quantity) -> Math.max(0, quantity - booked)));
@@ -2245,8 +2249,8 @@ public class SalesOrderService {
      * was changed there (heightAsked).
      */
     @Transactional
-    public SalesOrder update(long id, SalesOrder changes, boolean heightPicked) {
-        return update(id, changes, false, true, heightPicked);
+    public SalesOrder update(long id, SalesOrder changes, boolean heightPicked, String shipmentConfirmation) {
+        return update(id, changes, false, true, heightPicked, shipmentConfirmation);
     }
 
     /**
@@ -2256,7 +2260,7 @@ public class SalesOrderService {
      */
     @Transactional
     public SalesOrder updateWebsiteRequest(long id, SalesOrder changes) {
-        return update(id, changes, false, false, true);
+        return update(id, changes, false, false, true, null);
     }
 
     /**
@@ -2267,15 +2271,26 @@ public class SalesOrderService {
      */
     @Transactional(Transactional.TxType.MANDATORY)
     public SalesOrder updateByCustomer(long id, SalesOrder changes) {
-        return update(id, changes, true, false, true);
+        return update(id, changes, true, false, true, null);
     }
 
     /** {@code heightPicked}: the height in the changes is a choice; the website's paths pass the stored one themselves. */
-    private SalesOrder update(long id, SalesOrder changes, boolean byCustomer, boolean settlesPrices, boolean heightPicked) {
+    private SalesOrder update(long id, SalesOrder changes, boolean byCustomer, boolean settlesPrices,
+                              boolean heightPicked, String shipmentConfirmation) {
         if (changes == null) throw new BusinessRuleException("Geen offertegegevens meegestuurd");
         if (byCustomer) lockDocumentForCustomer(id);
         else lockDocumentForMutation(id);
         SalesOrder beforeEdit = get(id);
+        if (beforeEdit.goodsShippedAt() != null) {
+            SalesLifecycle.requireEditable(beforeEdit);
+            requireCorrectableShipment(beforeEdit);
+            // A product removed and added back in the same edit keeps its original batch cost.
+            // A replacement product never inherits the old line's cost or order step.
+            Map<Long, Long> storedIds = beforeEdit.lines().stream()
+                    .collect(Collectors.toMap(SalesOrderLine::productId, SalesOrderLine::id));
+            changes = changes.withLinesAndPallets(changes.lines().stream().map(line -> line == null ? null
+                    : line.withId(storedIds.get(line.productId()))).toList(), changes.pallets());
+        }
         /* What the omdozen go on after this save: the client's pick, else what the document has. */
         PalletProfile palletProfile = palletProfileAfter(beforeEdit, changes.palletProfileOrNull());
         /* No height from the client (a website change, a screen that did not change it) keeps the document's
@@ -2398,7 +2413,7 @@ public class SalesOrderService {
                    never the client's or today's. */
                 current.isCreditNote() ? storedCreditCosts(withStoredOrderSteps(changes.lines(), current.lines()), current.lines())
                         : withCostSnapshots(keepsExactQuantities(current, changes)
-                        ? withStoredOrderSteps(changes.lines(), current.lines()) : roundLinesToOrderSteps(changes.lines()), current.lines()),
+                        ? withStoredOrderSteps(changes.lines(), current.lines()) : stepsForEdit(current, changes.lines(), true), current.lines()),
                 changes.pallets())
                 .withExtraLines(keptExtraLines(changes.extraLines()))
                 /* Null means an update client that does not know the deal: keep it. */
@@ -2433,7 +2448,12 @@ public class SalesOrderService {
                     + " een dienst blijft zonder productregels, een goederenofferte houdt er minstens één");
         validateForSave(updated);
         validatePartnerAdvanceReservation(updated, null);
+        boolean corrected = current.goodsShippedAt() != null && correctShipment(current, updated, shipmentConfirmation);
         SalesOrder saved = orders.save(updated);
+        if (corrected && stockBatches.get().active() && stockCostEligible(saved)) {
+            stampStockCosts(saved);
+            saved = get(id);
+        }
         if (byCustomer && customerMessages != null && customerMessages.isResolvable()) customerMessages.get().replace(saved);
         if (!saved.equals(current)) {
             recordActivity(ActivityLogService.ACTION_UPDATED, saved,
@@ -2441,6 +2461,54 @@ public class SalesOrderService {
                     salesChanges(current, saved));
         }
         return saved;
+    }
+
+    /** Shipped drafts keep their original delivery date. Only a confirmed difference moves stock,
+     * in this same transaction as the saved lines. The client never supplies the movements. */
+    private boolean correctShipment(SalesOrder current, SalesOrder updated, String confirmation) {
+        var before = shippedQuantities(current);
+        var after = shippedQuantities(updated);
+        var ids = new java.util.TreeSet<>(before.keySet());
+        ids.addAll(after.keySet());
+        ids.removeIf(id -> Objects.equals(before.get(id), after.get(id)));
+        List<Change> changes = new java.util.ArrayList<>();
+        for (long id : ids) {
+            Product product = products.get(id);
+            changes.add(new Change(id, product.sku(), product.name(), before.getOrDefault(id, 0),
+                    after.getOrDefault(id, 0), stock.get().unitPieces(id)));
+        }
+        if (changes.isEmpty() && confirmation == null) return false;
+        // A later correction, even back to the same quantities, invalidates the first answer.
+        long revision = events.findByOrder(current.id()).stream().mapToLong(QuoteEvent::id).max().orElse(0);
+        ShipmentCorrectionRequired.requireConfirmed(current + "|" + revision + "|" + currentActor().username(),
+                changes, confirmation);
+        var batches = stockBatches.get();
+        if (batches.started() && !batches.active())
+            throw new BusinessRuleException("Hervat eerst de voorraadbatches om deze levering te corrigeren.");
+        List<Long> leaving = changes.stream().filter(c -> c.stockDelta() < 0).map(Change::productId).toList();
+        if (batches.active() && !leaving.isEmpty()) purchaseOrders.get().refreshCalculatedBatches(leaving);
+        for (Change c : changes) {
+            stock.get().lockProduct(c.productId());
+            if (stock.get().unitPieces(c.productId()) != c.unitPieces())
+                throw new BusinessRuleException("De verkoopeenheid is intussen gewijzigd. Controleer de aantallen opnieuw.");
+            if (c.stockDelta() < 0)
+                products.sellStock(c.productId(), -c.stockDelta(), current.number(),
+                        StockBatchContext.sale(current.id(), current.sourcePurchaseOrderId()));
+            else
+                products.returnStock(c.productId(), c.stockDelta(), current.number(),
+                        StockBatchContext.saleReturn(current.id(), current.id()));
+        }
+        String detail = changes.stream().map(c -> c.sku() + " · " + c.name() + " · " + c.before() + " → " + c.after()
+                + " · voorraad " + (c.stockDelta() > 0 ? "+" : "") + c.stockDelta()).collect(Collectors.joining("\n"));
+        events.add(new QuoteEvent(null, current.id(), QuoteEvent.Type.VOORRAAD_GECORRIGEERD, Instant.now(),
+                currentActor().displayName(), false, "Voorraadverschil bevestigd en geboekt", detail));
+        return true;
+    }
+
+    private static Map<Long, Integer> shippedQuantities(SalesOrder order) {
+        return order.lines().stream().filter(line -> !line.isUnavailable() && line.quantity() > 0)
+                .collect(Collectors.toMap(SalesOrderLine::productId, SalesOrderLine::quantity,
+                        Math::addExact, java.util.TreeMap::new));
     }
 
     private static boolean sameCargoLines(List<SalesOrderLine> before, List<SalesOrderLine> after) {
@@ -2829,6 +2897,8 @@ public class SalesOrderService {
         }
         /* A concept invoice or credit note has no number: it gets the next of its series when it leaves. */
         if (current.awaitsNumber() && current.status() == QuoteStatus.CONCEPT) return current.number();
+        if (current.goodsShippedAt() != null)
+            throw new BusinessRuleException("Het factuurnummer hoort bij de voorraadboeking en blijft ongewijzigd.");
         orders.lockNumbers();
         boolean taken = orders.numbersIncludingDeleted().stream()
                 .anyMatch(other -> !Objects.equals(other.id(), current.id())
@@ -2890,6 +2960,15 @@ public class SalesOrderService {
                 && advanceSchedules != null && advanceSchedules.isResolvable() && advanceSchedules.get().isScheduledTerm(order.id());
     }
 
+    /** Only a regular invoice owns the whole shipment and can reconcile it by itself. */
+    private void requireCorrectableShipment(SalesOrder order) {
+        if (order.isArchived()) throw new BusinessRuleException("Haal het document eerst uit het archief");
+        if (!order.isInvoice() || order.purpose() != SalesPurpose.STANDARD
+                || order.partnerPurchaseOrderId() != null || isReportBacked(order) || isSplitPart(order)
+                || advanceBilling() != null && advanceBilling().hasBilling(order))
+            throw new BusinessRuleException("Deze levering ligt vast via een afrekening, voorschot, veilingverkoop of gesplitste bestelling.");
+    }
+
     /** Reopening changes financial participation; check it under the parent and document locks. */
     void requireReopenable(SalesOrder order) {
         if (order.isArchived()) throw new BusinessRuleException("Haal het document eerst uit het archief");
@@ -2900,8 +2979,7 @@ public class SalesOrderService {
             advanceBilling().requireQuoteWithoutAdvances(order);
             advanceBilling().requireAdvanceNotSettled(order, null);
         }
-        if (order.goodsShippedAt() != null)
-            throw new BusinessRuleException("De goederen zijn al verzonden; deze factuur kan niet terug naar concept");
+        if (order.goodsShippedAt() != null) requireCorrectableShipment(order);
         if (order.paidAt() != null || incomingPayments != null && incomingPayments.isResolvable()
                 && incomingPayments.get().hasHistory(order.id()))
             throw new BusinessRuleException("Een factuur met betaalhistoriek kan niet terug naar concept");
@@ -2916,6 +2994,7 @@ public class SalesOrderService {
                 && Objects.equals(other.linkedPurchaseOrderId(), order.linkedPurchaseOrderId())
                 && PartnerFinancingService.live(other)))
             throw new BusinessRuleException("Er bestaat al een gekoppelde partnerafrekening; het voorschot of de eerdere afrekening kan niet terug naar concept");
+        if (order.isClaimDocument()) odooOutbox.beforeReopen(order.id());
     }
 
     /**
@@ -4224,10 +4303,22 @@ public class SalesOrderService {
      * remembers the step, so a later change on the product never re-prices this
      * document. A line staff set to per piece keeps its quantity and remembers 1.
      * The screen announces the correction; this makes it true no matter which
-     * client wrote the order.
+     * client wrote the order. A price-only correction must not re-round
+     * shipped lines when today's carton size changed.
      */
-    private List<SalesOrderLine> roundLinesToOrderSteps(List<SalesOrderLine> lines) {
-        return withOrderSteps(lines, true);
+    private List<SalesOrderLine> stepsForEdit(SalesOrder stored, List<SalesOrderLine> lines, boolean round) {
+        if (stored.goodsShippedAt() == null) return withOrderSteps(lines, round);
+        Map<Long, SalesOrderLine> original = stored.lines().stream()
+                .collect(Collectors.toMap(SalesOrderLine::id, Function.identity()));
+        List<SalesOrderLine> stepped = new java.util.ArrayList<>(withOrderSteps(lines, round));
+        for (int i = 0; i < lines.size(); i++) {
+            var line = lines.get(i);
+            var prior = line == null ? null : original.get(line.id());
+            if (prior != null && Objects.equals(line.productId(), prior.productId())
+                    && line.quantity() == prior.quantity() && line.countsPerPiece() == prior.countsPerPiece())
+                stepped.set(i, line.withOrderStep(line.quantity(), prior.unitsPerOrderStep()));
+        }
+        return stepped;
     }
 
     /** The same remembering without rounding: the preview, and container quotes that keep their pieces until a save. */

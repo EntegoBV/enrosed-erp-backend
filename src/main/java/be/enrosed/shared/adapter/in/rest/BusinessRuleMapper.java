@@ -4,6 +4,7 @@ import be.enrosed.catalog.application.CatalogPriceIssuesException;
 import be.enrosed.sales.application.CustomerPriceBasisChangedException;
 import be.enrosed.sales.application.MinimumOrderNotMetException;
 import be.enrosed.sales.application.PortalRefusal;
+import be.enrosed.sales.application.ShipmentCorrectionRequired;
 import be.enrosed.sales.application.WebOrderChangedException;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.LocalizationIncompleteException;
@@ -49,6 +50,13 @@ public class BusinessRuleMapper implements ExceptionMapper<BusinessRuleException
             body.put("productIds", basis.productIds());
             body.put("timestamp", Instant.now().toString());
             return Response.status(409).type(MediaType.APPLICATION_JSON_TYPE).entity(body).build();
+        }
+        if (exception instanceof ShipmentCorrectionRequired correction) {
+            return Response.status(409).type(MediaType.APPLICATION_JSON_TYPE)
+                    .entity(Map.of("status", 409, "code", "SHIPMENT_CORRECTION_REQUIRED",
+                            "message", correction.getMessage(), "confirmation", correction.confirmation(),
+                            "changes", correction.changes()))
+                    .build();
         }
         /* A quote or invoice under the minimum order: the screen asks "Toch versturen?" with these figures and sends again. */
         if (exception instanceof MinimumOrderNotMetException minimum) {

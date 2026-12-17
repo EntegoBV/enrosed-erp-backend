@@ -47,6 +47,8 @@ public record QuoteEvent(
         VRACHT_INGEVULD,
         GEFACTUREERD,
         BESTELLING_VERZONDEN,
+        /** A confirmed quantity correction on an invoice whose goods already left. */
+        VOORRAAD_GECORRIGEERD,
         BETAALD,
         /** Tied to, or cut loose from, the container a partner co-finances. */
         PARTNER_GEKOPPELD,

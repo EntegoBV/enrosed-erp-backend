@@ -6209,3 +6209,17 @@ zodat onze leverancier deze kan printen en plakken".
   `GET /api/purchase-orders/{id}/carton-labels.pdf?format=` (adds "Labels needed" = ordered pieces in whole cartons).
   A missing carton code or invalid EAN-13 stops the whole export with HTTP 409 and a message naming the SKU.
 - `BusinessRuleMapper` now names its 409 JSON; on an `application/pdf` route it printed the map as text.
+
+### Reopening a shipped invoice (2026-12-17)
+
+A standard invoice keeps its number and goodsShippedAt when staff reopen it.
+Payment history, live credits, later settlement dependencies, split shipments,
+partner or report shipments, advance billing and Odoo transfers beyond a local
+preview keep their locks. Reopening sends nothing and moves no stock.
+The full PUT compares the shipped sales units by product after rounding.
+409 SHIPMENT_CORRECTION_REQUIRED returns the differences. Only a retry with
+the matching shipmentConfirmation can book them, in the same transaction
+as the edited lines and VOORRAAD_GECORRIGEERD. A return on the same invoice
+restores its own takes only. Net those returns against the original takes for
+cost and batch detail. A credit note has a separate id and is never netted
+against the original invoice here.

@@ -113,6 +113,11 @@ public record SalesOrderLine(
         return unitCostEur != null && unitCostEur.signum() > 0;
     }
 
+    public SalesOrderLine withId(Long storedId) {
+        return new SalesOrderLine(storedId, productId, quantity, unitPriceEur, manualDiscountPct, deliveryWeek,
+                unitCostEur, unavailable, requestedQuantity, unitsPerOrderStep, stockCostEur, priceSource, perPiece);
+    }
+
     public SalesOrderLine withUnitCost(BigDecimal unitCost) {
         return new SalesOrderLine(id, productId, quantity, unitPriceEur, manualDiscountPct, deliveryWeek, unitCost, unavailable, requestedQuantity, unitsPerOrderStep, stockCostEur, priceSource, perPiece);
     }

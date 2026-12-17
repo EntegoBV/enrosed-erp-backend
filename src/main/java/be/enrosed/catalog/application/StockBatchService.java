@@ -479,10 +479,27 @@ public class StockBatchService {
                 productId, stockMovementId).stream().map(StockBatchService::toDomain).toList();
     }
 
-    /** The takes a shipment made (from a batch or unassigned; later settles are not among them), oldest first. */
+    /** A correction is a return on the invoice itself. A credit note has a different id and
+     * keeps the original sale cost intact. Read both legs together for detail and list views. */
+    private static final String SHIPMENT_LEGS =
+            "((pieces < 0 and linkMoveId is null) or (kind = 'SALE_RETURN' and pieces > 0 and linkMoveId is not null))";
+
     public List<StockBatchMove> takesForSalesOrder(long salesOrderId) {
-        return moves.list("salesOrderId = ?1 and pieces < 0 and linkMoveId is null order by id", salesOrderId)
-                .stream().map(StockBatchService::toDomain).toList();
+        return netTakes(moves.list("salesOrderId = ?1 and " + SHIPMENT_LEGS + " order by id", salesOrderId));
+    }
+
+    private static List<StockBatchMove> netTakes(List<StockBatchMoveEntity> legs) {
+        Map<Long, Integer> restored = new HashMap<>();
+        for (var leg : legs) {
+            if (leg.linkMoveId != null) restored.merge(leg.linkMoveId, pieces(leg.pieces), Math::addExact);
+        }
+        List<StockBatchMove> result = new ArrayList<>();
+        for (var leg : legs) {
+            if (leg.linkMoveId != null) continue;
+            int net = pieces(leg.pieces) + restored.getOrDefault(leg.id, 0);
+            if (net < 0) result.add(toDomain(leg, net));
+        }
+        return result;
     }
 
     /** What one shipment took, per product (from {@link #takesForSalesOrder}); values unrounded. */
@@ -492,12 +509,11 @@ public class StockBatchService {
 
     /** {@link #saleCost} of every shipment in one read, per sales order (a list that values many documents). */
     public Map<Long, Map<Long, StockBatchSaleCost>> saleCosts() {
-        Map<Long, List<StockBatchMove>> takes = new HashMap<>();
-        for (StockBatchMoveEntity row : moves.list("salesOrderId is not null and pieces < 0 and linkMoveId is null order by id")) {
-            takes.computeIfAbsent(row.salesOrderId, id -> new java.util.ArrayList<>()).add(toDomain(row));
-        }
+        Map<Long, List<StockBatchMoveEntity>> legs = new HashMap<>();
+        for (var row : moves.list("salesOrderId is not null and " + SHIPMENT_LEGS + " order by id"))
+            legs.computeIfAbsent(row.salesOrderId, id -> new ArrayList<>()).add(row);
         Map<Long, Map<Long, StockBatchSaleCost>> result = new HashMap<>();
-        takes.forEach((orderId, rows) -> result.put(orderId, saleCostOf(rows)));
+        legs.forEach((orderId, rows) -> result.put(orderId, saleCostOf(netTakes(rows))));
         return result;
     }
 
@@ -795,6 +811,9 @@ public class StockBatchService {
             remaining = restoreInto(batchTakes, remaining, kind, ids);
             unassignedTakes.sort(Comparator.comparing((StockBatchMoveEntity m) -> m.id).reversed());
             remaining = resolve(open(unassignedTakes), remaining, kind, ids);
+            // Never put an invoice correction back into another sale's batches.
+            if (remaining > 0 && preferSalesOrderId != null && preferSalesOrderId.equals(ids.salesOrderId()))
+                throw new BusinessRuleException("De oorspronkelijke voorraadboeking dekt deze correctie niet. Controleer de batches van de factuur.");
         }
         if (remaining > 0) {
             List<StockBatchMoveEntity> own = new ArrayList<>();
@@ -1068,8 +1087,12 @@ public class StockBatchService {
     }
 
     private static StockBatchMove toDomain(StockBatchMoveEntity row) {
+        return toDomain(row, pieces(row.pieces));
+    }
+
+    private static StockBatchMove toDomain(StockBatchMoveEntity row, int signedPieces) {
         return new StockBatchMove(row.id, row.batchId, row.productId == null ? 0 : row.productId,
-                row.stockMovementId, row.linkMoveId, row.kind, pieces(row.pieces),
+                row.stockMovementId, row.linkMoveId, row.kind, signedPieces,
                 row.unitPieces == null || row.unitPieces < 1 ? 1 : row.unitPieces, row.unitCostEur,
                 row.unitCostExclEnrosedEur, row.salesOrderId, row.ticaSaleId, row.purchaseOrderId,
                 Boolean.TRUE.equals(row.pinned), row.reference, row.movedAt, row.actor);

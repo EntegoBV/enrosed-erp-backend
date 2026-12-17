@@ -32,6 +32,18 @@ public class OdooOutboxStore {
         row.state=state;if(remoteId!=null)row.odooMoveId=remoteId;
         row.peppolState=peppolState;row.messageCode=code;row.updatedAt=Instant.now();em.flush();return saved(row);
     }
+    /** Invalidate an unsent local preview under the same row lock as the first remote create.
+     * An already started or uncertain transfer keeps its original invoice. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    public void beforeReopen(long id) {
+        var row = em.find(OdooOutboxEntity.class, id, LockModeType.PESSIMISTIC_WRITE);
+        if (row == null) return;
+        if (!"PREVIEW".equals(row.state) || row.odooMoveId != null || row.peppolState != null)
+            throw new be.enrosed.shared.BusinessRuleException(
+                    "Dit document is al in verwerking bij Odoo of Peppol. Controleer de boeking voor je een correctie maakt.");
+        em.remove(row);
+    }
+
     private Saved saved(OdooOutboxEntity row) {return new Saved(row.salesOrderId,row.sourceNamespace,row.marker,row.snapshotHash,
             row.snapshotJson,row.state,row.odooMoveId,row.peppolState,row.messageCode,row.updatedAt);}
 }

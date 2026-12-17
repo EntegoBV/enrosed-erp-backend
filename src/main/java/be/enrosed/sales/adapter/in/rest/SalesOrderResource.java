@@ -772,8 +772,9 @@ public class SalesOrderResource {
      */
     @PUT
     @Path("/{id}")
-    public OrderView update(@PathParam("id") long id, @QueryParam("heightPicked") boolean heightPicked, SalesOrder order) {
-        SalesOrder saved = salesOrders.update(id, order, heightPicked);
+    public OrderView update(@PathParam("id") long id, @QueryParam("heightPicked") boolean heightPicked,
+                            @QueryParam("shipmentConfirmation") String shipmentConfirmation, SalesOrder order) {
+        SalesOrder saved = salesOrders.update(id, order, heightPicked, shipmentConfirmation);
         return view(saved);
     }
 
