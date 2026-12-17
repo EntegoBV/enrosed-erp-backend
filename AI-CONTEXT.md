@@ -6203,6 +6203,10 @@ zodat onze leverancier deze kan printen en plakken".
   and two deep. For this artwork the guide describes the layout and the label omits the catalogue's
   display count. No change to product records, order quantities, displays per carton or EANs.
   Other displays retain the breakdown from the current packaging.
+- **Front panel**: `CartonFront` places the full black ENROSED LONDON logo above the 100 × 80 mm sticker
+  or to its left on shallow cartons. `catalog-assets/logo-ink.svg` is the single-ink contour of the official
+  print logo. Use its viewBox proportions in the 3D preview, guide and the ZIP's front-logo.svg and .png.
+  The logo digest and the layout version invalidate older previews on demand. The sticker is unchanged.
 - **Saved artwork**: `carton_artwork` stores one set of images per product, with cascading delete. First export
   writes the preview, sketch and document photo rendition. A SHA-256 fingerprint covers label content,
   dimensions, immutable photo key, SVG and layout version. Bump that version when changing the preview layout.

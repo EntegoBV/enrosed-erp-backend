@@ -111,9 +111,14 @@ public class CartonLabelPdf {
                 number(BigDecimal.valueOf(scale * pixels.height())));
     }
 
-    private byte[] printSvg(Label label, PrintAssets print) {
-        byte[] source = print.drawing().svg();
-        PrintSize size = size(label, print.images());
+    private static PrintSize logoSize(Label label) {
+        var front = CartonFront.layout(label);
+        if (!label.measured() || front.logoWidth() <= 0) return null;
+        return new PrintSize(number(BigDecimal.valueOf(front.logoWidth())),
+                number(BigDecimal.valueOf(front.logoHeight())));
+    }
+
+    private static byte[] printSvg(byte[] source, PrintSize size) {
         if (source == null || size == null) return source;
         // The bundled masters have a fixed viewBox. Change only the physical size on the root element.
         return new String(source, StandardCharsets.UTF_8)
@@ -139,7 +144,7 @@ public class CartonLabelPdf {
     /** Only artwork inputs belong here. A different order always gets fresh quantities on the guide. */
     private PrintAssets images(Label label, Function<String, InputStream> photos) throws IOException {
         var drawing = CartonDrawing.forSku(label.sku());
-        String key = String.join("\0", "carton-v1", label.sku(), description(label), label.ean13(),
+        String key = String.join("\0", "carton-v2", CartonFront.LOGO_DIGEST, label.sku(), description(label), label.ean13(),
                 String.valueOf(label.widthCm()), String.valueOf(label.depthCm()), String.valueOf(label.heightCm()),
                 label.photoKey() == null ? "" : label.photoKey(),
                 drawing.svg() == null ? "" : PhotoRenditionService.sha256(drawing.svg()));
@@ -173,8 +178,10 @@ public class CartonLabelPdf {
                 entry(zip, base + "-guide.pdf", pdf(List.of(label), ignored -> print));
                 entry(zip, base + "-label-100x80mm.pdf", pdf(List.of(label), null));
                 entry(zip, base + "-carton.png", assets.boxPng());
+                entry(zip, base + "-front-logo.svg", printSvg(CartonFront.LOGO.svg(), logoSize(label)));
+                entry(zip, base + "-front-logo.png", CartonFront.LOGO_PNG);
                 entry(zip, base + "-side-panel.png", assets.sketchPng());
-                entry(zip, base + "-side-panel.svg", printSvg(label, print));
+                entry(zip, base + "-side-panel.svg", printSvg(print.drawing().svg(), size(label, assets)));
                 entry(zip, base + "-photo.jpg", assets.photoJpeg());
             }
         }
@@ -192,6 +199,7 @@ public class CartonLabelPdf {
         try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Fonts fonts = fonts(doc, true);
             PDImageXObject logo = load == null ? null : wordmark(doc);
+            PDImageXObject frontLogo = load == null ? null : CartonDrawing.proof(doc, CartonFront.LOGO_PNG);
             for (Label label : labels) {
                 if (load == null) {
                     try (var cs = page(doc, new PDRectangle(LABEL_W * MM, LABEL_H * MM))) {
@@ -210,7 +218,7 @@ public class CartonLabelPdf {
                 }
                 try (var cs = page(doc, PDRectangle.A4)) {
                     header(cs, fonts, label, logo, "OUTER CARTON    /    ARTWORK     2   OF   2");
-                    originals(cs, fonts, label, photo, sketch, size(label, assets));
+                    originals(cs, fonts, label, photo, sketch, size(label, assets), frontLogo);
                 }
             }
             doc.getDocumentInformation().setTitle(load == null ? "Outer carton labels" : "Outer carton artwork");
@@ -238,7 +246,7 @@ public class CartonLabelPdf {
             var ink = CartonDrawing.proof(doc, sketch);
             try (var cs = page(doc, new PDRectangle(160 * MM, 116 * MM))) {
                 // The preview is rasterised before save, so it needs embedded fonts immediately.
-                carton(cs, fonts(doc, false), label, ink);
+                carton(cs, fonts(doc, false), label, ink, CartonDrawing.proof(doc, CartonFront.LOGO_PNG));
             }
             return CartonDrawing.png(new PDFRenderer(doc).renderImageWithDPI(0, 254, ImageType.RGB));
         }
@@ -347,18 +355,18 @@ public class CartonLabelPdf {
         contain(cs, box, 24, 112, 162, label.sleevedStem() || showContents ? 108 : 115);
         if (!label.measured()) {
             centered(cs, f.bold, 3.1f, ROSE, "Example only. Confirm the carton dimensions before printing.", 105, 107);
-        } else if (!fitsSticker(label)) {
-            centered(cs, f.bold, 3.1f, ROSE, "Label does not fit. Confirm placement before printing.", 105, 107);
+        } else if (!fitsSticker(label) || CartonFront.layout(label).logoWidth() <= 0) {
+            centered(cs, f.bold, 3.1f, ROSE, "Confirm logo and label placement before printing. Space is limited.", 105, 107);
         }
         stroke(cs, LINE, .25f, 15, 102, 195, 102);
-        text(cs, f.bold, 3, ROSE, "01    LONG SIDE", 15, 93);
+        text(cs, f.bold, 3, ROSE, "01    FRONT  /  LONG SIDE", 15, 93);
         text(cs, f.bold, 3, ROSE, "02    LEFT END", 94, 93);
         text(cs, f.bold, 3, ROSE, "03    RIGHT END", 149, 93);
 
-        text(cs, f.bold, 4.2f, INK, "One label per carton", 15, 82);
-        paragraph(cs, f, "Apply the 100 × 80 mm label to one long side. Keep it upright and flat, clear of tape, straps and corners.",
+        text(cs, f.bold, 4.2f, INK, "Logo and one label", 15, 82);
+        paragraph(cs, f, "Print the logo in black on the front. Apply one 100 × 80 mm label on the same panel, clear of the logo.",
                 15, 74, 67, 3.25f, 5);
-        paragraph(cs, f, "Use only the label for this SKU and colour. Check the first printed barcode with a scanner.",
+        paragraph(cs, f, "Check the SKU and colour. Keep tape and straps off the barcode. Scan the first printed label.",
                 15, 49, 67, 3.25f, 5);
         panel(cs, label, sketch, 117, 67);
         panel(cs, label, sketch, 172, 67);
@@ -375,7 +383,8 @@ public class CartonLabelPdf {
     }
 
     private static void originals(PDPageContentStream cs, Fonts f, Label label,
-                                  PDImageXObject photo, PDImageXObject sketch, PrintSize size) throws IOException {
+                                  PDImageXObject photo, PDImageXObject sketch, PrintSize size,
+                                  PDImageXObject frontLogo) throws IOException {
         stroke(cs, LINE, .25f, 15, 246, 195, 246);
         text(cs, f.bold, 3.15f, ROSE, "PRODUCT PHOTO", 15, 237);
         text(cs, f.bold, 3.15f, ROSE, "SIDE PANEL ARTWORK", 111, 237);
@@ -404,14 +413,19 @@ public class CartonLabelPdf {
         cs.stroke();
         cs.restoreGraphicsState();
 
-        text(cs, f.bold, 4.1f, INK, "Print at 100%", 125, 109);
+        text(cs, f.bold, 3.15f, ROSE, "FRONT LOGO", 125, 123);
+        contain(cs, frontLogo, 125, 98, 70, 18);
+        PrintSize logo = logoSize(label);
+        String logoSpec = "Black ink  /  " + (logo == null ? "Confirm size" : logo.width + " × " + logo.height + " mm");
+        text(cs, f.regular, fit(f.regular, logoSpec, 3.05f, 70), MUTED, logoSpec, 125, 92);
+        stroke(cs, LINE, .25f, 125, 86, 195, 86);
+        text(cs, f.bold, 3.7f, INK, "Print label at 100%", 125, 78);
         paragraph(cs, f, "Use white adhesive paper. Choose actual size and turn off “fit to page”. Cut along the dashed line.",
-                125, 101, 70, 3.2f, 5);
-        text(cs, f.bold, 3.4f, INK, "Check the scan", 125, 73);
-        text(cs, f.regular, 3.4f, INK, label.ean13(), 125, 66);
-        stroke(cs, INK, .28f, 125, 46, 175, 46);
-        for (int mm = 0; mm <= 50; mm += 10) stroke(cs, INK, .28f, 125 + mm, 46, 125 + mm, 49);
-        text(cs, f.regular, 2.85f, MUTED, "This line must measure 50 mm.", 125, 39);
+                125, 71, 70, 3.05f, 4.5f);
+        text(cs, f.bold, 3.05f, INK, "Scan to check  " + label.ean13(), 125, 51);
+        stroke(cs, INK, .28f, 125, 40, 175, 40);
+        for (int mm = 0; mm <= 50; mm += 10) stroke(cs, INK, .28f, 125 + mm, 40, 125 + mm, 43);
+        text(cs, f.regular, 2.85f, MUTED, "This line must measure 50 mm.", 125, 34);
         footer(cs, f, label, "Use the separate artwork files in the ZIP for production.");
     }
 
@@ -482,7 +496,8 @@ public class CartonLabelPdf {
      * A parallel projection from the front right, a little above. Each side of the box is then an
      * affine map of a flat drawing, so the sticker on it is the same vector drawing, not a picture.
      */
-    private static void carton(PDPageContentStream cs, Fonts fonts, Label label, PDImageXObject sketch) throws IOException {
+    private static void carton(PDPageContentStream cs, Fonts fonts, Label label, PDImageXObject sketch,
+                               PDImageXObject logo) throws IOException {
         boolean measured = label.measured();
         float w = measured ? label.widthCm().floatValue() * 10 : 500;
         float d = measured ? label.depthCm().floatValue() * 10 : 400;
@@ -526,14 +541,17 @@ public class CartonLabelPdf {
         stroke(cs, EDGE, 0.2f / scale, 0, depth / 2, front, depth / 2);
         cs.restoreGraphicsState();
 
-        /* The sticker at its true size: right on the long side, 3 cm above the floor where there is room. */
-        if (!fitsSticker(label)) return;
-        float sx = Math.max((front - LABEL_W) / 2, front - LABEL_W - Math.max(30, front * 0.14f));
-        if (front < LABEL_W + 100) sx = (front - LABEL_W) / 2;
-        float sy = h >= LABEL_H + 60 ? Math.max(32, (h - LABEL_H) * 0.42f) : Math.max(0, (h - LABEL_H) / 2);
+        var layout = CartonFront.layout(label);
         cs.saveGraphicsState();
         cs.transform(frontFace);
-        cs.transform(Matrix.getTranslateInstance(sx, sy));
+        if (layout.logoWidth() > 0) {
+            cs.drawImage(logo, layout.logoX(), layout.logoY(), layout.logoWidth(), layout.logoHeight());
+        }
+        if (!fitsSticker(label)) {
+            cs.restoreGraphicsState();
+            return;
+        }
+        cs.transform(Matrix.getTranslateInstance(layout.labelX(), layout.labelY()));
         sticker(cs, fonts, label);
         cs.setStrokingColor(EDGE);
         cs.setLineWidth(0.15f / scale);
