@@ -1,5 +1,6 @@
 package be.enrosed.sourcing.adapter.in.rest;
 
+import be.enrosed.catalog.adapter.out.document.CartonLabelPdf;
 import be.enrosed.sourcing.adapter.out.document.PdfPurchaseRenderer;
 import be.enrosed.sourcing.adapter.out.document.PdfPurchasePaymentsRenderer;
 import be.enrosed.sourcing.application.PurchaseInvoiceService;
@@ -558,20 +559,21 @@ public class SourcingResource {
                 showOuterCarton, showBarcode, showSeparateCosts, null);
     }
 
-    /** The stickers for this order's outer cartons, with how many of each are needed. */
+    /** This order's carton labels and artwork, with the number of stickers needed per product. */
     @GET
     @Path("/purchase-orders/{id}/carton-labels.pdf")
-    @Produces("application/pdf")
+    @Produces({"application/pdf", "application/zip"})
     public Response cartonLabelsPdf(@PathParam("id") long id, @QueryParam("format") String format) {
         PurchaseOrder order = purchaseOrders.get(id);
         java.util.Map<Long, Integer> pieces = new java.util.LinkedHashMap<>();
         for (var line : order.lines()) {
             if (line != null && line.productId() != null) pieces.merge(line.productId(), line.ordered(), Integer::sum);
         }
-        byte[] content = cartonBarcodes.labels(pieces,
-                be.enrosed.catalog.adapter.out.document.CartonLabelPdf.Format.parse(format));
-        return Response.ok(content).header("Cache-Control", "private, no-store")
-                .header("Content-Disposition", "attachment; filename=\"carton-labels-" + id + ".pdf\"")
+        CartonLabelPdf.Format selected = CartonLabelPdf.Format.parse(format);
+        String extension = selected == CartonLabelPdf.Format.ZIP ? "zip" : "pdf";
+        return Response.ok(cartonBarcodes.labels(pieces, selected), "application/" + extension)
+                .header("Cache-Control", "private, no-store")
+                .header("Content-Disposition", "attachment; filename=\"carton-labels-" + id + "." + extension + "\"")
                 .build();
     }
 

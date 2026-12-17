@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="212" height="300" viewBox="0 0 212 300" fill="none" stroke="#000" stroke-linejoin="round" stroke-linecap="round">
+<rect x="10" y="33" width="157" height="256" rx="1" stroke-width="6"/>
+<path stroke-width="4.7" fill="none" d="M10 33 l33 -23.099999999999998 h157 v256 l-33 23.099999999999998 M167 33 l33 -23.099999999999998"/>
+<g transform="translate(89 106) rotate(0) scale(1.14 1.14)">
+<g transform="translate(0 0) rotate(0) scale(1 1)">
+<path stroke-width="5.2" fill="none" d="M-42 -18 Q-39 -37 -20 -34 Q2 -46 21 -34 Q37 -37 41 -18 Q52 -18 44 2 Q42 32 0 39 Q-41 31 -44 4 Q-55 -17 -42 -18 Z"/>
+<path stroke-width="4.2" fill="none" d="M-42 -18 Q-25 -14 -11 0 Q1 13 22 5 L39 -8 M41 -18 Q25 -16 8 -2 Q-7 12 -22 9 M-30 -21 Q-18 -32 3 -24 Q17 -20 11 -13 Q4 -7 -8 -12 Q-16 -19 -2 -18 M-25 -14 Q-36 -32 -11 -34 M17 -28 Q35 -23 24 -14 M-34 7 Q-11 13 1 32 M33 7 Q11 9 5 26"/>
+<path stroke-width="0" fill="#000" d="M-32 19 Q0 45 32 19 Q24 40 0 40 Q-25 39 -32 19"/>
+</g>
+<path stroke-width="5" fill="none" d="M0 39 Q-4 86 0 136 M0 75 L-16 66 M-1 99 L15 88"/>
+<g transform="translate(-13 70) rotate(0) scale(0.61 0.61)">
+<path stroke-width="0" fill="#000" d="M0 0 Q-8 -40 -54 -43 Q-54 1 0 0 M-5 -3 Q-33 -16 -48 -37 Q-23 -20 -5 -3"/>
+</g>
+<g transform="translate(13 89) rotate(0) scale(-0.63 0.63)">
+<path stroke-width="0" fill="#000" d="M0 0 Q-8 -40 -54 -43 Q-54 1 0 0 M-5 -3 Q-33 -16 -48 -37 Q-23 -20 -5 -3"/>
+</g>
+<path stroke-width="0" fill="#000" d="M-3 45 Q-22 41 -26 31 L0 39 L26 31 Q18 44 2 45 Z"/>
+</g>
+<path stroke-width="0" fill="#000" d="M10 254 H167 L200 231 V266 L167 289 H10 Z M35 249 Q47 226 81 246 Q111 219 141 249 Z"/>
+</svg>

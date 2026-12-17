@@ -1,5 +1,6 @@
 package be.enrosed.catalog.adapter.out.document;
 
+import be.enrosed.catalog.application.PhotoRenditionService;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import javax.imageio.IIOImage;
@@ -24,6 +25,20 @@ public class PdfImageEncoder {
 
     private static final int MAX_PRINT_EDGE = 2_400;
     private static final float JPEG_QUALITY = 0.92f;
+
+    /** Full product, upright, on white. Export a clean JPEG without upload metadata. */
+    byte[] cartonPhoto(byte[] source) {
+        if (source == null || inspect(source).pixels() > 40_000_000L) return null;
+        try {
+            BufferedImage image = ImageIO.read(new ByteArrayInputStream(source));
+            if (image == null) return null;
+            image = PhotoRenditionService.orient(image, PhotoRenditionService.jpegExifOrientation(source));
+            BufferedImage trimmed = trimBlankMargins(image, hasTransparency(image));
+            return jpeg(flatten(scale(trimmed, 1600), Color.WHITE));
+        } catch (Exception unreadable) {
+            return null;
+        }
+    }
 
     public String encode(byte[] source) {
         return encode(source, MAX_PRINT_EDGE);

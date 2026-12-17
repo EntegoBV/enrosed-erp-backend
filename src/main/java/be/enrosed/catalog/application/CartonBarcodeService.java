@@ -5,13 +5,16 @@ import be.enrosed.catalog.adapter.out.persistence.BarcodePoolEntity;
 import be.enrosed.catalog.adapter.out.persistence.CatalogDaos;
 import be.enrosed.catalog.adapter.out.persistence.ProductEntity;
 import be.enrosed.catalog.adapter.out.persistence.StockDaos;
+import be.enrosed.catalog.application.port.out.PhotoStorage;
 import be.enrosed.catalog.application.port.out.ProductRepository;
 import be.enrosed.catalog.domain.Carton;
 import be.enrosed.catalog.domain.Dimensions;
 import be.enrosed.catalog.domain.OrderSteps;
+import be.enrosed.catalog.domain.Photo;
 import be.enrosed.catalog.domain.Product;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.Language;
+import be.enrosed.shared.NotFoundException;
 import be.enrosed.shared.audit.ActivityChangeDto;
 import be.enrosed.shared.audit.ActivityChangeSet;
 import be.enrosed.shared.audit.ActivityLogService;
@@ -19,6 +22,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 
+import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -41,14 +45,19 @@ public class CartonBarcodeService {
     private final ProductRepository products;
     private final ActivityLogService activity;
     private final CartonLabelPdf pdf;
+    private final PhotoStorage photos;
+    private final BarcodeValidator validator;
 
     public CartonBarcodeService(CatalogDaos.Products rows, StockDaos.BarcodePool pool, ProductRepository products,
-                                ActivityLogService activity, CartonLabelPdf pdf) {
+                                ActivityLogService activity, CartonLabelPdf pdf, PhotoStorage photos,
+                                BarcodeValidator validator) {
         this.rows = rows;
         this.pool = pool;
         this.products = products;
         this.activity = activity;
         this.pdf = pdf;
+        this.photos = photos;
+        this.validator = validator;
     }
 
     public record Assigned(long productId, String sku, String code) {}
@@ -105,9 +114,9 @@ public class CartonBarcodeService {
             String code = BarcodeOwner.normalize(product.barcodes() == null ? null : product.barcodes().outer());
             String sku = product.sku() == null || product.sku().isBlank() ? product.name() : product.sku().trim();
             if (code == null) without.add(sku);
-            else if (code.length() != 13) {
+            else if (code.length() != 13 || !validator.validate(code).valid()) {
                 throw new BusinessRuleException("Omdoosbarcode " + code + " van " + sku
-                        + " is geen EAN-13; het etiket tekent alleen EAN-13");
+                        + " is geen geldige EAN-13. Controleer de cijfers voordat je afdrukt.");
             } else labels.add(label(product, sku, code, pieces));
         });
         /* Never a sheet that quietly misses a carton. */
@@ -116,7 +125,18 @@ public class CartonBarcodeService {
                     + "; ken ze toe onder EAN-codes › Omdozen. Een demo krijgt haar barcode bij Product bewerken");
         }
         if (labels.isEmpty()) throw new BusinessRuleException("Geen producten gevonden voor de omdoosetiketten");
-        return pdf.render(labels, format);
+        return pdf.render(labels, format, this::openPhoto);
+    }
+
+    /** Read one original at a time, only for formats with artwork. */
+    private InputStream openPhoto(String key) {
+        if (key == null || key.isBlank()) return null;
+        try {
+            return photos.read(key);
+        } catch (NotFoundException missing) {
+            // A photo removed during a bulk export is missing just like an unset one.
+            return null;
+        }
     }
 
     private static CartonLabelPdf.Label label(Product product, String sku, String code, Integer orderedPieces) {
@@ -125,9 +145,11 @@ public class CartonBarcodeService {
         int perCarton = OrderSteps.knownPiecesPerCarton(carton);
         Integer cartons = orderedPieces == null || orderedPieces <= 0 || perCarton <= 0
                 ? null : carton.cartonsFor(orderedPieces);
+        Photo photo = product.photoForSalesDocument();
         return new CartonLabelPdf.Label(sku, product.nameIn(Language.EN), product.colourIn(Language.EN), code,
                 size == null ? null : size.lengthCm(), size == null ? null : size.widthCm(),
                 size == null ? null : size.heightCm(), perCarton <= 0 ? null : perCarton,
-                carton == null ? null : carton.weightKg(), cartons);
+                carton == null ? null : carton.weightKg(), cartons, product.id(),
+                photo == null ? null : photo.storageKey());
     }
 }

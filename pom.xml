@@ -133,6 +133,12 @@
       <artifactId>openhtmltopdf-pdfbox</artifactId>
       <version>${openhtmltopdf.version}</version>
     </dependency>
+    <!-- Render bundled, single-ink carton designs on a transparent print canvas. -->
+    <dependency>
+      <groupId>com.github.weisj</groupId>
+      <artifactId>jsvg</artifactId>
+      <version>1.6.1</version>
+    </dependency>
     <!-- Java/ImageIO has no built-in WebP reader. Canonical gallery images are WebP,
          so PDFs decode and transcode them locally instead of producing blank frames. -->
     <dependency>

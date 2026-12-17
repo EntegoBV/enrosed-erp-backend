@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="231" height="294" viewBox="0 0 231 294" fill="none" stroke="#000" stroke-linejoin="round" stroke-linecap="round">
+<rect x="11" y="48" width="178" height="235" rx="1" stroke-width="6"/>
+<path stroke-width="4.7" fill="none" d="M11 48 l32 -22.4 h178 v235 l-32 22.4 M189 48 l32 -22.4"/>
+<g transform="translate(100 109) rotate(0) scale(1.04 1.04)">
+<path stroke-width="5" fill="none" d="M-42 -19 Q-36 -43 -12 -42 Q10 -55 26 -39 Q46 -35 45 -14 Q57 3 42 21 Q36 42 15 42 Q-6 55 -24 40 Q-48 38 -46 15 Q-58 -6 -42 -19 Z"/>
+<path stroke-width="4.2" fill="none" d="M-42 -19 C-20 -17 -11 -43 16 -34 Q33 -29 34 -13 M45 -14 Q24 -14 22 5 C21 28 -10 32 -17 15 M42 21 C23 16 26 39 -5 37 Q-27 36 -30 16 M-46 15 Q-29 19 -26 -7 T0 -24 Q15 -24 18 -13 M-38 -11 Q-43 5 -29 12 Q-18 17 -4 13 Q13 9 10 -3 Q7 -14 -3 -12 Q-15 -11 -13 1 Q-12 8 -1 4 M-10 1 Q-6 -5 1 -3 M-1 -12 Q22 -22 22 3 M-23 4 Q-25 -6 -15 -10"/>
+<path stroke-width="0" fill="#000" d="M-43 17 Q-29 11 -24 16 L-30 20 Z M42 -12 Q32 0 34 14 L26 8 Q27 -7 42 -12 M-24 -20 Q-12 -36 2 -34 L-8 -28 Z"/>
+</g>
+<path stroke-width="5.3" fill="none" d="M36 138 V219 Q100 243 164 219 V138 M38 137 Q100 194 162 137 M74 258 H124"/>
+<g transform="translate(99 28) rotate(0) scale(0.98 0.98)">
+<path stroke-width="4" fill="none" d="M-7 1 Q-43 -34 -55 -13 Q-65 12 -9 6 M7 1 Q43 -34 55 -13 Q65 12 9 6 M-55 -6 Q-48 -8 -14 4 M55 -6 Q48 -8 14 4"/>
+<rect x="-7" y="-3" width="14" height="12" rx="4" stroke-width="4"/>
+<path stroke-width="0" fill="#000" d="M-5 8 Q-31 13 -46 34 L-33 30 L-30 36 L-2 8 M5 8 Q31 13 46 34 L33 30 L30 36 L2 8"/>
+</g>
+</svg>

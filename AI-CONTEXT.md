@@ -6183,12 +6183,24 @@ zodat onze leverancier deze kan printen en plakken".
   `barcodeOuter` the lowest free EAN-13 of `barcode_pool`, in product-id order, one transaction, with an activity row per
   product. A demo is left out (shown, never shipped) and gets a code only by hand. Too few free codes: 409, nothing
   written. The 66 open products got theirs on production the same day.
-- **Labels**: `CartonLabelPdf` draws with PDFBox in millimetres (vector; no HTML, no picture). `format=SHEET` is A4 per
-  product: the carton in 3D at its own proportions (parallel projection, each side an affine map of a flat drawing), the
-  sticker on the long side at true size, and the sticker at 100 % to print. `format=LABEL` is the 100 x 80 mm sticker
-  alone, one per page. EAN-13 at 200 % (0.66 mm module). English: the supplier reads it. The sticker carries only SKU,
-  name, colour and code; contents and sizes stand on the sheet, because they can change per order.
+- **Labels**: `CartonLabelPdf` draws a vector EAN-13 at 200 % (0.66 mm module). The standalone
+  `format=LABEL` is one 100 × 80 mm sticker per article and never reads the artwork. `format=SHEET` gives two
+  English A4 pages per article. The first shows the 3D carton with one label on the long side and the same
+  upright black drawing on both ends. The second shows the document photo if available, the drawing and
+  the actual-size label. A carton without dimensions is explicitly marked as an example.
+- **Supplier ZIP**: `format=ZIP` on either route returns application/zip with one SKU/EAN folder per product.
+  Each contains the guide, label PDF, reusable carton PNG, side-panel PNG and optional SVG and JPEG photo.
+  Black, transparent SVG masters live in `src/main/resources/carton-art`. Name them for the lower-case SKU
+  without its colour suffix, with an integer width/height and matching viewBox. See `CartonDrawing.forSku`
+  for shared designs. For measured cartons the SVG and guide specify the same print size below the tape.
+  A new model without a master can use a photo trace marked for review. A missing photo is never substituted
+  with one of another colour.
+- **Saved artwork**: `carton_artwork` stores one set of images per product, with cascading delete. First export
+  writes the preview, sketch and document photo rendition. A SHA-256 fingerprint covers label content,
+  dimensions, immutable photo key, SVG and layout version. Bump that version when changing the preview layout.
+  The guide always uses current order quantities, weight and packing data without invalidating the images.
+  The migration is in `docs/migrations/2026-12-17/carton-artwork-postgresql.sql`.
 - **Routes**: `GET /api/barcodes/cartons/labels.pdf?productId=1&productId=2&format=`,
   `GET /api/purchase-orders/{id}/carton-labels.pdf?format=` (adds "Labels needed" = ordered pieces in whole cartons).
-  A product without a carton code refuses the whole PDF (409 names the SKUs): never a sheet that misses a carton.
+  A missing carton code or invalid EAN-13 stops the whole export with HTTP 409 and a message naming the SKU.
 - `BusinessRuleMapper` now names its 409 JSON; on an `application/pdf` route it printed the map as text.

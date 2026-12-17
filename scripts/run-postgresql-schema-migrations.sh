@@ -201,4 +201,5 @@ exec psql \
     --file=/app/migrations/inbox-unsubscribe-postgresql.sql \
     --file=/app/migrations/inbox-mail-sort-postgresql.sql \
     --file=/app/migrations/sales-stock-guide-postgresql.sql \
-    --file=/app/migrations/photo-rendition-postgresql.sql
+    --file=/app/migrations/photo-rendition-postgresql.sql \
+    --file=/app/migrations/carton-artwork-postgresql.sql

@@ -229,7 +229,7 @@ public class PhotoRenditionService {
     }
 
     /** Turned and mirrored as EXIF orientation 2..8 says, as a browser shows the original (as MailThumbs.orient). */
-    static BufferedImage orient(BufferedImage source, int orientation) {
+    public static BufferedImage orient(BufferedImage source, int orientation) {
         int width = source.getWidth();
         int height = source.getHeight();
         boolean swap = orientation >= 5;
@@ -289,7 +289,7 @@ public class PhotoRenditionService {
     }
 
     /** Missing EXIF means normal orientation; malformed EXIF fails safe by retaining the source. */
-    static int jpegExifOrientation(byte[] bytes) {
+    public static int jpegExifOrientation(byte[] bytes) {
         if (bytes == null || bytes.length < 4
                 || unsigned(bytes[0]) != 0xff || unsigned(bytes[1]) != 0xd8) return 0;
         int offset = 2;

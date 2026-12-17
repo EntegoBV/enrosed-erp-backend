@@ -68,14 +68,16 @@ public class BarcodeResource {
         return cartons.assignMissing();
     }
 
-    /** The carton stickers for the supplier: format SHEET (A4 with the 3D carton) or LABEL (100 x 80 mm). */
+    /** Supplier sheets, 100 x 80 mm stickers or a ZIP with separate print files. */
     @GET
     @Path("/cartons/labels.pdf")
-    @Produces("application/pdf")
+    @Produces({"application/pdf", "application/zip"})
     public Response cartonLabels(@QueryParam("productId") List<Long> productIds, @QueryParam("format") String format) {
-        return Response.ok(cartons.labels(productIds, CartonLabelPdf.Format.parse(format)))
+        CartonLabelPdf.Format selected = CartonLabelPdf.Format.parse(format);
+        String extension = selected == CartonLabelPdf.Format.ZIP ? "zip" : "pdf";
+        return Response.ok(cartons.labels(productIds, selected), "application/" + extension)
                 .header("Cache-Control", "private, no-store")
-                .header("Content-Disposition", "attachment; filename=\"carton-labels.pdf\"")
+                .header("Content-Disposition", "attachment; filename=\"carton-labels." + extension + "\"")
                 .build();
     }
 

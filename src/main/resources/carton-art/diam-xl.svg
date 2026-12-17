@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="352" viewBox="0 0 300 352" fill="none" stroke="#000" stroke-linejoin="round" stroke-linecap="round">
+<path stroke-width="4.6" fill="none" d="M98 41 L112 11 H188 L202 41 L172 59 H128 Z M98 41 H202 M112 11 L143 41 L158 11 L175 41 L188 11"/>
+<g transform="translate(150 81) rotate(0) scale(1.35 1.35)">
+<path stroke-width="4" fill="none" d="M-7 1 Q-43 -34 -55 -13 Q-65 12 -9 6 M7 1 Q43 -34 55 -13 Q65 12 9 6 M-55 -6 Q-48 -8 -14 4 M55 -6 Q48 -8 14 4"/>
+<rect x="-7" y="-3" width="14" height="12" rx="4" stroke-width="4"/>
+<path stroke-width="0" fill="#000" d="M-5 8 Q-31 13 -46 34 L-33 30 L-30 36 L-2 8 M5 8 Q31 13 46 34 L33 30 L30 36 L2 8"/>
+</g>
+<ellipse cx="150" cy="226" rx="120" ry="117" stroke-width="6"/>
+<ellipse cx="150" cy="226" rx="106" ry="103" stroke-width="3.4"/>
+<g transform="translate(150 226) rotate(0) scale(1.9 1.9)">
+<path stroke-width="5" fill="none" d="M-42 -19 Q-36 -43 -12 -42 Q10 -55 26 -39 Q46 -35 45 -14 Q57 3 42 21 Q36 42 15 42 Q-6 55 -24 40 Q-48 38 -46 15 Q-58 -6 -42 -19 Z"/>
+<path stroke-width="4.2" fill="none" d="M-42 -19 C-20 -17 -11 -43 16 -34 Q33 -29 34 -13 M45 -14 Q24 -14 22 5 C21 28 -10 32 -17 15 M42 21 C23 16 26 39 -5 37 Q-27 36 -30 16 M-46 15 Q-29 19 -26 -7 T0 -24 Q15 -24 18 -13 M-38 -11 Q-43 5 -29 12 Q-18 17 -4 13 Q13 9 10 -3 Q7 -14 -3 -12 Q-15 -11 -13 1 Q-12 8 -1 4 M-10 1 Q-6 -5 1 -3 M-1 -12 Q22 -22 22 3 M-23 4 Q-25 -6 -15 -10"/>
+<path stroke-width="0" fill="#000" d="M-43 17 Q-29 11 -24 16 L-30 20 Z M42 -12 Q32 0 34 14 L26 8 Q27 -7 42 -12 M-24 -20 Q-12 -36 2 -34 L-8 -28 Z"/>
+</g>
+</svg>
