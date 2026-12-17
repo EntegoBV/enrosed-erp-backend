@@ -18,4 +18,9 @@ public interface CompanyCosts {
     void deleteById(long id);
     /** How many costs carry the channel or fair code, regardless of case. */
     long countBySalesChannel(String code);
+    /** Every cost linked to the supplier of Leveranciers, newest date first. */
+    List<CompanyCost> findBySupplier(long supplierId);
+    long countBySupplier(long supplierId);
+    /** Takes the supplier link off its costs; the number of costs changed. */
+    int unlinkSupplier(long supplierId);
 }

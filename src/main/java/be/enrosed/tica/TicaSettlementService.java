@@ -120,7 +120,7 @@ public class TicaSettlementService {
                     "TICA Brussel", row.commissionExcl, row.commissionExcl.add(row.commissionVat), vatRate, row.reference,
                     null, "TICA", "Verrekend op de afrekening. Geen aparte bankuitgave. " + Optional.ofNullable(row.documentNote).orElse(""),
                     null, null, null, VatRegime.BE, true, "BE", CostKind.SERVICES, ExpenseType.STANDARD,
-                    new BigDecimal("100"), new BigDecimal("100"), null, null, row.dueDate));
+                    new BigDecimal("100"), new BigDecimal("100"), null, null, row.dueDate, null, null));
             var paid = costs.addPayment(cost.id(), new CostPayment(null, cost.id(), row.documentDate,
                     row.commissionExcl.add(row.commissionVat), null, null, "Verrekend in TICA-afrekening " + row.reference,
                     null, null));

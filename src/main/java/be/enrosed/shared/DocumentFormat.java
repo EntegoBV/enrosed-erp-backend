@@ -20,20 +20,50 @@ public class DocumentFormat {
     private static final java.time.format.DateTimeFormatter DATE =
             java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
-    /** Bedrag in euro: 8.710,42 EUR */
-    public static String eur(BigDecimal value) {
+    /**
+     * Since LEGACY_UNTIL (December 2026) every amount reads with two decimals, rounded up at the third
+     * (the owner's rule): 17.2763 reads 17,28, 2.5 reads 2,50. The hair of tolerance keeps
+     * a stored 2-decimal amount, or one that picked up a rounding speck, from climbing a cent.
+     * Below zero the size is rounded up: -12.341 reads -12,35. Only for what is shown; the
+     * stored value and every sum keep their own figures.
+     */
+    public static BigDecimal cents(BigDecimal value) {
+        if (value == null) return BigDecimal.ZERO.setScale(2);
+        BigDecimal size = value.abs().subtract(HAIR).setScale(2, RoundingMode.CEILING).max(BigDecimal.ZERO.setScale(2));
+        return value.signum() < 0 ? size.negate() : size;
+    }
+
+    /** Whether a price is a whole number of cents, so quantity x price is exactly what it reads. */
+    public static boolean wholeCents(BigDecimal value) {
+        return value == null || value.stripTrailingZeros().scale() <= 2;
+    }
+
+    private static final BigDecimal HAIR = new BigDecimal("0.000000001");
+
+    private static String twoDecimals(BigDecimal value) {
         NumberFormat format = NumberFormat.getNumberInstance(LOCALE);
         format.setMinimumFractionDigits(2);
         format.setMaximumFractionDigits(2);
-        return format.format(value == null ? BigDecimal.ZERO : value) + " EUR";
+        return format.format(cents(value));
     }
 
-    /** Piece price with three decimals; that is how the purchase list has them. */
+    /** Bedrag in euro: 8.710,42 EUR */
+    public static String eur(BigDecimal value) {
+        return twoDecimals(value) + " EUR";
+    }
+
+    /** Piece price: two decimals, rounded up, like every amount. */
     public static String unit(BigDecimal value) {
-        NumberFormat format = NumberFormat.getNumberInstance(LOCALE);
-        format.setMinimumFractionDigits(2);
-        format.setMaximumFractionDigits(3);
-        return format.format(value == null ? BigDecimal.ZERO : value) + " EUR";
+        return twoDecimals(value) + " EUR";
+    }
+
+    /**
+     * Piece price on a document for someone outside: a stored price that is not whole cents
+     * (a converted purchase price, a container-cost line) gets "≈ ", because quantity x price
+     * is then not exactly the line amount beside it.
+     */
+    public static String approxUnit(BigDecimal value) {
+        return (wholeCents(value) ? "" : "≈ ") + unit(value);
     }
 
     /** Percentage without superfluous zeroes: 6 %, 6.5 %. */
@@ -47,20 +77,40 @@ public class DocumentFormat {
 
     /** Money for dense tables: 8.710,42 - the column header names the unit. */
     public static String money(BigDecimal value) {
-        NumberFormat format = NumberFormat.getNumberInstance(LOCALE);
-        format.setMinimumFractionDigits(2);
-        format.setMaximumFractionDigits(2);
-        return format.format(value == null ? BigDecimal.ZERO : value);
+        return twoDecimals(value);
     }
 
-    /** Piece price for dense tables; three decimals like the purchase list. */
+    /** Piece price for dense tables: two decimals, rounded up. */
     public static String moneyUnit(BigDecimal value) {
+        return twoDecimals(value);
+    }
+
+    /** {@link #moneyUnit} with "≈ " in front when the stored price is not whole cents; see {@link #approxUnit}. */
+    public static String approxMoneyUnit(BigDecimal value) {
+        return (wholeCents(value) ? "" : "≈ ") + moneyUnit(value);
+    }
+
+    /**
+     * The piece price as documents printed it until 2026-12-17: up to three decimals, half even.
+     * Only for a quote or invoice that left before {@link #LEGACY_UNTIL}, so it renders again
+     * exactly as it was sent.
+     */
+    public static String legacyUnit(BigDecimal value) {
         NumberFormat format = NumberFormat.getNumberInstance(LOCALE);
         format.setMinimumFractionDigits(2);
         format.setMaximumFractionDigits(3);
-        return format.format(value == null ? BigDecimal.ZERO : value);
+        return format.format(value == null ? BigDecimal.ZERO : value) + " EUR";
     }
 
+    /**
+     * The release of the two decimals (Brussels time). A quote or invoice that left the house before it
+     * keeps its three-decimal piece prices and its half-up catalogue prices; everything later, and every
+     * concept, reads by the new rule.
+     */
+    public static final java.time.Instant LEGACY_UNTIL = java.time.LocalDateTime.of(2026, 12, 17, 21, 10)
+            .atZone(java.time.ZoneId.of("Europe/Brussels")).toInstant();
+
+    /** Not for money: a quantity or a weight with at most one decimal. */
     public static String amount(BigDecimal value) {
         NumberFormat format = NumberFormat.getNumberInstance(LOCALE);
         format.setMaximumFractionDigits(1);

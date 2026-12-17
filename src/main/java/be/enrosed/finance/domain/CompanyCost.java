@@ -55,7 +55,7 @@ public record CompanyCost(
         Boolean vatRegimeConfirmed,
         /** ISO country code of the supplier: BE, IE, US. */
         String supplierCountry,
-        /** Goods, services or an investment: the base grid of the return. Null reads as services (goods for MATERIAAL). */
+        /** Goods, services or an investment: the base grid of the return. Null reads as services (goods for MATERIAAL and GOEDEREN). */
         CostKind costKind,
         /** The deductibility preset; null reads as STANDARD. */
         ExpenseType expenseType,
@@ -73,7 +73,18 @@ public record CompanyCost(
          * JSON while null, so a cost without one serialises exactly as before (the bank registration hash).
          */
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        LocalDate dueDate
+        LocalDate dueDate,
+        /**
+         * The supplier of Leveranciers the invoice came from, when he chose one; null for a cost to a name of
+         * "Aan wie" only. A PUT without it keeps the stored link, 0 takes it off. Left out of the JSON while null
+         * (the bank registration hash), like every field after it.
+         */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        Long supplierId,
+        /** The reference the invoice asks for on the transfer (a Belgian +++ or free text), at most 140 characters.
+         * A PUT without it keeps the stored one, "" takes it off. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String paymentReference
 ) {
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
@@ -95,7 +106,8 @@ public record CompanyCost(
                        LocalDate paidOn, String salesChannel, String notes, Instant createdAt, Long recurringCostId,
                        Long bankStatementLineId) {
         this(id, date, category, description, party, amountExclEur, amountInclEur, vatPct, reference, paidOn, salesChannel,
-                notes, createdAt, recurringCostId, bankStatementLineId, null, null, null, null, null, null, null, null, null, null);
+                notes, createdAt, recurringCostId, bankStatementLineId, null, null, null, null, null, null, null, null, null, null,
+                null, null);
     }
 
     public boolean recurring() {

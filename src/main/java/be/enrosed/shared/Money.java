@@ -16,7 +16,7 @@ public final class Money {
     public static final int CALC_SCALE = 8;
     /** Scale of an amount that appears on a document. */
     public static final int MONEY_SCALE = 2;
-    /** Scale of a piece price; the purchase list works with three decimals. */
+    /** Scale a piece price is stored and calculated with; it always reads with two decimals (DocumentFormat.cents). */
     public static final int UNIT_SCALE = 4;
 
     public static final BigDecimal HUNDRED = BigDecimal.valueOf(100);

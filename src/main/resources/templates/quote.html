@@ -415,7 +415,7 @@
               <div class="line-unit">{line.units.priceLabel}</div>
               {#if line.units.secondaryPrice}<div class="line-price-secondary"><span class="line-number">{line.units.secondaryPrice}</span><br/>{line.units.secondaryPriceLabel}</div>{/if}
             {#else}
-              <div class="line-number">{line.commercial.unitPrice.unit}</div>
+              <div class="line-number">{#if legacyDecimals}{line.commercial.unitPrice.legacyUnit}{#else}{line.commercial.unitPrice.approxUnit}{/if}</div>
               {#if line.units}<div class="line-unit">{line.units.priceLabel}</div>
               {#if line.units.secondaryPrice}<div class="line-price-secondary"><span class="line-number">{line.units.secondaryPrice}</span><br/>{line.units.secondaryPriceLabel}</div>{/if}
               {/if}
@@ -432,7 +432,7 @@
       <td><div class="line-name">{extra.description}</div></td>
       <td class="r nowrap">{extra.quantity.amount}</td>
       {#if includeLogistics}<td class="r nowrap muted">-</td><td class="r nowrap muted">-</td>{/if}
-      <td class="r nowrap">{extra.unitPrice.unit}</td>
+      <td class="r nowrap">{#if legacyDecimals}{extra.unitPrice.legacyUnit}{#else}{extra.unitPrice.approxUnit}{/if}</td>
       {#if hasDiscounts}<td class="r nowrap">·</td>{/if}
       <td class="r line-total">{extra.total.eur}</td>
     </tr>

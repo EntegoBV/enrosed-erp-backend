@@ -241,7 +241,7 @@ public final class ClosingNotices {
         symbols.setMinusSign('-');
         DecimalFormat format = new DecimalFormat("#,##0.00", symbols);
         format.setRoundingMode(RoundingMode.HALF_UP);
-        return format.format(amount == null ? BigDecimal.ZERO : amount);
+        return format.format(be.enrosed.shared.DocumentFormat.cents(amount));
     }
 
     public static String day(LocalDate date) {

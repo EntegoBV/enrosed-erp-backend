@@ -113,6 +113,8 @@ public class PortalResource {
         List<Product> offered = products.list().stream().filter(Product::active).toList();
         /* The customer's own agreed price where the quote takes it: what an adopted line will cost. */
         java.util.Map<Long, BigDecimal> agreed = salesOrders.customerPricesFor(order, offered);
+        /* When the quote left concept, read once: a product added to it costs what its own lines cost. */
+        java.time.Instant leftConcept = salesOrders.leftConcept(order);
         return privateAnswer(offered.stream()
                 .map(product -> new CatalogItem(
                         product.id(),
@@ -121,7 +123,7 @@ public class PortalResource {
                         product.photoForSalesDocument() == null ? null
                                 : "/api/portal/" + token + "/products/" + product.id() + "/photo",
                         product.carton() == null ? 1 : product.carton().piecesPerCarton(),
-                        agreed.getOrDefault(product.id(), salesOrders.unitPriceFor(product, order)),
+                        agreed.getOrDefault(product.id(), salesOrders.unitPriceFor(product, order, leftConcept)),
                         product.inventoryKnown(),
                         product.stockQuantity() > 0,
                         product.packaging() != null && product.packaging().soldAsDisplay() ? "DISPLAY" : "PIECE",

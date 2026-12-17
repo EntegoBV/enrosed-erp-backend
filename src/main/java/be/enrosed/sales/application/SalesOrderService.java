@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import be.enrosed.shared.DocumentFormat;
 import be.enrosed.shared.Money;
 
 /**
@@ -312,9 +313,15 @@ public class SalesOrderService {
      */
     public List<PricedOrder> priceAll(List<SalesOrder> orders) {
         if (orders == null || orders.isEmpty()) return List.of();
-        PageLookups page = new PageLookups(products.list().stream().collect(Collectors.toMap(Product::id, Function.identity())),
+        Map<Long, Product> byId = products.list().stream().collect(Collectors.toMap(Product::id, Function.identity()));
+        /* When each document left concept, one read for the page and only for the documents with a line
+           that follows the catalogue's cost + markup: concepts and own prices need none. */
+        Set<Long> needLeft = orders.stream().filter(order -> order.id() != null && needsLeftConcept(order, byId))
+                .map(SalesOrder::id).collect(Collectors.toSet());
+        PageLookups page = new PageLookups(byId,
                 tiers.list(TierScope.LINE), tiers.list(TierScope.ORDER), new HashMap<>(), new HashMap<>(),
-                this.orders.palletCountRules(), new HashMap<>());
+                this.orders.palletCountRules(), new HashMap<>(),
+                needLeft.isEmpty() ? Map.of() : events.findByOrders(needLeft, LeftConcept.TYPES));
         if (deliveries() != null) deliveries().preloadForRequest();
         /* The split terms of the page in one read, not one per document (2026-12-15). */
         Map<Long, SalesSplitPricing> splitTerms = splitOrders != null && splitOrders.isResolvable()
@@ -329,7 +336,36 @@ public class SalesOrderService {
     private record PageLookups(Map<Long, Product> products, List<DiscountTier> lineTiers, List<DiscountTier> orderTiers,
                                Map<Long, Customer> customers, Map<String, Optional<Country>> countries,
                                Map<Long, PalletCountRule> palletRules,
-                               Map<Long, Optional<be.enrosed.shipping.domain.Carrier>> carriers) {}
+                               Map<Long, Optional<be.enrosed.shipping.domain.Carrier>> carriers,
+                               /* The leaving and reopening steps of the page's documents that need them, by id. */
+                               Map<Long, List<QuoteEvent>> leftEvents) {}
+
+    /**
+     * Whether pricing this document needs the moment it left concept: it is no concept and a line
+     * follows the catalogue's cost + markup (SalesPricingCalculator.followsCostPlusMarkup).
+     */
+    private static boolean needsLeftConcept(SalesOrder order, Map<Long, Product> byId) {
+        if (order.status() == null || order.status() == QuoteStatus.CONCEPT) return false;
+        return order.lines().stream().anyMatch(line ->
+                SalesPricingCalculator.followsCostPlusMarkup(line, order, byId.get(line.productId())));
+    }
+
+    /**
+     * When this document left concept (LeftConcept.moment), from its history: the first sending or
+     * issuing since it was last a concept. Null for a concept. One read of the history.
+     */
+    public java.time.Instant leftConcept(SalesOrder order) {
+        if (order == null || order.status() == null || order.status() == QuoteStatus.CONCEPT) return null;
+        return LeftConcept.moment(order, order.id() == null ? List.of() : events.findByOrder(order.id()));
+    }
+
+    /** {@link #leftConcept(SalesOrder)}, read only where a line needs it; a page's history comes preloaded. */
+    private java.time.Instant leftConceptFor(SalesOrder order, Map<Long, Product> byId, PageLookups page) {
+        if (!needsLeftConcept(order, byId)) return null;
+        if (page != null && order.id() != null)
+            return LeftConcept.moment(order, page.leftEvents().getOrDefault(order.id(), List.of()));
+        return leftConcept(order);
+    }
 
     PricedOrder priceSplit(SalesOrder order, SalesSplitPricing splitPricing) {
         return priceSplit(order, splitPricing, (PageLookups) null);
@@ -389,7 +425,8 @@ public class SalesOrderService {
                 page == null ? tiers.list(TierScope.LINE) : page.lineTiers(),
                 page == null ? tiers.list(TierScope.ORDER) : page.orderTiers(),
                 vatOf(order, country, customer, splitPricing),
-                carrier, splitPricing, palletRule, staffHints ? priceHints(order, byId) : null, minimumExempt(order)));
+                carrier, splitPricing, palletRule, staffHints ? priceHints(order, byId) : null, minimumExempt(order),
+                leftConceptFor(order, byId, page)));
     }
 
     /**
@@ -556,9 +593,12 @@ public class SalesOrderService {
         return customerPrices().activeFor(order.customerId(), forProducts);
     }
 
-    /** Price this order uses for this product; the portal uses it too. */
-    public BigDecimal unitPriceFor(be.enrosed.catalog.domain.Product product, SalesOrder order) {
-        return pricing.unitPriceFor(product, order, null);
+    /**
+     * Price this order uses for this product; the portal uses it too. {@code leftConcept}: when the
+     * order left concept ({@link #leftConcept(SalesOrder)}, read once for many products).
+     */
+    public BigDecimal unitPriceFor(be.enrosed.catalog.domain.Product product, SalesOrder order, java.time.Instant leftConcept) {
+        return pricing.unitPriceFor(product, order, null, leftConcept);
     }
 
     @Transactional
@@ -700,11 +740,11 @@ public class SalesOrderService {
                 source.freightPricingStrategy(), source.freightRatePerCbmEur(),
                 source.freightCarrierId(), source.freightCarrierExtraEur(),
                 DocumentType.FACTUUR, BusinessDays.add(today, 30), null, source.id(), null,
-                source.lines().stream()
+                withQuotedPrices(source, source.lines().stream()
                         .map(line -> new SalesOrderLine(null, line.productId(), line.quantity(),
                                 line.unitPriceEur(), line.manualDiscountPct(), line.deliveryWeek(), line.unitCostEur(), line.unavailable(), line.requestedQuantity(),
                                 line.unitsPerOrderStep(), null, line.priceSource(), line.perPiece()))
-                        .toList(),
+                        .toList()),
                 source.pallets().stream()
                         /* The copy source goes along: the ERP uses it only while profile and height still match
                            and the spill the document counts with is not below the copy's. */
@@ -744,6 +784,27 @@ public class SalesOrderService {
         fireCreationPush(SalesCreationPushNotifier.Ready.invoiceFromQuoteCreated(
                 created.id(), created.number(), source.number(), creator));
         return created;
+    }
+
+    /**
+     * The lines of an invoice made from this quote. A quote that left concept before LEGACY_UNTIL priced
+     * its catalogue lines half up; from then on cost + markup rounds up, so such a line would cost a
+     * cent more on the invoice. It takes over the quoted unit price instead, so quote and invoice show
+     * the same. Lines with their own price, and every line of a later quote, stay as they are.
+     */
+    private List<SalesOrderLine> withQuotedPrices(SalesOrder quote, List<SalesOrderLine> lines) {
+        Map<Long, Product> byId = products.list().stream().collect(Collectors.toMap(Product::id, Function.identity()));
+        if (!needsLeftConcept(quote, byId)) return lines;
+        Instant left = leftConcept(quote);
+        if (!LeftConcept.beforeTwoDecimals(left)) return lines;
+        return lines.stream().map(line -> {
+            Product product = byId.get(line.productId());
+            if (!SalesPricingCalculator.followsCostPlusMarkup(line, quote, product)) return line;
+            BigDecimal quoted = pricing.unitPriceFor(product, quote, null, left);
+            /* Staff's choice of the catalogue price ends here: the line now holds that price itself. */
+            String source = SalesOrderLine.PRICE_STANDARD.equals(line.priceSource()) ? null : line.priceSource();
+            return quoted.signum() > 0 ? line.withPrice(quoted, source) : line;
+        }).toList();
     }
 
     /**
@@ -1041,6 +1102,12 @@ public class SalesOrderService {
         return String.format("%d-W%02d",
                 container.expectedArrival().get(week.weekBasedYear()),
                 container.expectedArrival().get(week.weekOfWeekBasedYear()));
+    }
+
+    /** A profit share in a sentence: 50, 33,5 (a percentage, not an amount: half up). */
+    private static String shareText(BigDecimal value) {
+        return String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f",
+                Money.nz(value).setScale(2, java.math.RoundingMode.HALF_UP)).replace(",00", "");
     }
 
     private static String pct(BigDecimal value) {
@@ -1779,7 +1846,7 @@ public class SalesOrderService {
         String summary = purchaseOrderId == null
                 ? "Losgekoppeld van de partnercontainer"
                 : "Gekoppeld aan partnercontainer " + reference + " · "
-                        + money(share).replace(",00", "") + " % winstdeling";
+                        + shareText(share) + " % winstdeling";
         events.add(new QuoteEvent(null, id, QuoteEvent.Type.PARTNER_GEKOPPELD,
                 java.time.Instant.now(), currentActor().displayName(), false, summary, null));
         recordActivity(ActivityLogService.ACTION_UPDATED, saved, summary);
@@ -1787,13 +1854,12 @@ public class SalesOrderService {
         recordPurchaseActivity(containerId, request != null && !isBlank(request.reference()) ? request.reference().strip() : null,
                 purchaseOrderId == null
                         ? saved.numberOrConcept() + " losgekoppeld als partnerdocument"
-                        : saved.numberOrConcept() + " gekoppeld als partnerdocument · " + money(share).replace(",00", "") + " % winstdeling");
+                        : saved.numberOrConcept() + " gekoppeld als partnerdocument · " + shareText(share) + " % winstdeling");
         return saved;
     }
 
     private static String money(BigDecimal amount) {
-        return String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f",
-                amount.setScale(2, java.math.RoundingMode.HALF_UP));
+        return String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f", DocumentFormat.cents(amount));
     }
 
     /**
@@ -2431,7 +2497,7 @@ public class SalesOrderService {
         /* The customer's own path (a website order) and the website's intake price their lines
            themselves; a staff save settles where each price comes from. */
         if (!byCustomer && settlesPrices) updated = withPriceSources(current, updated);
-        if (current.isCreditNote()) updated = withCreditCosts(asStoredCreditNote(updated, current));
+        if (current.isCreditNote()) updated = withCreditCosts(withExactCreditPrices(asStoredCreditNote(updated, current)));
         if (advanceBilling() != null) {
             updated = advanceBilling().withServerLines(current, updated);
             /* An advance claims its amount and nothing else: no freight of its own. */
@@ -3409,7 +3475,7 @@ public class SalesOrderService {
             if (line.quantity() > remaining)
                 throw new BusinessRuleException("Van " + product + " zijn nog " + remaining + " stuks te crediteren op " + original.numberOrConcept());
             BigDecimal invoicedUnit = netUnit(priced, invoicedLine);
-            BigDecimal unitPrice = line.unitPriceEur() == null ? invoicedUnit : Money.unit(line.unitPriceEur());
+            BigDecimal unitPrice = line.unitPriceEur() == null ? invoicedUnit : exactCreditPrice(Money.unit(line.unitPriceEur()), invoicedUnit);
             if (unitPrice.signum() <= 0 || unitPrice.compareTo(invoicedUnit) > 0)
                 throw new BusinessRuleException("De creditprijs per stuk kan niet hoger zijn dan de gefactureerde prijs (€ "
                         + unitText(invoicedUnit) + ")");
@@ -3641,6 +3707,36 @@ public class SalesOrderService {
     }
 
     /**
+     * The invoiced piece price reads with two decimals, rounded up (3.4205 reads 3,43). A credit price
+     * typed as exactly that figure means the invoiced price itself, so the check "Hoogstens …" keeps
+     * comparing the exact value and the credit never comes out a speck above the invoice.
+     */
+    static BigDecimal exactCreditPrice(BigDecimal typed, BigDecimal invoicedUnit) {
+        if (typed == null || invoicedUnit == null || typed.compareTo(invoicedUnit) <= 0) return typed;
+        return DocumentFormat.cents(invoicedUnit).compareTo(typed) == 0 ? invoicedUnit : typed;
+    }
+
+    /** {@link #exactCreditPrice} on every line of a concept credit note that is saved. */
+    private SalesOrder withExactCreditPrices(SalesOrder creditNote) {
+        if (creditNote.creditedInvoiceId() == null || creditNote.lines().isEmpty()) return creditNote;
+        PricedOrder priced = price(creditedOriginal(creditNote));
+        Map<Long, PricedOrder.Line> invoiced = priced.lines().stream()
+                .filter(line -> line.productId() != null && !line.unavailable() && line.quantity() > 0)
+                .collect(Collectors.toMap(PricedOrder.Line::productId, Function.identity(), (left, right) -> left));
+        boolean changed = false;
+        List<SalesOrderLine> lines = new java.util.ArrayList<>();
+        for (SalesOrderLine line : creditNote.lines()) {
+            PricedOrder.Line source = line == null || line.unitPriceEur() == null ? null : invoiced.get(line.productId());
+            if (source == null) { lines.add(line); continue; }
+            BigDecimal exact = exactCreditPrice(Money.unit(line.unitPriceEur()), netUnit(priced, source));
+            if (exact.compareTo(Money.unit(line.unitPriceEur())) == 0) { lines.add(line); continue; }
+            lines.add(line.withPrice(exact, line.priceSource()));
+            changed = true;
+        }
+        return changed ? creditNote.withLinesAndPallets(lines, creditNote.pallets()) : creditNote;
+    }
+
+    /**
      * A line added to a concept credit note takes the cost the invoice wrote, zero on a price
      * correction, and the invoice line's per-piece choice (as a line credited at creation does).
      */
@@ -3758,8 +3854,9 @@ public class SalesOrderService {
         try { return products.get(productId).describe(); } catch (RuntimeException missing) { return "Product " + productId; }
     }
 
+    /** A piece price in a message: two decimals, rounded up, like every amount he reads. */
     private static String unitText(BigDecimal amount) {
-        return String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.4f", Money.unit(amount));
+        return String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f", DocumentFormat.cents(amount));
     }
 
     private record ProposalContainerFacts(long id, String number, String name, boolean received, Map<Long, Integer> missing, Map<Long, Integer> damaged) {}
@@ -3808,6 +3905,7 @@ public class SalesOrderService {
 
         Map<Long, Product> byId = products.list().stream()
                 .collect(Collectors.toMap(Product::id, Function.identity()));
+        java.time.Instant leftConcept = needsLeftConcept(order, byId) ? leftConcept(order) : null;
         for (SalesOrderLine line : order.lines()) {
             if (line.isUnavailable()) continue;
             if (line.quantity() <= 0) {
@@ -3817,7 +3915,7 @@ public class SalesOrderService {
             Product product = byId.get(line.productId());
             if (product == null) continue; // validateForSave already reports the missing product.
             BigDecimal effectivePrice = pricing.unitPriceFor(
-                    product, order, line.unitPriceEur());
+                    product, order, line.unitPriceEur(), leftConcept);
             if (!arrangementOnly && (effectivePrice == null || effectivePrice.signum() <= 0)) {
                 throw new BusinessRuleException(
                         "Vul een geldige stukprijs groter dan 0 EUR in voor " + product.describe());

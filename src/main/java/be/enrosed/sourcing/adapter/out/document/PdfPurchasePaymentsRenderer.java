@@ -1,5 +1,6 @@
 package be.enrosed.sourcing.adapter.out.document;
 
+import be.enrosed.shared.DocumentFormat;
 import be.enrosed.shared.Brand;
 import be.enrosed.shared.Currency;
 import be.enrosed.shared.PdfFonts;
@@ -258,7 +259,7 @@ public class PdfPurchasePaymentsRenderer {
         html.append("<td class=\"num\">").append(money(value)).append("</td>");
     }
     private static void unitCell(StringBuilder html, BigDecimal value) {
-        html.append("<td class=\"num\">").append(value == null ? "n.v.t." : "€ " + String.format(LOCALE, "%,.4f", value)).append("</td>");
+        html.append("<td class=\"num\">").append(value == null ? "n.v.t." : unit(value)).append("</td>");
     }
     private static void unitCell(StringBuilder html, BigDecimal value, String unit) {
         html.append("<td class=\"num\">").append(value == null ? "n.v.t." : unit(value) + unit).append("</td>");
@@ -272,7 +273,8 @@ public class PdfPurchasePaymentsRenderer {
     private static void perProductCell(StringBuilder html) {
         html.append("<td class=\"num muted small\">per product</td>");
     }
-    private static String unit(BigDecimal value) { return "€ " + String.format(LOCALE, "%,.4f", value); }
+    /** A piece price: two decimals, rounded up at the third, like every amount he reads. */
+    private static String unit(BigDecimal value) { return "€ " + String.format(LOCALE, "%,.2f", DocumentFormat.cents(value)); }
     private static String count(int value) { return String.format(LOCALE, "%,d", value); }
     /** "100" with "displays" under it: the 8 % Aantal column holds the count, not the word next to it. */
     private static String setCount(int value) {
@@ -327,9 +329,9 @@ public class PdfPurchasePaymentsRenderer {
         html.append("<td class=\"num ").append(value.signum() > 0 ? "positive" : "negative").append("\">")
                 .append(value.signum() > 0 ? "+" : "").append(money(value)).append("</td>");
     }
-    private static String money(BigDecimal value) { return value == null ? "n.v.t." : "€ " + String.format(LOCALE, "%,.2f", value); }
+    private static String money(BigDecimal value) { return value == null ? "n.v.t." : "€ " + String.format(LOCALE, "%,.2f", DocumentFormat.cents(value)); }
     private static String currency(BigDecimal value, Currency currency) {
-        return (currency == Currency.USD ? "US$ " : currency == Currency.CNY ? "CN¥ " : "€ ") + String.format(LOCALE, "%,.2f", value);
+        return (currency == Currency.USD ? "US$ " : currency == Currency.CNY ? "CN¥ " : "€ ") + String.format(LOCALE, "%,.2f", DocumentFormat.cents(value));
     }
     private static String day(LocalDate day) { return day == null ? "-" : DAY.format(day); }
     private static String escape(String value) {

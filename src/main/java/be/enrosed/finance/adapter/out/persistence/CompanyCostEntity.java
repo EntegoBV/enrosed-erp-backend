@@ -48,12 +48,16 @@ public class CompanyCostEntity {
     @Column(name = "depreciation_start") public LocalDate depreciationStart;
     /** When the invoice falls due; null = the cost date counts in the cash line. Only its own endpoint changes it. */
     @Column(name = "due_date") public LocalDate dueDate;
+    /** The supplier of Leveranciers; on PostgreSQL a foreign key that turns null when the supplier goes. */
+    @Column(name = "supplier_id") public Long supplierId;
+    @Column(name = "payment_reference", length = 140) public String paymentReference;
 
     public CompanyCost toDomain() {
         return new CompanyCost(id, date, category, description, party, amountExclEur, amountInclEur, vatPct,
                 reference, paidOn, salesChannel, notes, createdAt, recurringCostId, bankStatementLineId,
                 VatRegime.parse(vatRegime), vatRegimeConfirmed, supplierCountry, CostKind.parse(costKind),
-                ExpenseType.parse(expenseType), vatDeductiblePct, taxDeductiblePct, depreciationYears, depreciationStart, dueDate);
+                ExpenseType.parse(expenseType), vatDeductiblePct, taxDeductiblePct, depreciationYears, depreciationStart, dueDate,
+                supplierId, paymentReference);
     }
 
     public void apply(CompanyCost cost) {
@@ -81,5 +85,7 @@ public class CompanyCostEntity {
         depreciationYears = cost.depreciationYears();
         depreciationStart = cost.depreciationStart();
         dueDate = cost.dueDate();
+        supplierId = cost.supplierId();
+        paymentReference = cost.paymentReference();
     }
 }

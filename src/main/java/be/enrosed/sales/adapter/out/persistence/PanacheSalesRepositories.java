@@ -443,6 +443,15 @@ public final class PanacheSalesRepositories {
                     .stream().map(SalesMapper::toDomain).toList();
         }
 
+        @Override
+        public java.util.Map<Long, List<QuoteEvent>> findByOrders(java.util.Collection<Long> salesOrderIds,
+                                                                   java.util.Set<QuoteEvent.Type> types) {
+            if (salesOrderIds == null || salesOrderIds.isEmpty() || types == null || types.isEmpty()) return java.util.Map.of();
+            return dao.list("salesOrderId in ?1 and type in ?2 order by at desc, id desc", salesOrderIds, types)
+                    .stream().map(SalesMapper::toDomain)
+                    .collect(java.util.stream.Collectors.groupingBy(QuoteEvent::salesOrderId));
+        }
+
         /** The length of {@code quote_event.detail}. */
         static final int DETAIL_LENGTH = 4000;
 

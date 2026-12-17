@@ -62,11 +62,24 @@ public class SalesPricingCalculator {
             /** The staff figures on where each line's price comes from; null prices without them. */
             PriceHints priceHints,
             /** No country minimum order value: a document made from partner meldingen bills what was sold. */
-            boolean minimumExempt
+            boolean minimumExempt,
+            /**
+             * When the document left concept (LeftConcept.moment), read by the caller only where a line
+             * follows the catalogue; null for a concept, and where no line needs it.
+             */
+            java.time.Instant leftConcept
     ) {
         /** A context without a rule prices a document that is not stored yet: as a new one counts. */
         public Context {
             palletRule = palletRule == null ? PalletCountRule.forNew() : palletRule;
+        }
+        public Context(Country country, Customer customer, PalletSpec pallet,
+                       List<DiscountTier> lineTiers, List<DiscountTier> orderTiers,
+                       VatCalculator.Result vat, be.enrosed.shipping.domain.Carrier carrier,
+                       SalesSplitPricing splitPricing, PalletCountRule palletRule, PriceHints priceHints,
+                       boolean minimumExempt) {
+            this(country, customer, pallet, lineTiers, orderTiers, vat, carrier, splitPricing, palletRule, priceHints,
+                    minimumExempt, null);
         }
         public Context(Country country, Customer customer, PalletSpec pallet,
                        List<DiscountTier> lineTiers, List<DiscountTier> orderTiers,
@@ -211,7 +224,7 @@ public class SalesPricingCalculator {
             BigDecimal manualPrice = line.unitPriceEur();
             if (order.markupMode() == MarkupMode.CONTAINER_COST && manualPrice == null && line.hasUnitCost())
                 manualPrice = line.unitCostEur();
-            BigDecimal unitPrice = allocated == null ? unitPriceFor(product, order, manualPrice) : allocated.unitPrice();
+            BigDecimal unitPrice = allocated == null ? unitPriceFor(product, order, manualPrice, context.leftConcept()) : allocated.unitPrice();
             BigDecimal lineGross = allocated == null ? unitPrice.multiply(BigDecimal.valueOf(quantity)) : allocated.gross();
 
             List<DiscountTier> productLineTiers = lineTiersForProduct(
@@ -251,7 +264,7 @@ public class SalesPricingCalculator {
             PriceHints hints = context.priceHints();
             boolean hinted = hints != null && (line.priceSource() != null
                     || hints.unsourcedLines() && hints.customerPrices().containsKey(product.id()));
-            BigDecimal standardPrice = hinted ? unitPriceFor(product, order, null) : null;
+            BigDecimal standardPrice = hinted ? unitPriceFor(product, order, null, context.leftConcept()) : null;
 
             lines.add(new PricedOrder.Line(
                     /* Internal screens read the plain name with colour; the
@@ -716,9 +729,13 @@ public class SalesPricingCalculator {
      *
      * A manual price on the line wins. Then a fixed catalogue price on the
      * product - deliberately pinned, and it keeps holding under an
-     * order-total markup. Otherwise: cost price plus markup.
+     * order-total markup. Otherwise: cost price plus markup, rounded up to the
+     * cent; a document that left concept before LEGACY_UNTIL keeps the half-up
+     * price it left with.
+     *
+     * @param leftConcept when the document left concept (LeftConcept.moment); null for a concept
      */
-    public BigDecimal unitPriceFor(Product product, SalesOrder order, BigDecimal manualPrice) {
+    public BigDecimal unitPriceFor(Product product, SalesOrder order, BigDecimal manualPrice, java.time.Instant leftConcept) {
         if (manualPrice != null && manualPrice.signum() > 0) return manualPrice;
         if (order.markupMode() == MarkupMode.CONTAINER_COST) return Money.unit(Money.nz(product.landedCostEur()));
         if (product.fixedSalesPriceEur() != null && product.fixedSalesPriceEur().signum() > 0) {
@@ -728,7 +745,19 @@ public class SalesPricingCalculator {
         BigDecimal markup = order.markupMode() == MarkupMode.ORDER
                 ? Money.nz(order.orderMarkupPct())
                 : Money.nz(product.markupPct());
-        return Money.addPercent(cost, markup).setScale(2, RoundingMode.HALF_UP);
+        if (LeftConcept.beforeTwoDecimals(leftConcept)) return Money.addPercent(cost, markup).setScale(2, RoundingMode.HALF_UP);
+        return Product.costPlusMarkup(cost, markup);
+    }
+
+    /**
+     * Whether this line's price follows the catalogue's cost + markup, so it depends on when its
+     * document left concept: no own price, no container cost, no fixed price on the product.
+     */
+    public static boolean followsCostPlusMarkup(SalesOrderLine line, SalesOrder order, Product product) {
+        if (line == null || product == null) return false;
+        if (line.unitPriceEur() != null && line.unitPriceEur().signum() > 0) return false;
+        if (order.markupMode() == MarkupMode.CONTAINER_COST) return false;
+        return product.fixedSalesPriceEur() == null || product.fixedSalesPriceEur().signum() <= 0;
     }
 
     /** Highest tier whose threshold has been reached. */

@@ -2,6 +2,7 @@ package be.enrosed.finance.reading;
 
 import com.anthropic.client.AnthropicClient;
 import com.anthropic.client.okhttp.AnthropicOkHttpClient;
+import com.anthropic.core.RequestOptions;
 import com.anthropic.errors.AnthropicIoException;
 import com.anthropic.errors.AnthropicServiceException;
 import com.anthropic.errors.BadRequestException;
@@ -9,11 +10,13 @@ import com.anthropic.errors.PermissionDeniedException;
 import com.anthropic.errors.UnauthorizedException;
 import com.anthropic.models.beta.messages.BetaBase64ImageSource;
 import com.anthropic.models.beta.messages.BetaBase64PdfSource;
+import com.anthropic.models.beta.messages.BetaCacheControlEphemeral;
 import com.anthropic.models.beta.messages.BetaContentBlockParam;
 import com.anthropic.models.beta.messages.BetaImageBlockParam;
 import com.anthropic.models.beta.messages.BetaOutputConfig;
 import com.anthropic.models.beta.messages.BetaRequestDocumentBlock;
 import com.anthropic.models.beta.messages.BetaStopReason;
+import com.anthropic.models.beta.messages.BetaTextBlockParam;
 import com.anthropic.models.beta.messages.MessageCreateParams;
 import com.anthropic.models.beta.messages.StructuredMessage;
 import com.anthropic.models.beta.messages.StructuredMessageCreateParams;
@@ -24,6 +27,7 @@ import org.jboss.logging.Logger;
 
 import java.net.URI;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
@@ -31,8 +35,10 @@ import java.util.Optional;
 
 /**
  * The only class of invoice reading that knows Anthropic: one document, one structured answer. Model
- * `claude-opus-5-5` by default with effort low and room for 4,096 tokens (its thinking counts towards them); 60 s,
- * one retry, no temperature. The key is the server's `ANTHROPIC_API_KEY`, the same one the mail app and the bank AI
+ * `claude-opus-5-5` by default with effort medium and room for 16,000 tokens (its thinking counts towards them, and a
+ * long invoice with sixty lines needs several thousand for the answer alone); 120 s per request, one retry. A request
+ * the model's safety check declines runs on the API's default fallback model (beta server-side-fallback-2026-07-01).
+ * The system text is fixed and sent as a cached block; what changes per reading follows the document. The key is the server's `ANTHROPIC_API_KEY`, the same one the mail app and the bank AI
  * use; without it, or with `enrosed.finance.reading.enabled=false`, nothing here is offered. Every failure becomes the
  * one calm Dutch 409; the log names the kind, the model, the time and the token counts, never the content.
  */
@@ -41,13 +47,18 @@ public class InvoiceReadingClient {
     private static final Logger LOG = Logger.getLogger(InvoiceReadingClient.class);
     private static final String ANTHROPIC_HOST = "api.anthropic.com";
     private static final String DEFAULT_MODEL = "claude-opus-5-5";
-    /* The answer is a few hundred tokens; the rest is room for the model's thinking. */
-    private static final long MAX_TOKENS = 4096L;
+    /* A full answer with sixty lines is a few thousand tokens; the rest is room for the model's thinking. */
+    static final long MAX_TOKENS = 16_000L;
+    static final String DEFAULT_EFFORT = "medium";
+    static final String FALLBACK_BETA = "server-side-fallback-2026-07-01";
+    private static final Duration TIMEOUT = Duration.ofSeconds(170);
+    /** A failure within this time is worth one more try. */
+    private static final long QUICK_FAILURE_SECONDS = 20;
 
     @ConfigProperty(name = "enrosed.finance.reading.api-key") Optional<String> apiKey;
     @ConfigProperty(name = "enrosed.finance.reading.enabled", defaultValue = "true") boolean enabled;
     @ConfigProperty(name = "enrosed.finance.reading.model", defaultValue = DEFAULT_MODEL) String model;
-    @ConfigProperty(name = "enrosed.finance.reading.effort", defaultValue = "low") String effort;
+    @ConfigProperty(name = "enrosed.finance.reading.effort", defaultValue = DEFAULT_EFFORT) String effort;
     @ConfigProperty(name = "enrosed.finance.reading.base-url") Optional<String> baseUrl;
 
     private volatile AnthropicClient client;
@@ -68,13 +79,18 @@ public class InvoiceReadingClient {
         return enabled && apiKey.map(String::strip).filter(key -> !key.isEmpty()).isPresent();
     }
 
-    /** `mediaType` is one of application/pdf, image/jpeg, image/png, image/gif, image/webp, sniffed from the bytes. */
-    public Reply read(byte[] bytes, String mediaType, String system) {
+    /**
+     * `mediaType` is one of application/pdf, image/jpeg, image/png, image/gif, image/webp, sniffed from the bytes;
+     * `context` the user text after the document; `repair` null, or the findings of the server's checks for the one
+     * repair round. `most` is the time in all; `again`: a quick failure (busy, a lost connection) is tried once more
+     * within it, never a call that ran out of time.
+     */
+    public Reply read(byte[] bytes, String mediaType, String context, String repair, Duration most, boolean again) {
         String wanted = model();
         long started = System.nanoTime();
         StructuredMessage<InvoiceReadingPrompt.Reading> message;
         try {
-            message = client().beta().messages().create(params(wanted, bytes, mediaType, system));
+            message = send(params(wanted, bytes, mediaType, context, repair), started, most, again);
         } catch (BadRequestException failure) {
             LOG.warnf("Invoice reading: refused as a bad request (%s)", failure.type().map(Object::toString).orElse("?"));
             throw new ReadingFailed();
@@ -120,26 +136,63 @@ public class InvoiceReadingClient {
             LOG.warnf("Invoice reading: the answer by %s could not be read (%s), stop %s", served, unreadable.getClass().getSimpleName(), stop);
             throw new ReadingFailed();
         }
-        if (reading == null) {
+        if (reading == null || reading.kind() == null || reading.kind().isBlank()) {
             LOG.warnf("Invoice reading: the answer by %s held no reading, stop %s", served, stop);
             throw new ReadingFailed();
         }
         return new Reply(reading, served, in, out, String.valueOf(stop), millis);
     }
 
-    /** The request as it leaves: the document block, then the task; package-visible for an offline look at the JSON. */
-    StructuredMessageCreateParams<InvoiceReadingPrompt.Reading> params(String wanted, byte[] bytes, String mediaType, String system) {
+    private StructuredMessage<InvoiceReadingPrompt.Reading> send(StructuredMessageCreateParams<InvoiceReadingPrompt.Reading> params, long started,
+                                                                 Duration most, boolean again) {
+        for (boolean last = !again; ; last = true) {
+            Duration left = most.minusNanos(System.nanoTime() - started);
+            try {
+                return client().beta().messages().create(params, RequestOptions.builder().timeout(left).build());
+            } catch (AnthropicServiceException | AnthropicIoException failure) {
+                int status = failure instanceof AnthropicServiceException service ? service.statusCode() : 0;
+                boolean passing = status == 0 || status == 408 || status == 409 || status == 429 || status >= 500;
+                long spent = Duration.ofNanos(System.nanoTime() - started).toSeconds();
+                if (last || !passing || spent > QUICK_FAILURE_SECONDS) throw failure;
+                LOG.infof("Invoice reading: tried once more after %d s (%s)", spent, status == 0 ? "no answer" : String.valueOf(status));
+                try {
+                    Thread.sleep(1_500);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                    throw failure;
+                }
+            }
+        }
+    }
+
+    /**
+     * The request as it leaves: the fixed system text as one cached block, then one user message with the document
+     * block, our details with his lists and the task, and in a repair round the findings; package-visible for an
+     * offline look at the JSON.
+     */
+    StructuredMessageCreateParams<InvoiceReadingPrompt.Reading> params(String wanted, byte[] bytes, String mediaType, String context,
+                                                                       String repair) {
         String data = Base64.getEncoder().encodeToString(bytes);
         BetaContentBlockParam document = "application/pdf".equals(mediaType)
                 ? BetaContentBlockParam.ofDocument(BetaRequestDocumentBlock.builder()
                         .source(BetaBase64PdfSource.builder().data(data).build()).build())
                 : BetaContentBlockParam.ofImage(BetaImageBlockParam.builder()
                         .source(BetaBase64ImageSource.builder().data(data).mediaType(imageType(mediaType)).build()).build());
+        List<BetaContentBlockParam> user = new ArrayList<>();
+        user.add(document);
+        user.add(BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(context).build()));
+        if (repair != null) user.add(BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(repair).build()));
         return MessageCreateParams.builder()
                 .model(wanted)
                 .maxTokens(MAX_TOKENS)
-                .system(system)
-                .addUserMessageOfContentBlockParams(List.of(document, BetaContentBlockParam.ofText(InvoiceReadingPrompt.TASK)))
+                .systemOfBetaTextBlockParams(List.of(BetaTextBlockParam.builder()
+                        .text(InvoiceReadingPrompt.system())
+                        .cacheControl(BetaCacheControlEphemeral.builder().build())
+                        .build()))
+                .addUserMessageOfContentBlockParams(user)
+                /* A reading the strong model's safety check declines is run on a fallback model by the API itself. */
+                .addBeta(FALLBACK_BETA)
+                .fallbacksDefault()
                 .outputConfig(StructuredOutputConfig.<InvoiceReadingPrompt.Reading>builder()
                         .format(InvoiceReadingPrompt.Reading.class).effort(effort()).build())
                 .build();
@@ -158,14 +211,14 @@ public class InvoiceReadingClient {
         return model == null || model.isBlank() ? DEFAULT_MODEL : model.strip();
     }
 
-    /** low, medium, high, xhigh or max; anything else is low. */
+    /** low, medium, high, xhigh or max; anything else is medium. */
     private BetaOutputConfig.Effort effort() {
         return switch (effort == null ? "" : effort.strip().toLowerCase(Locale.ROOT)) {
-            case "medium" -> BetaOutputConfig.Effort.MEDIUM;
+            case "low" -> BetaOutputConfig.Effort.LOW;
             case "high" -> BetaOutputConfig.Effort.HIGH;
             case "xhigh" -> BetaOutputConfig.Effort.XHIGH;
             case "max" -> BetaOutputConfig.Effort.MAX;
-            default -> BetaOutputConfig.Effort.LOW;
+            default -> BetaOutputConfig.Effort.MEDIUM;
         };
     }
 
@@ -175,7 +228,7 @@ public class InvoiceReadingClient {
         synchronized (this) {
             if (client == null) {
                 AnthropicOkHttpClient.Builder builder = AnthropicOkHttpClient.builder().apiKey(apiKey.orElse("").strip())
-                        .timeout(Duration.ofSeconds(60)).maxRetries(1);
+                        .timeout(TIMEOUT).maxRetries(0);
                 trustedBaseUrl().ifPresent(builder::baseUrl);
                 client = builder.build();
             }

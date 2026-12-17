@@ -455,7 +455,7 @@
       <td class="number">{line.orderedCartons}</td>
       <td class="number">{#if line.lineCbm}{line.lineCbm}{#else}<span class="muted">-</span>{/if}</td>
       <td class="number">
-        {#if line.priceAvailable}<span class="price-main">{line.agreedUnitPrice.moneyUnit}</span><br/><span class="price-sub">{line.currency} · {line.priceBasis}</span>
+        {#if line.priceAvailable}<span class="price-main">{line.agreedUnitPrice.approxMoneyUnit}</span><br/><span class="price-sub">{line.currency} · {line.priceBasis}</span>
         {#else}<span class="muted">-</span>{/if}
       </td>
     </tr>
@@ -594,9 +594,9 @@
       {#if showPrices}
       {#if showUnitPrice}<td class="number">
         {#if eurOnly}
-          {#if line.eurPriceAvailable}<span class="price-main">{line.purchaseUnitEur.moneyUnit}</span><br/><span class="price-sub">EUR · {line.priceBasis}</span>
+          {#if line.eurPriceAvailable}<span class="price-main">{line.purchaseUnitEur.approxMoneyUnit}</span><br/><span class="price-sub">EUR · {line.priceBasis}</span>
           {#else}<span class="muted">EUR niet beschikbaar</span>{/if}
-        {#else if line.purchasePriceAvailable}<span class="price-main">{line.purchaseUnitPrice.moneyUnit}</span><br/><span class="price-sub">{line.purchaseCurrency}</span>
+        {#else if line.purchasePriceAvailable}<span class="price-main">{line.purchaseUnitPrice.approxMoneyUnit}</span><br/><span class="price-sub">{line.purchaseCurrency}</span>
           {#if showEur && line.eurEquivalentAvailable}<br/><span class="price-eur">ca. {line.purchaseUnitEur.moneyUnit} EUR</span>{/if}
         {#else}<span class="muted">-</span>{/if}
       </td>

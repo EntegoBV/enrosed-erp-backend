@@ -50,8 +50,8 @@ import java.util.Set;
  *
  * <p>Container names follow the one sales rule ("Herkenbare naam", else the number); a container that no longer
  * exists keeps the number the batch froze and is marked gone. A live receipt batch of a container that still exists
- * is compared with the container's calculation of today: {@code stale} when the two differ in cents (the cost
- * build-up fix's rule), so "Opnieuw toepassen" can be offered.
+ * is compared with the container's calculation of today: {@code stale} when the two read differently, both with
+ * two decimals rounded up as every screen shows them, so "Opnieuw toepassen" can be offered.
  */
 @ApplicationScoped
 public class StockBatchViews {
@@ -254,7 +254,9 @@ public class StockBatchViews {
             }
             if (view.stale()) {
                 stale++;
-                BigDecimal change = view.calcUnitEur().subtract(batch.unitCostEur());
+                /* The difference of the two prices as shown, so it adds up on screen. */
+                BigDecimal change = be.enrosed.shared.DocumentFormat.cents(view.calcUnitEur())
+                        .subtract(be.enrosed.shared.DocumentFormat.cents(batch.unitCostEur()));
                 if (change.abs().compareTo(largest.abs()) > 0) largest = change;
             }
         }
@@ -370,8 +372,9 @@ public class StockBatchViews {
                 if (landed != null && landed.signum() > 0) {
                     calc = landed.multiply(BigDecimal.valueOf(batch.unitPieces()))
                             .divide(BigDecimal.valueOf(Math.max(1, currentFactor)), COST_SCALE, RoundingMode.HALF_UP);
-                    stale = batch.unitCostEur() != null && batch.unitCostEur().setScale(2, RoundingMode.HALF_UP)
-                            .compareTo(calc.setScale(2, RoundingMode.HALF_UP)) != 0;
+                    /* Outdated when the two prices read differently: both as shown, two decimals rounded up. */
+                    stale = batch.unitCostEur() != null && be.enrosed.shared.DocumentFormat.cents(batch.unitCostEur())
+                            .compareTo(be.enrosed.shared.DocumentFormat.cents(calc)) != 0;
                 }
             }
             return new BatchView(batch.id(), batch.productId(), batch.kind(), batch.owner(), batch.purchaseOrderId(),

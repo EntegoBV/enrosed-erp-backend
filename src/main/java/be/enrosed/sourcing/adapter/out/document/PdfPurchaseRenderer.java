@@ -930,7 +930,10 @@ public class PdfPurchaseRenderer {
                     costingLine.totalEur(), costingLine.landedUnitEur(),
                     orderedCostLine == null ? null : orderedCostLine.totalEur(),
                     orderedCostLine == null ? null : orderedCostLine.landedUnitEur(),
-                    unitPrice, lineTotal, unitEur, lineTotalEur,
+                    /* Line totals to the nearest cent, half up, as the order on screen and LandedCostCalculator
+                       have them; only piece prices round up. The page's totals add the exact amounts. */
+                    unitPrice, lineTotal == null ? null : Money.money(lineTotal),
+                    unitEur, lineTotalEur == null ? null : Money.money(lineTotalEur),
                     currency, priceBasis, priceAvailable,
                     eurPriceAvailable,
                     priceAvailable && currency != Currency.EUR && unitEur != null,
@@ -952,13 +955,13 @@ public class PdfPurchaseRenderer {
 
         List<PurchaseTotal> purchaseTotals = new ArrayList<>();
         totals.forEach((currency, amount) -> purchaseTotals.add(
-                new PurchaseTotal(currency.name(), DocumentFormat.money(amount))));
+                new PurchaseTotal(currency.name(), DocumentFormat.money(Money.money(amount)))));
         List<Long> productIds = costing.lines().stream().map(LandedCost.Line::productId).toList();
         int productCount = ReconciliationUnits.productCount(productIds);
         boolean containerAverage = ReconciliationUnits.containerAverage(productIds);
         boolean perSet = containerAverage && costing.lines().stream()
                 .anyMatch(line -> setPieces(byId.get(line.productId())) > 1);
-        return new Prepared(List.copyOf(lines), List.copyOf(purchaseTotals), purchaseTotalEur,
+        return new Prepared(List.copyOf(lines), List.copyOf(purchaseTotals), Money.money(purchaseTotalEur),
                 missingPrices, missingEurPrices, purchasePieces,
                 purchaseCartonCount, totalDeliveryCostEur, cbmText(purchaseCbmSum),
                 productCount, containerAverage, unitRows(costing, byId, productCount, containerAverage), perSet);
@@ -1023,10 +1026,10 @@ public class PdfPurchaseRenderer {
         return DocumentFormat.pct(low) + " – " + DocumentFormat.pct(high) + " per product";
     }
 
-    /** "2,58 – 8,06 EUR"; one figure when every product has the same. */
+    /** "2,58 – 8,06 EUR"; one figure when both ends read the same (two decimals, rounded up). */
     static String rangeText(BigDecimal low, BigDecimal high) {
         if (low == null || high == null) return "per product";
-        return low.compareTo(high) == 0 ? DocumentFormat.unit(low)
+        return DocumentFormat.cents(low).compareTo(DocumentFormat.cents(high)) == 0 ? DocumentFormat.unit(high)
                 : DocumentFormat.moneyUnit(low) + " – " + DocumentFormat.unit(high);
     }
 
@@ -1556,7 +1559,7 @@ public class PdfPurchaseRenderer {
             String original = payment.currency() == null || payment.currency() == Currency.EUR
                     || payment.amount() == null
                     ? null
-                    : DocumentFormat.amount(payment.amount()) + " " + payment.currency();
+                    : DocumentFormat.money(payment.amount()) + " " + payment.currency();
             rows.add(new PaymentRow(
                     payment.paidOn() == null ? "—" : DocumentFormat.be(payment.paidOn()),
                     paymentLabel(payment),

@@ -134,7 +134,7 @@ public class PublicQuoteService {
                 .sorted(Comparator.comparing(Product::sku, Comparator.nullsLast(String::compareToIgnoreCase)))
                 .map(product -> {
                     BigDecimal own = agreed.get(product.id());
-                    BigDecimal amount = own != null ? own : pricing.unitPriceFor(product, priceTemplate, null);
+                    BigDecimal amount = own != null ? own : pricing.unitPriceFor(product, priceTemplate, null, null);
                     boolean available = amount != null && amount.signum() > 0;
                     return new ProductPrice(product.id(), available ? amount : null, available,
                             OrderSteps.knownPiecesPerCarton(product.carton()), product.packaging().salesUnit().name(),
@@ -416,7 +416,7 @@ public class PublicQuoteService {
             if (keptUnitPrices != null && keptUnitPrices.get(productId) != null) {
                 /* What a new line of it would cost this customer today: their agreed price, else the list. */
                 BigDecimal agreed = prepared.agreed.get(productId);
-                BigDecimal today = agreed != null ? agreed : pricing.unitPriceFor(item.product, priceTemplate, null);
+                BigDecimal today = agreed != null ? agreed : pricing.unitPriceFor(item.product, priceTemplate, null, null);
                 if (today != null && today.signum() > 0) listPrices.put(productId, today);
                 if (agreed != null) customerPriced.add(productId);
             }

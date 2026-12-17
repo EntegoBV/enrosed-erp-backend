@@ -625,6 +625,6 @@ public class SalesAdvanceBillingService {
     }
 
     private static String euro(BigDecimal amount) {
-        return String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f", amount.setScale(2, RoundingMode.HALF_UP));
+        return String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f", be.enrosed.shared.DocumentFormat.cents(amount));
     }
 }

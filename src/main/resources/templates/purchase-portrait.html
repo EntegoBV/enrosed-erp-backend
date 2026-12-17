@@ -447,7 +447,7 @@
     <td class="num"><span class="fig fig--main">{line.orderedQuantity}</span><span class="det">{line.quantityUnit}</span></td>
     <td class="num"><span class="fig">{line.orderedCartons}</span></td>
     <td class="num">{#if line.lineCbm}<span class="fig">{line.lineCbm}</span>{#else}<span class="muted">-</span>{/if}</td>
-    <td class="num">{#if line.priceAvailable}<span class="fig">{line.agreedUnitPrice.moneyUnit}</span><span class="det">{line.currency} · {line.priceBasis}</span>{#else}<span class="muted">-</span>{/if}</td>
+    <td class="num">{#if line.priceAvailable}<span class="fig">{line.agreedUnitPrice.approxMoneyUnit}</span><span class="det">{line.currency} · {line.priceBasis}</span>{#else}<span class="muted">-</span>{/if}</td>
   </tr>
   {/for}
   <tr class="sum">
@@ -561,9 +561,9 @@
         {#if showPrices}
         {#if showUnitPrice}<td class="c-unit">
           {#if eurOnly}
-            {#if line.eurPriceAvailable}<span class="fig fig--money">{line.purchaseUnitEur.moneyUnit}</span><span class="det">EUR · {line.priceBasis}</span>
+            {#if line.eurPriceAvailable}<span class="fig fig--money">{line.purchaseUnitEur.approxMoneyUnit}</span><span class="det">EUR · {line.priceBasis}</span>
             {#else}<span class="muted">EUR niet beschikbaar</span>{/if}
-          {#else if line.purchasePriceAvailable}<span class="fig fig--money">{line.purchaseUnitPrice.moneyUnit}</span>&#160;<span class="cur">{line.purchaseCurrency}</span>
+          {#else if line.purchasePriceAvailable}<span class="fig fig--money">{line.purchaseUnitPrice.approxMoneyUnit}</span>&#160;<span class="cur">{line.purchaseCurrency}</span>
             {#if showEur && line.eurEquivalentAvailable}<span class="det">ca. {line.purchaseUnitEur.moneyUnit} EUR</span>{/if}
           {#else}<span class="muted">-</span>{/if}
         </td>{/if}

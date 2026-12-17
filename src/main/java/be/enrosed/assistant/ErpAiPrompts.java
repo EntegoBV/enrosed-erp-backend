@@ -51,6 +51,7 @@ final class ErpAiPrompts {
             Map.entry("VERZEKERING", "Verzekering & bank: premies, bankkosten, intrest"),
             Map.entry("REIS", "Reis & verblijf: bezoeken aan leveranciers en beurzen"),
             Map.entry("MATERIAAL", "Materiaal & verpakking: dozen, folie, stellingen"),
+            Map.entry("GOEDEREN", "Goederen: handelsgoederen gekocht zonder container"),
             Map.entry("LOON", "Personeel & loon: lonen, sociale bijdragen, interim"),
             Map.entry("ANDERE", "Andere: wat nergens anders past"));
 

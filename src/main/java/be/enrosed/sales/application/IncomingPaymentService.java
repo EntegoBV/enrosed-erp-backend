@@ -261,7 +261,7 @@ public class IncomingPaymentService {
     }
 
     static String eur(BigDecimal amount) {
-        return "€ " + String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f", Money.money(amount));
+        return "€ " + String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f", be.enrosed.shared.DocumentFormat.cents(amount));
     }
 
     @Transactional

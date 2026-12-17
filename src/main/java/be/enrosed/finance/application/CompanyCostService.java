@@ -52,6 +52,11 @@ public class CompanyCostService {
             "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE");
     private static final int ACCOUNT_LENGTH = 120;
     private static final int NOTE_LENGTH = 300;
+    private static final int PAYMENT_REFERENCE_LENGTH = 140;
+    /** A rate with decimals (6 % and 21 % on one invoice) is stored to two decimals: up to 0.005 points off. */
+    /** Trade goods booked without a container ("Waarvoor: Goederen"). */
+    private static final String GOODS_CATEGORY = "GOEDEREN";
+    private static final BigDecimal MIXED_RATE_ROUNDING = new BigDecimal("0.00005");
 
     private final CompanyCosts costs;
     private final CostPayments payments;
@@ -74,6 +79,8 @@ public class CompanyCostService {
     Instance<be.enrosed.finance.banking.BankStatementService> banking;
     @Inject Instance<be.enrosed.finance.odoo.OdooCostImportStore> imported;
     @Inject Instance<be.enrosed.tica.TicaSettlementGuard> ticaSettlements;
+    /** Leveranciers, to refuse a link to a supplier that is gone; absent in the unit tests. */
+    @Inject Instance<be.enrosed.sourcing.application.SupplierService> suppliers;
 
     public CompanyCostService(CompanyCosts costs, CostPayments payments) {
         this.costs = costs;
@@ -123,6 +130,36 @@ public class CompanyCostService {
         return costs.findBetween(from, to);
     }
 
+    /** The costs of one supplier of Leveranciers, newest first, within the optional bounds. */
+    public List<CompanyCost> list(LocalDate from, LocalDate to, Long supplierId) {
+        if (supplierId == null) return list(from, to);
+        if (from != null && to != null && to.isBefore(from)) {
+            throw new BusinessRuleException("De einddatum ligt voor de begindatum");
+        }
+        return costs.findBySupplier(supplierId).stream()
+                .filter(cost -> (from == null || !cost.date().isBefore(from)) && (to == null || !cost.date().isAfter(to)))
+                .toList();
+    }
+
+    /** How many costs name the supplier, for its usage. */
+    public long countBySupplier(long supplierId) {
+        return costs.countBySupplier(supplierId);
+    }
+
+    /** Before a supplier goes: its costs stay, without the link (on PostgreSQL the foreign key does the same). */
+    @Transactional
+    public int unlinkSupplier(long supplierId) {
+        return costs.unlinkSupplier(supplierId);
+    }
+
+    /** A new link must point at a supplier that exists; taking it off or keeping it needs no check. */
+    private void requireSupplier(Long supplierId) {
+        if (supplierId == null || suppliers == null || !suppliers.isResolvable()) return;
+        if (supplierId <= 0 || suppliers.get().find(supplierId) == null) {
+            throw new BusinessRuleException("Deze leverancier bestaat niet meer");
+        }
+    }
+
     public CompanyCost get(long id) {
         return costs.findById(id).orElseThrow(() -> new NotFoundException("Kost", id));
     }
@@ -160,6 +197,7 @@ public class CompanyCostService {
     public CompanyCost create(CompanyCost cost) {
         /* The bank link is the bank service's to set, never the form's. */
         CompanyCost clean = validated(cost, null, Instant.now(), null, null);
+        requireSupplier(clean.supplierId());
         CompanyCost saved = costs.save(clean);
         if (saved.paidOn() != null) {
             /* The "Betaald" switch: one payment for the whole cash total on that day. */
@@ -187,7 +225,7 @@ public class CompanyCostService {
                 description.substring(0,Math.min(300,description.length())),document.partner().substring(0,Math.min(200,document.partner().length())),
                 snapshot.netEur(),snapshot.totalEur(),null,reference.substring(0,Math.min(120,reference.length())),null,null,
                 "Overgenomen uit Odoo. Controleer de btw-regeling en aftrekbaarheid aan de hand van de originele factuur.",
-                Instant.now(),null,null,null,false,snapshot.supplierCountry(),null,null,null,null,null,null,null);
+                Instant.now(),null,null,null,false,snapshot.supplierCountry(),null,null,null,null,null,null,null,null,null);
         var saved=costs.save(cost);recordActivity(ActivityLogService.ACTION_CREATED,saved,"Ontvangen Odoo-document geregistreerd; originele bedragen behouden");return saved;
     }
 
@@ -223,7 +261,11 @@ public class CompanyCostService {
                 changes.costKind(), changes.expenseType(), changes.vatDeductiblePct(), changes.taxDeductiblePct(),
                 changes.depreciationYears(), changes.depreciationStart(),
                 /* The due date is its own endpoint's: a PUT (also from an older screen that never sends it) keeps it. */
-                current.dueDate());
+                current.dueDate(),
+                /* Absent keeps the stored link (old screens and the phone app never send them); 0 and "" take it off. */
+                changes.supplierId() == null ? current.supplierId() : changes.supplierId() == 0 ? null : changes.supplierId(),
+                changes.paymentReference() == null ? current.paymentReference() : changes.paymentReference());
+        if (linked != null && !java.util.Objects.equals(linked.supplierId(), current.supplierId())) requireSupplier(linked.supplierId());
         CompanyCost saved = costs.save(sourceDocument?validatedImportedUpdate(linked,current):validated(linked, current.id(), current.createdAt(), current.bankStatementLineId(), current));
         if (saved.paidOn() != null) {
             if (rows.isEmpty()) {
@@ -276,7 +318,8 @@ public class CompanyCostService {
                 current.paidOn(), current.salesChannel(), current.notes(), current.createdAt(), current.recurringCostId(),
                 current.bankStatementLineId(), current.vatRegime(), current.vatRegimeConfirmed(), current.supplierCountry(),
                 current.costKind(), current.expenseType(), current.vatDeductiblePct(), current.taxDeductiblePct(),
-                current.depreciationYears(), current.depreciationStart(), dueDate));
+                current.depreciationYears(), current.depreciationStart(), dueDate, current.supplierId(),
+                current.paymentReference()));
         recordActivity(ActivityLogService.ACTION_UPDATED, saved, dueDate == null ? "Vervaldag gewist" : "Vervalt op " + dueDate);
         return view(saved);
     }
@@ -376,7 +419,8 @@ public class CompanyCostService {
                 cost.amountExclEur(), cost.amountInclEur(), cost.vatPct(), cost.reference(), paidOn, cost.salesChannel(),
                 cost.notes(), cost.createdAt(), cost.recurringCostId(), bankStatementLineId, cost.vatRegime(),
                 cost.vatRegimeConfirmed(), cost.supplierCountry(), cost.costKind(), cost.expenseType(), cost.vatDeductiblePct(),
-                cost.taxDeductiblePct(), cost.depreciationYears(), cost.depreciationStart(), cost.dueDate()));
+                cost.taxDeductiblePct(), cost.depreciationYears(), cost.depreciationStart(), cost.dueDate(), cost.supplierId(),
+                cost.paymentReference()));
     }
 
     private CostPayment paymentOf(long costId, long paymentId) {
@@ -437,8 +481,12 @@ public class CompanyCostService {
             regime = current.vatRegime();
             confirmed = current.vatRegimeConfirmed();
         }
-        RegimeFields fields = regimeChecked(regime, confirmed, cost.supplierCountry(), cost.costKind(), cost.expenseType(),
-                cost.vatDeductiblePct(), cost.taxDeductiblePct(), excl, cost.amountInclEur(), cost.vatPct());
+        /* The column keeps two decimals: check the rate that is stored, so a later PUT of the same row passes too. */
+        BigDecimal rate = cost.vatPct() == null ? null : cost.vatPct().setScale(2, RoundingMode.HALF_UP);
+        /* Category Goederen is goods for the return (grid 81/86), also from a client that sends no kind. */
+        CostKind kind = cost.costKind() == null && GOODS_CATEGORY.equalsIgnoreCase(category) ? CostKind.GOODS : cost.costKind();
+        RegimeFields fields = regimeChecked(regime, confirmed, cost.supplierCountry(), kind, cost.expenseType(),
+                cost.vatDeductiblePct(), cost.taxDeductiblePct(), excl, cost.amountInclEur(), rate);
         Integer years = null;
         LocalDate start = null;
         if (fields.costKind() == CostKind.INVESTMENT) {
@@ -448,6 +496,10 @@ public class CompanyCostService {
             years = cost.depreciationYears();
             start = cost.depreciationStart() == null ? cost.date() : cost.depreciationStart();
         }
+        String reference = clean(cost.paymentReference());
+        if (reference != null && reference.length() > PAYMENT_REFERENCE_LENGTH) {
+            throw new BusinessRuleException("De betaalreferentie is maximaal 140 tekens");
+        }
         /* A new cost is checked here; a stored due date travels unchecked (its own endpoint checks it). */
         if (current == null) requireDueDate(cost.date(), cost.dueDate());
         return new CompanyCost(id, cost.date(), category.toUpperCase(), description, clean(cost.party()),
@@ -456,7 +508,8 @@ public class CompanyCostService {
                 channel == null ? null : channel.toUpperCase(), clean(cost.notes()),
                 createdAt == null ? Instant.now() : createdAt, cost.recurringCostId(), bankStatementLineId,
                 fields.vatRegime(), fields.vatRegimeConfirmed(), fields.supplierCountry(), fields.costKind(), fields.expenseType(),
-                fields.vatDeductiblePct(), fields.taxDeductiblePct(), years, start, cost.dueDate());
+                fields.vatDeductiblePct(), fields.taxDeductiblePct(), years, start, cost.dueDate(),
+                cost.supplierId() == null || cost.supplierId() == 0 ? null : cost.supplierId(), reference);
     }
 
     private static boolean sameMoney(BigDecimal first,BigDecimal second) {return first==null?second==null:second!=null&&first.compareTo(second)==0;}
@@ -466,14 +519,17 @@ public class CompanyCostService {
         var positive=new CompanyCost(changes.id(),changes.date(),changes.category(),changes.description(),changes.party(),absolute,null,
                 changes.vatPct(),changes.reference(),null,changes.salesChannel(),changes.notes(),current.createdAt(),null,null,
                 changes.vatRegime(),changes.vatRegimeConfirmed(),changes.supplierCountry(),changes.costKind(),changes.expenseType(),
-                changes.vatDeductiblePct(),changes.taxDeductiblePct(),changes.depreciationYears(),changes.depreciationStart(),current.dueDate());
+                changes.vatDeductiblePct(),changes.taxDeductiblePct(),changes.depreciationYears(),changes.depreciationStart(),current.dueDate(),
+                changes.supplierId(),changes.paymentReference());
         var checked=validated(positive,current.id(),current.createdAt(),current.bankStatementLineId(),current);
         if(checked.vatRegime()!=null&&checked.vatRegime()!=VatRegime.BE&&checked.vatRegime()!=VatRegime.FOREIGN_VAT
                 &&current.totalInclEur().abs().compareTo(absolute)!=0)
             throw new BusinessRuleException("Deze btw-regeling past niet bij de originele factuurbedragen");
         return new CompanyCost(current.id(),current.date(),checked.category(),checked.description(),current.party(),current.amountExclEur(),current.amountInclEur(),
                 checked.vatPct(),current.reference(),current.paidOn(),checked.salesChannel(),checked.notes(),current.createdAt(),current.recurringCostId(),current.bankStatementLineId(),
-                checked.vatRegime(),checked.vatRegimeConfirmed(),checked.supplierCountry(),checked.costKind(),checked.expenseType(),checked.vatDeductiblePct(),checked.taxDeductiblePct(),checked.depreciationYears(),checked.depreciationStart(),current.dueDate());
+                checked.vatRegime(),checked.vatRegimeConfirmed(),checked.supplierCountry(),checked.costKind(),checked.expenseType(),checked.vatDeductiblePct(),checked.taxDeductiblePct(),checked.depreciationYears(),checked.depreciationStart(),current.dueDate(),
+                // Not facts of the source document: the supplier link and the transfer reference stay his to set.
+                checked.supplierId(),checked.paymentReference());
     }
 
     /** The regime fields of a cost or a recurring definition as they are stored, after the rules of the regime. */
@@ -569,9 +625,17 @@ public class CompanyCostService {
         BigDecimal vat = incl.subtract(excl);
         boolean fits = vatPct == null || vatPct.signum() == 0
                 ? vat.signum() == 0
-                : vat.subtract(excl.multiply(vatPct).divide(HUNDRED, 4, RoundingMode.HALF_UP)).abs().compareTo(TOLERANCE) <= 0;
+                : vat.subtract(excl.multiply(vatPct).divide(HUNDRED, 4, RoundingMode.HALF_UP)).abs().compareTo(rateTolerance(excl)) <= 0;
         if (!fits) throw new BusinessRuleException("Het bedrag incl. btw past niet bij het btw-percentage");
         return incl;
+    }
+
+    /**
+     * The cent rounding of either side, plus the rounding of the rate itself: it is stored with two decimals, so a mix
+     * of rates may miss by excl. x 0.005 % (€ 0,20 on € 4.000), also when the mix happens to round to a whole rate.
+     */
+    static BigDecimal rateTolerance(BigDecimal excl) {
+        return TOLERANCE.add(excl.abs().multiply(MIXED_RATE_ROUNDING));
     }
 
     static String clean(String value) {

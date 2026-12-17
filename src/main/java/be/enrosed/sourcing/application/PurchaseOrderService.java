@@ -1271,7 +1271,7 @@ public class PurchaseOrderService {
         String symbol = switch (currency) { case EUR -> "€ "; case USD -> "US$ "; case CNY -> "CN¥ "; };
         /* Belgian figures: a point every three digits, a comma before the cents. */
         return symbol + String.format(java.util.Locale.forLanguageTag("nl-BE"), "%,.2f",
-                amount.setScale(2, java.math.RoundingMode.HALF_UP));
+                be.enrosed.shared.DocumentFormat.cents(amount));
     }
 
     static String appendNote(String notes, String line) {

@@ -35,17 +35,16 @@ public final class PartnerSaleTexts {
     /**
      * "€ 1.234,50", "− € 220,29": two decimals, Dutch separators, below zero the minus sign U+2212 before
      * the euro sign as the ERP writes it (frontend {@code signedEur}), never "€ -220,29". No-break spaces keep
-     * the amount on one line. A value that rounds to zero has no sign.
+     * the amount on one line. Rounded up at the third decimal (the size, below zero too), like every
+     * amount he reads. A value that rounds to zero has no sign.
      */
     public static String euro(BigDecimal value) {
-        BigDecimal amount = value == null ? BigDecimal.ZERO : value.setScale(2, RoundingMode.HALF_UP);
-        return signed(amount, format("#,##0.00"));
+        return signed(be.enrosed.shared.DocumentFormat.cents(value), format("#,##0.00"));
     }
 
-    /** A unit price: two decimals, up to four when it has them ("€ 0,355"); the sign as {@link #euro}. */
+    /** A unit price: two decimals like every amount, rounded up ("€ 0,355" reads € 0,36); the sign as {@link #euro}. */
     public static String unitEuro(BigDecimal value) {
-        BigDecimal amount = value == null ? BigDecimal.ZERO : value.setScale(4, RoundingMode.HALF_UP);
-        return signed(amount, format("#,##0.00##"));
+        return euro(value);
     }
 
     private static String signed(BigDecimal amount, DecimalFormat format) {

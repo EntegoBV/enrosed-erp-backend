@@ -29,19 +29,55 @@ public class InvoiceReadingResource {
     /** `available` is false without the key or with the feature off. */
     public record Status(boolean available) {}
 
-    /** The issuer as printed; each field null when not printed or not readable. */
-    public record Supplier(String name, String vatNumber, String iban, String country, String email) {}
+    /** The issuer as printed; each field null when not printed or not readable. The fields after `email` came 2026-12-17. */
+    public record Supplier(String name, String vatNumber, String iban, String country, String email, String knownAs,
+                           String companyNumber, String bic, String street, String postalCode, String city, String phone,
+                           String website) {}
+
+    /** One rate of the VAT summary; all three always set. */
+    public record VatLine(BigDecimal rate, BigDecimal base, BigDecimal vat) {}
+
+    /** One printed line; `description` always set, a figure that is not printed is null. */
+    public record Line(String description, BigDecimal quantity, String unit, BigDecimal unitPrice, BigDecimal total,
+                       BigDecimal vatRate) {}
 
     /**
-     * The reading, checked: `kind` and `confidence` are always one of their values, `description` is a string and
-     * `references` a list (both possibly empty); every other field may be null. Amounts have two decimals, `vatPct` at
-     * most two, dates are yyyy-MM-dd.
+     * The reading, checked: `kind` and `confidence` are always one of their values, `description` is a string,
+     * `references`, `vatLines`, `lines`, `doubtful` and `checks` are lists (possibly empty), `dueDateComputed` a boolean;
+     * every other field may be null. Amounts have two decimals, rates at most two, dates are yyyy-MM-dd. The fields
+     * from `purpose` on came 2026-12-17 (the phone app reads the older ones: never rename or retype them).
+     * `checks` holds short Dutch sentences for the server checks that still fail; `doubtful` the field names the
+     * model was unsure of or a check disputes.
      */
     public record Result(String model, String kind, Supplier supplier, String invoiceNumber, String invoiceDate,
                          String dueDate, String currency, BigDecimal totalIncl, BigDecimal totalExcl, BigDecimal vatAmount,
                          BigDecimal vatPct, String vatRegime, String vatRegimeReason, String paymentReference,
                          List<String> references, String description, String category, boolean paid, String confidence,
-                         String notes) {}
+                         String notes,
+                         String purpose, String costKind, String expenseType, String paymentTerm, boolean dueDateComputed,
+                         String deliveryDate, String periodFrom, String periodTo, String customerNumber, String orderNumber,
+                         String creditedInvoice, List<VatLine> vatLines, List<Line> lines, BigDecimal prepaid,
+                         BigDecimal amountDue, BigDecimal totalEur, BigDecimal exchangeRate, String paymentMethod,
+                         String paidOn, List<String> doubtful, List<String> checks) {
+
+        /** The same reading with another supplier block. */
+        Result withSupplier(Supplier other) {
+            return new Result(model, kind, other, invoiceNumber, invoiceDate, dueDate, currency, totalIncl, totalExcl,
+                    vatAmount, vatPct, vatRegime, vatRegimeReason, paymentReference, references, description, category, paid,
+                    confidence, notes, purpose, costKind, expenseType, paymentTerm, dueDateComputed, deliveryDate,
+                    periodFrom, periodTo, customerNumber, orderNumber, creditedInvoice, vatLines, lines, prepaid, amountDue,
+                    totalEur, exchangeRate, paymentMethod, paidOn, doubtful, checks);
+        }
+
+        /** The same reading with other doubtful fields and checks. */
+        Result withChecks(List<String> doubtfulNow, List<String> checksNow) {
+            return new Result(model, kind, supplier, invoiceNumber, invoiceDate, dueDate, currency, totalIncl, totalExcl,
+                    vatAmount, vatPct, vatRegime, vatRegimeReason, paymentReference, references, description, category, paid,
+                    confidence, notes, purpose, costKind, expenseType, paymentTerm, dueDateComputed, deliveryDate,
+                    periodFrom, periodTo, customerNumber, orderNumber, creditedInvoice, vatLines, lines, prepaid, amountDue,
+                    totalEur, exchangeRate, paymentMethod, paidOn, List.copyOf(doubtfulNow), List.copyOf(checksNow));
+        }
+    }
 
     @Inject InvoiceReadingService reading;
 

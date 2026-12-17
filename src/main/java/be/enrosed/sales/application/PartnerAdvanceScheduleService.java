@@ -448,7 +448,7 @@ public class PartnerAdvanceScheduleService {
     }
 
     private static String euro(BigDecimal amount) {
-        return String.format(Locale.forLanguageTag("nl-BE"), "%,.2f", amount.setScale(2, RoundingMode.HALF_UP));
+        return String.format(Locale.forLanguageTag("nl-BE"), "%,.2f", be.enrosed.shared.DocumentFormat.cents(amount));
     }
     private static String plain(BigDecimal amount) { return amount.stripTrailingZeros().toPlainString(); }
     private void audit(PurchaseOrder purchase, String message) {

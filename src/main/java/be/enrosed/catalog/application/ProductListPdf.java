@@ -62,7 +62,7 @@ public final class ProductListPdf {
                                 Map<String, byte[]> thumbnails) {
         NumberFormat euros = NumberFormat.getNumberInstance(DUTCH);
         euros.setMinimumFractionDigits(2);
-        euros.setMaximumFractionDigits(4);
+        euros.setMaximumFractionDigits(2);
         String date = LocalDate.now(ZoneId.of("Europe/Brussels")).format(
                 DateTimeFormatter.ofPattern("d MMMM uuuu", DUTCH));
         StringBuilder html = new StringBuilder(HEAD)
@@ -115,7 +115,7 @@ public final class ProductListPdf {
         line(out, "Omdozen", p.cartonStock());
         if (p.loosePieces() != 0) line(out, "Losse stuks", String.valueOf(p.loosePieces()));
         out.append("</td><td><div class='price'>")
-                .append(p.priceExclVat() == null ? "Onbekend" : "€ " + euros.format(p.priceExclVat())).append("</div>");
+                .append(p.priceExclVat() == null ? "Onbekend" : "€ " + euros.format(be.enrosed.shared.DocumentFormat.cents(p.priceExclVat()))).append("</div>");
         if (present(p.priceUnit())) out.append("<div>").append(escape(p.priceUnit())).append("</div>");
         if (present(p.priceSource())) out.append("<div class='muted'>").append(escape(p.priceSource())).append("</div>");
         out.append("</td></tr></tbody></table>");

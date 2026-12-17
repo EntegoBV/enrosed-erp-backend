@@ -3,6 +3,7 @@ package be.enrosed.sales.application.port.out;
 import be.enrosed.sales.domain.*;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /** The sales side's outbound ports, kept together. */
@@ -87,6 +88,8 @@ public interface SalesRepositories {
     /** The history of a quote. Append and read only. */
     interface Events {
         List<QuoteEvent> findByOrder(long salesOrderId);
+        /** The events of these types of several documents in one read, by document id; a document without any is absent. */
+        Map<Long, List<QuoteEvent>> findByOrders(java.util.Collection<Long> salesOrderIds, java.util.Set<QuoteEvent.Type> types);
         QuoteEvent add(QuoteEvent event);
         void deleteByOrder(long salesOrderId);
     }

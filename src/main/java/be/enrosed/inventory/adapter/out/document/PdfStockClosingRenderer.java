@@ -164,7 +164,7 @@ public class PdfStockClosingRenderer implements StockClosingFinalizer.PdfRendere
                     .append(Boolean.TRUE.equals(a.demo) ? " · Demo" : "").append("</span>");
             if (count(a.unvaluedQuantity) > 0) html.append("<br/><b>").append(count(a.unvaluedQuantity)).append(" stuks zonder waarde</b>");
             html.append("</td><td class=\"num\">").append(count(a.ownQuantity)).append("</td>");
-            number(html, a.averageUnitEur, 4);
+            number(html, a.averageUnitEur, 2);
             if (reductions) { number(html, a.costValueEur, 2); number(html, a.writeDownEur, 2); }
             number(html, a.ownValueEur, 2);
             html.append("</tr>");
@@ -205,7 +205,7 @@ public class PdfStockClosingRenderer implements StockClosingFinalizer.PdfRendere
             if (row.ownershipDate != null) html.append(" · Eigendom of risico vanaf ").append(day(row.ownershipDate));
             if (row.reason != null && !row.reason.isBlank()) html.append("<br/>").append(escape(row.reason));
             html.append("</span></td><td class=\"num\">").append(count(row.quantity)).append("</td>");
-            number(html, row.unitValueEur, 4);
+            number(html, row.unitValueEur, 2);
             number(html, row.valueEur, 2);
             html.append("</tr>");
             if (index < rows.size() - 1) html.append("</tbody>");
@@ -277,7 +277,8 @@ public class PdfStockClosingRenderer implements StockClosingFinalizer.PdfRendere
         symbols.setMinusSign('-');
         DecimalFormat format = new DecimalFormat("#,##0." + "0".repeat(scale), symbols);
         format.setRoundingMode(RoundingMode.HALF_UP);
-        return format.format(value);
+        /* Every amount reads two decimals, rounded up at the third; the workbook keeps the exact figures. */
+        return format.format(scale == 2 ? be.enrosed.shared.DocumentFormat.cents(value) : value);
     }
 
     private static String day(LocalDate day) { return day == null ? "-" : DAY.format(day); }

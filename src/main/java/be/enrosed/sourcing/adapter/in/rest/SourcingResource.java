@@ -199,7 +199,7 @@ public class SourcingResource {
     @GET
     @Path("/suppliers/{id}/usage")
     public Map<String, Long> supplierUsage(@PathParam("id") long id) {
-        return Map.of("products", suppliers.productCount(id));
+        return Map.of("products", suppliers.productCount(id), "costs", suppliers.costCount(id));
     }
 
     /* ------------------------------------------------------ inkooporders */

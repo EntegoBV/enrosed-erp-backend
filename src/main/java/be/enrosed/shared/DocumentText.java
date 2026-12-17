@@ -56,7 +56,7 @@ public final class DocumentText {
         java.text.NumberFormat format = java.text.NumberFormat.getNumberInstance(language.locale());
         format.setMinimumFractionDigits(2);
         format.setMaximumFractionDigits(2);
-        return format.format(amount);
+        return format.format(DocumentFormat.cents(amount));
     }
 
     /**

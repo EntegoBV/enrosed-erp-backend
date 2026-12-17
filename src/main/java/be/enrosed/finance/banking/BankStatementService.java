@@ -318,7 +318,7 @@ public class BankStatementService {
         var cost=costs.create(new be.enrosed.finance.domain.CompanyCost(null,day,bankFees?"VERZEKERING":"ANDERE",shortened(description,300),
                 counterparty==null?null:shortened(counterparty,200),difference,null,null,null,null,null,null,null,null,null,
                 bankFees?be.enrosed.finance.domain.VatRegime.EXEMPT:be.enrosed.finance.domain.VatRegime.OUT_OF_SCOPE,true,null,
-                null,null,null,null,null,null,null));
+                null,null,null,null,null,null,null,null,null));
         var payments=costs.addPayment(cost.id(),new be.enrosed.finance.domain.CostPayment(null,cost.id(),day,difference,row.account,null,
                 DIFFERENCE_NOTE,null,null)).payments();
         long costPaymentId=payments.stream().filter(payment->payment.bankStatementLineId()==null)

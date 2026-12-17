@@ -65,4 +65,20 @@ public class PanacheCompanyCosts implements CompanyCosts {
     public long countBySalesChannel(String code) {
         return code == null ? 0 : dao.count("upper(salesChannel) = ?1", code.toUpperCase(Locale.ROOT));
     }
+
+    @Override
+    public List<CompanyCost> findBySupplier(long supplierId) {
+        return dao.list("supplierId = ?1", Sort.descending("date").and("id", Sort.Direction.Descending), supplierId)
+                .stream().map(CompanyCostEntity::toDomain).toList();
+    }
+
+    @Override
+    public long countBySupplier(long supplierId) {
+        return dao.count("supplierId = ?1", supplierId);
+    }
+
+    @Override
+    public int unlinkSupplier(long supplierId) {
+        return dao.update("supplierId = null where supplierId = ?1", supplierId);
+    }
 }

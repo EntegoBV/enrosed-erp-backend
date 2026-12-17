@@ -618,7 +618,7 @@ public class CatalogExportService {
     private static String euro(BigDecimal amount) {
         java.text.NumberFormat format = java.text.NumberFormat.getCurrencyInstance(Locale.forLanguageTag("nl-BE"));
         format.setCurrency(java.util.Currency.getInstance("EUR"));
-        return format.format(amount);
+        return format.format(be.enrosed.shared.DocumentFormat.cents(amount));
     }
 
     /** Keeps the explicit builder order and removes duplicate ids without duplicating pages. */

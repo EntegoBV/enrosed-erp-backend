@@ -1919,7 +1919,9 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         }
         BigDecimal quantity = BigDecimal.valueOf(pieces);
         if (packaging.soldAsDisplay()) {
-            BigDecimal piece = amount.divide(quantity, 2, java.math.RoundingMode.HALF_UP);
+            /* A piece price worked out from a display price is rounded up to the cent, like every
+               price the ERP works out itself; "≈" says it is not exactly the display price split. */
+            BigDecimal piece = amount.divide(quantity, 2, java.math.RoundingMode.CEILING);
             return new CatalogPrices(piece, amount, pieces,
                     piece.multiply(quantity).compareTo(amount) != 0);
         }
@@ -2050,7 +2052,7 @@ public class PdfCatalogRenderer implements CatalogDocumentRenderer {
         format.setCurrency(java.util.Currency.getInstance("EUR"));
         format.setMinimumFractionDigits(2);
         format.setMaximumFractionDigits(2);
-        return format.format(price);
+        return format.format(be.enrosed.shared.DocumentFormat.cents(price));
     }
 
     private static String categoryKey(Category category, CatalogFamilyReader.Family family) {

@@ -177,6 +177,8 @@ COPY docs/migrations/2026-12-15/inbox-mail-sort-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-14/sales-stock-guide-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-15/photo-rendition-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-17/carton-artwork-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-17/cost-supplier-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-17/inbox-invoice-facts-postgresql.sql ./migrations/
 RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 
 # Retain image-heavy PDF export headroom while allowing the idle heap to shrink

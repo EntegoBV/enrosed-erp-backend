@@ -129,7 +129,7 @@ public final class WebOrderTerms {
 
     /** An amount as staff read it: € 1.234,56. */
     static String euro(BigDecimal amount) {
-        return "€ " + String.format(DUTCH, "%,.2f", Money.money(amount));
+        return "€ " + String.format(DUTCH, "%,.2f", be.enrosed.shared.DocumentFormat.cents(amount));
     }
 
     private static String percent(BigDecimal value) {

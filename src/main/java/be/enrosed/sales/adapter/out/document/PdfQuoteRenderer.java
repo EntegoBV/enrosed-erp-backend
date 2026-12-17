@@ -89,6 +89,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     /** The categories' places: product lines print grouped as the ERP's screens show them. */
     @Inject
     Instance<be.enrosed.catalog.application.CategoryService> categories;
+    /** When a document left concept: one that left before LEGACY_UNTIL keeps its three-decimal prices. */
+    @Inject
+    Instance<be.enrosed.sales.application.port.out.SalesRepositories.Events> events;
     /** The documents, to name and date the invoice a credit note corrects. */
     @Inject
     Instance<be.enrosed.sales.application.port.out.SalesRepositories.Orders> orders;
@@ -207,7 +210,10 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                     : text.get("creditNoteSettled"));
             creditAmountText = DocumentFormat.eur(open.max(java.math.BigDecimal.ZERO));
         }
-        List<LineView> lines = cargo == null ? lineViews(order, priced, language, text, options)
+        /* Re-rendered from the data each time: a quote or invoice that left before LEGACY_UNTIL keeps
+           the three-decimal piece prices it was sent with. */
+        boolean legacyDecimals = leftBeforeTwoDecimals(order);
+        List<LineView> lines = cargo == null ? lineViews(order, priced, language, text, options, legacyDecimals)
                 : advanceLineViews(cargo, language, text, options);
         Integer displayCartons = null;
         Integer displayPallets = null;
@@ -349,6 +355,7 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 .data("grandTotalLabel", text.get(creditNote ? "creditNoteTotal" : advanceDocument ? "advanceAmount"
                         : finalInvoice ? "advanceBalance" : "total"))
                 .data("documentExtras", documentExtras)
+                .data("legacyDecimals", legacyDecimals)
                 .data("finalInvoice", finalInvoice)
                 .data("advanceDeductions", advanceDeductions)
                 .data("finalGrossText", finalGrossText)
@@ -528,6 +535,16 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
      */
     static UnitView unitView(Packaging packaging, int quantity, java.math.BigDecimal unitPrice,
                              Language language, Map<String, String> text) {
+        return unitView(packaging, quantity, unitPrice, language, text, false);
+    }
+
+    /**
+     * @param legacyDecimals the document left before LEGACY_UNTIL: it renders again with the three-decimal
+     *                       prices it was sent with. Otherwise every price reads two decimals, rounded up,
+     *                       with "≈ " where quantity x price is not exactly what it reads.
+     */
+    static UnitView unitView(Packaging packaging, int quantity, java.math.BigDecimal unitPrice,
+                             Language language, Map<String, String> text, boolean legacyDecimals) {
         if (SalesUnitText.unknownBasis(packaging)) {
             return unknownUnits(text);
         }
@@ -563,20 +580,34 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
             details.add(text.get("salesUnitsPerDisplay").formatted(UnitNames.count(unit, pieces, language)));
             if (unitPrice != null) {
                 var factor = java.math.BigDecimal.valueOf(pieces);
-                if (displayBasis) {
-                    primaryPrice = DocumentFormat.unit(unitPrice);
+                if (legacyDecimals && displayBasis) {
+                    primaryPrice = DocumentFormat.legacyUnit(unitPrice);
                     var pieceAmount = unitPrice.divide(factor, 12, java.math.RoundingMode.HALF_UP);
                     var shown = pieceAmount.setScale(3, java.math.RoundingMode.HALF_UP);
                     boolean approximate = shown.multiply(factor).compareTo(unitPrice) != 0;
-                    secondaryPrice = (approximate ? "≈ " : "") + DocumentFormat.unit(shown);
+                    secondaryPrice = (approximate ? "≈ " : "") + DocumentFormat.legacyUnit(shown);
                     secondaryPriceLabel = UnitNames.per(unit, language);
-                } else {
-                    primaryPrice = DocumentFormat.unit(unitPrice.multiply(factor));
+                } else if (legacyDecimals) {
+                    primaryPrice = DocumentFormat.legacyUnit(unitPrice.multiply(factor));
                     priceLabel = text.get("salesPricePerDisplayOf")
                             .formatted(UnitNames.count(unit, pieces, language));
                     var shown = unitPrice.setScale(3, java.math.RoundingMode.HALF_UP);
                     boolean approximate = shown.compareTo(unitPrice) != 0;
+                    secondaryPrice = (approximate ? "≈ " : "") + DocumentFormat.legacyUnit(shown);
+                    secondaryPriceLabel = UnitNames.per(unit, language);
+                } else if (displayBasis) {
+                    primaryPrice = DocumentFormat.approxUnit(unitPrice);
+                    /* The piece price of a display price, rounded up to the cent; "≈" when the
+                       display is not exactly that many times that piece price. */
+                    var shown = DocumentFormat.cents(unitPrice.divide(factor, 12, java.math.RoundingMode.HALF_UP));
+                    boolean approximate = shown.multiply(factor).compareTo(unitPrice) != 0;
                     secondaryPrice = (approximate ? "≈ " : "") + DocumentFormat.unit(shown);
+                    secondaryPriceLabel = UnitNames.per(unit, language);
+                } else {
+                    primaryPrice = DocumentFormat.approxUnit(unitPrice.multiply(factor));
+                    priceLabel = text.get("salesPricePerDisplayOf")
+                            .formatted(UnitNames.count(unit, pieces, language));
+                    secondaryPrice = DocumentFormat.approxUnit(unitPrice);
                     secondaryPriceLabel = UnitNames.per(unit, language);
                 }
             }
@@ -585,12 +616,26 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 secondaryPrice, secondaryPriceLabel);
     }
 
+    /**
+     * Whether this quote or invoice reads as documents did before LEGACY_UNTIL, with three-decimal piece
+     * prices. The PDF is rendered again on every download, so a document that left concept before then
+     * keeps the figures it was sent with. The moment is LeftConcept's, the same that decides the price
+     * of its catalogue lines; a concept reads by the rule of now.
+     */
+    private boolean leftBeforeTwoDecimals(SalesOrder order) {
+        if (order.status() == null || order.status() == be.enrosed.sales.domain.QuoteStatus.CONCEPT)
+            return be.enrosed.sales.domain.LeftConcept.beforeTwoDecimals(null);
+        List<be.enrosed.sales.domain.QuoteEvent> history = order.id() != null && events != null && events.isResolvable()
+                ? events.get().findByOrder(order.id()) : List.of();
+        return be.enrosed.sales.domain.LeftConcept.beforeTwoDecimals(be.enrosed.sales.domain.LeftConcept.moment(order, history));
+    }
+
     private static UnitView unknownUnits(Map<String, String> text) {
         return new UnitView(text.get("salesQuantityUnits"), List.of(), text.get("salesUnitPrice"), null, null, null);
     }
 
     private List<LineView> lineViews(SalesOrder order, PricedOrder priced, Language language,
-                                     Map<String, String> text, SalesPdfOptions options) {
+                                     Map<String, String> text, SalesPdfOptions options, boolean legacyDecimals) {
         List<LineView> result = new ArrayList<>();
         Map<String, String> imageCache = new LinkedHashMap<>();
         /* A partner reads the container's own names and codes, like the purchase order, not the shop's. */
@@ -613,7 +658,7 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
             String sku = options.includeProductDetails() || internalNames ? nonBlank(line.sku(), null) : null;
             String delivery = !line.unavailable() && options.includeLogistics() ? deliveryTextOf(line, language, text) : null;
             UnitView units = unitView(product == null ? null : product.packaging(), line.quantity(),
-                    line.unitPrice(), language, text);
+                    line.unitPrice(), language, text, legacyDecimals);
             String requested = line.unavailable() && line.requestedQuantity() != null && line.requestedQuantity() > 0
                     ? text.get("salesRequestedUnits").formatted(SalesUnitText.quantity(
                             product == null ? null : product.packaging(), line.requestedQuantity(), language))

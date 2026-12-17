@@ -340,7 +340,7 @@
       <td class="r">{#if line.piecesPerCarton}{line.piecesPerCarton}{#else}<span class="muted">-</span>{/if}</td>
       <td class="r">{line.purchaseCartons}</td>
       <td class="r">{#if line.cbmText}{line.cbmText}{#else}<span class="muted">-</span>{/if}</td>
-      <td class="r group-l">{#if line.purchasePriceAvailable}<b>{line.purchaseUnitPrice.moneyUnit}</b><span class="sub">{line.purchaseCurrency}</span>{#else}<span class="muted">-</span>{/if}</td>
+      <td class="r group-l">{#if line.purchasePriceAvailable}<b>{line.purchaseUnitPrice.approxMoneyUnit}</b><span class="sub">{line.purchaseCurrency}</span>{#else}<span class="muted">-</span>{/if}</td>
       <td class="r">{#if line.purchasePriceAvailable}<b>{line.purchaseLineTotal.money}</b><span class="sub">{line.purchaseCurrency}</span>{#else}<span class="muted">-</span>{/if}</td>
       {#if showRevenue}
       <td class="r group-l">{line.goodsEur.money}</td>

@@ -31,6 +31,47 @@ hidden at a double-tap.
 - Dictionaries (colours, payment terms) translate known Dutch keys and
   pass unknown input through untouched.
 
+- **Every amount reads two decimals, rounded up at the third (owner, 2026-12-17; replaces the
+  three-decimal piece prices of 2026-09-08).** `shared/DocumentFormat.cents` is the rule: the size is
+  rounded up with a hair of tolerance (1e-9), so 17.2763 reads 17,28, 3.4205 reads 3,43, 2.5 reads 2,50,
+  a stored 2-decimal amount never climbs a cent, and -12.341 reads -12,35. `eur`, `money`, `unit`,
+  `moneyUnit`, `DocumentText.money`, `PartnerSaleTexts.euro/unitEuro`, `ClosingNotices.euro`, the
+  purchase-payments and stock-closing PDFs, `ProductListPdf`, the catalogue prices and every mail,
+  push and activity sentence go through it. Never three or four decimals again, also not in ranges
+  (`PdfPurchaseRenderer.rangeText` prints one figure when both ends read the same).
+  - Only what is shown changes: stored prices keep their decimals (a container-cost line 0.9564, a
+    converted purchase price 0.602753), quantity x price keeps using them, totals, VAT, payments,
+    stock values and landed costs are untouched; the Excel files keep exact numbers.
+  - On a document for someone outside a stored unit price that is not whole cents gets "≈ "
+    (`DocumentFormat.approxUnit` / `approxMoneyUnit`: quote, invoice, credit note lines and free lines,
+    the purchase price columns of the purchase PDFs; "ca." lines keep their own word).
+  - Prices the ERP works out itself are rounded up to the cent: `Product.costPlusMarkup` (exact
+    BigDecimal, no division, so an exact price never gains a cent) feeds `calculateSalesPriceEur` and
+    `SalesPricingCalculator.unitPriceFor`; the catalogue's piece price from a display price rounds up.
+  - One moment decides both the price of a line without its own price and the look of the PDF:
+    `sales.domain.LeftConcept.moment`, the first VERSTUURD or UITGEREIKT event since the document was
+    last put back on concept (HEROPEND, VOORSTEL_OVERGENOMEN); without such events sentAt, else the
+    moment staff noted an agreement outside the link (GETEKEND), else the document date. Mailing an
+    issued invoice later never moves it. A concept has no moment and reads by the rule of now, so
+    issuing never changes a figure. Before `DocumentFormat.LEGACY_UNTIL` (the release of this rule): cost +
+    markup half up, and the PDF keeps its three-decimal prices and the old "≈ 0,983" piece hint
+    (`DocumentFormat.legacyUnit`, `legacyDecimals` in quote.html). Lines are priced live on every
+    render, so this keeps old documents as they left.
+  - The calculator gets the moment in `SalesPricingCalculator.Context.leftConcept`. `SalesOrderService`
+    reads it only for a document that is no concept and has a line that follows cost + markup
+    (`SalesPricingCalculator.followsCostPlusMarkup`): one history read per document, one for a whole
+    page in `priceAll` (`Events.findByOrders`), none otherwise. The portal's product list reads it once
+    (`SalesOrderService.leftConcept`).
+  - An invoice made from a quote that left before LEGACY_UNTIL takes over the quoted unit price on its
+    cost + markup lines (`SalesOrderService.withQuotedPrices`), so quote and invoice show the same.
+  - Purchase order PDFs: line totals and the currency and euro totals are rounded half up to the cent
+    (`Money.money`), as the order on screen; only piece prices round up.
+  - The batch check (`StockBatchViews`, "rekent nu") compares the batch cost and today's calculation
+    as shown (`DocumentFormat.cents`); the largest change is the difference of the two shown prices.
+  - The landed cost that "Kostprijzen toepassen" writes stays exact with four decimals.
+  - A credit price typed as the invoiced piece price rounded up (3,43 for 3.4205) means that exact
+    price (`SalesOrderService.exactCreditPrice`, at creation and on every concept save).
+
 ## Architecture
 
 Quarkus 3.38 on Java 25
@@ -1150,7 +1191,8 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   with the price of one full display, like the website, portal and
   catalogue: "€ 31,60 per display van 8 bowls" (priced per bowl) or
   "€ 60,00 per display" (priced per display), then the piece price
-  ("€ 3,95 per bowl" / "≈ € 5,00 per bowl") and the display/loose counts.
+  ("€ 3,95 per bowl" / "≈ € 5,00 per bowl", two decimals rounded up since
+  2026-12-18) and the display/loose counts.
   Plain pieces print "per bowl". A display carton reads "5 displays per doos
   (40 bowls)", one carton noun per line. `sales/application/SalesUnitText`
   holds the shared quantity phrases (PDF, packing slip, mail).
@@ -1922,24 +1964,89 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   `per-day` (300), counted in memory; one question at a time server-wide.
   Migration `docs/migrations/2026-12-08/bank-ai-match-postgresql.sql`, in the
   Dockerfile and the runner.
-- **Factuur lezen met Claude** (2026-12-10, package
-  `be.enrosed.finance.reading`): `POST /api/invoice-reading` (admin,
+- **Factuur lezen met Claude** (2026-12-10, read in full since 2026-12-17,
+  package `be.enrosed.finance.reading`): `POST /api/invoice-reading` (admin,
   multipart part `file`) sends one dropped PDF/JPEG/PNG/WEBP/GIF (sniffed via
-  `MediaUploadPolicy`, at most 20 MB) to Claude (`claude-opus-5-5`, effort
-  low, 4,096 tokens, 60 s, one retry, beta messages with a document or image
-  block and structured output `InvoiceReadingPrompt.Reading`) and returns the
-  printed fields (kind, supplier, number, dates, currency, totals, VAT rate
-  and regime, payment reference, references, description, category, paid,
-  confidence, notes), re-checked: amounts 2 decimals, enums outside their
-  list dropped (kind OTHER, confidence LOW), strings clamped, ISO dates and
-  codes only. `GET /api/invoice-reading/status` = `{available}`. Nothing is
-  stored, linked or booked: matching to Aan wie / container / bank line is
-  in the browser, saving is the popup's own button. Errors: 400 bad file,
-  409 not read (also when off), 429 above `per-hour` (60) / `per-day` (300),
-  counted in memory apart from the bank AI. Keys
-  `enrosed.finance.reading.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
-  `model`, `effort`, `base-url` Anthropic or this machine only). The log
-  line names kind, model, time and tokens, never content. No migration.
+  `MediaUploadPolicy`, at most 20 MB) to Claude and returns everything printed
+  on it. `GET /api/invoice-reading/status` = `{available}`. Nothing is stored,
+  linked or booked: matching to Aan wie / Leveranciers / container / bank line
+  is in the browser, saving is the popup's own button.
+  - Request (`InvoiceReadingClient`, the only Anthropic class):
+    `claude-opus-5-5`, effort `medium` (property default and fallback), max
+    tokens 16,000, 170 s for the first round in all, no SDK retry (one own
+    second try after a failure within 20 s: busy, lost connection), beta `server-side-fallback-2026-07-01` + `fallbacksDefault()`,
+    structured output `InvoiceReadingPrompt.Reading`. System = one fixed
+    text block with `cache_control` (never changes: no name, date or list in
+    it). User message = document/image block, then one text block
+    (`InvoiceReadingPrompt.context`): our own name, legal name, VAT number,
+    address and IBAN from the company settings, today (Europe/Brussels), his
+    lists between `<owner_lists>` tags (suppliers name | country first, then
+    Aan wie not merged away name | usual category, 400 names in all; the 11
+    fixed categories with their Dutch meaning plus every other code on a
+    cost), the task; in a repair round one more text block with the failed
+    checks. No IBAN/VAT/address of his parties, no amounts, no mail text.
+  - Shape: every property required, every figure and date a string (""
+    = not printed), booleans `endOfMonth` and `paid`, lists `references`,
+    `vatLines{rate,base,vat}`, `lines{description,quantity,unit,unitPrice,
+    total,vatRate}` (<= 60), `doubtful`; 61 properties, 0 optional, 0 union
+    (counted on the generated schema; the API caps 24 optional / 16 union).
+    Supplier: name, knownAs, vatNumber, companyNumber, iban, bic, street,
+    postalCode, city, country, email, phone, website. Further: kind, purpose,
+    invoiceNumber, invoiceDate, dueDate, paymentTerm, paymentTermDays,
+    deliveryDate, periodFrom/To, customerNumber, orderNumber,
+    creditedInvoice, currency, totalExcl, vatAmount, totalIncl, prepaid,
+    amountDue, totalEur, exchangeRate, vatRegime(+Reason), costKind,
+    expenseType, paymentReference, paymentMethod, paidOn, description,
+    category, confidence, notes. Prompt: read all pages and lines; printed
+    but unsure = given + named in `doubtful`; not printed = "" (never
+    invented); VAT summary per rate always (single rate repeats the totals).
+  - `InvoiceReadingService.cleaned`: strings to typed values (amounts 2
+    decimals, rates/quantity/unitPrice without trailing zeros, exchangeRate 6
+    decimals, "1.874,30" and "€ 244,00" also parse), enums compared without
+    case (unknown = null; kind OTHER, confidence LOW), `knownAs` only when it
+    is a name of his lists (returned in the list's own spelling), category
+    only a known code, `vatPct` = the one rate all rows name (also a row
+    without figures), else null; a row's blank VAT follows from rate and base;
+    a grand total that is not printed follows from the other two or from the
+    rows (`totals`, 5 cents for cash rounding; rows with a gap are not added
+    up); his own accounts (company settings, bank accounts) are never the
+    supplier's IBAN; due date not printed but a term is: invoiceDate + days (end of
+    month when asked), `dueDateComputed: true`.
+  - `InvoiceReadingChecks` (pure): excl + vat = incl and the sums of
+    vatLines (0.02; 0.05 above 20 lines), base x rate = vat per row (0.05),
+    IBAN mod 97 + length, +++ and RF mod 97, VAT number checksum BE / NL
+    (mod 11 or mod 97), shape for other European prefixes (others pass), our
+    own VAT number or name as supplier (not on SALES), invoice date not after
+    tomorrow nor older than 3 years, due date not before it, and for a PDF
+    with >= 200 characters of text (`BillText`; skipped when the PDF reaches its 8-page limit) totals
+    (non-zero) and invoice number must stand in the text. A failed total,
+    own-party or text check, or no total on COST/CONTAINER/RECEIPT, asks for
+    ONE repair round (same request + the findings in plain English); the
+    answer with fewer failures is kept (a tie keeps the first; a figure the
+    second one lost counts as a failure); never a third call; a figure that
+    follows from printed ones needs no proof in the text; rows that leave out
+    a cash discount or a part without VAT are right when excl + VAT = total;
+    the round only comes after a first answer within 45 s and gets 60 s; the caps count the reading once. What still fails is in
+    `doubtful` and as a short Dutch sentence in `checks` ("Excl. en btw
+    tellen niet op tot het totaal", "IBAN klopt niet", ...).
+  - JSON (`InvoiceReadingResource.Result`): the 20 old fields unchanged
+    (the phone app reads them) plus purpose, costKind, expenseType,
+    paymentTerm, dueDateComputed, deliveryDate, periodFrom, periodTo,
+    customerNumber, orderNumber, creditedInvoice, vatLines, lines, prepaid,
+    amountDue, totalEur, exchangeRate, paymentMethod, paidOn, doubtful,
+    checks; supplier adds knownAs, companyNumber, bic, street, postalCode,
+    city, phone, website. Lists are never null. Matches fe
+    `core/api/invoice-reading-api.ts`.
+  - Errors: 400 bad file, 409 not read (off, refusal after the fallback,
+    max_tokens, empty or unreadable answer, API error), 429 above `per-hour`
+    (60) / `per-day` (300), in memory apart from the bank AI. Keys
+    `enrosed.finance.reading.*` (`api-key` = `ANTHROPIC_API_KEY`, `enabled`,
+    `model`, `effort`, `base-url` Anthropic or this machine only). Log line:
+    kind, model, ms, tokens, stop, line count, failed checks, repair; never
+    content. No migration.
+  - Local check: `work/kosten-ai/checks/be-reading/samples.py` and
+    `edges.py` against `run/fake-anthropic.mjs` (samples in
+    `work/kosten-ai/samples`).
 - **Extra AI op Bank en Transacties** (2026-12-10, package
   `be.enrosed.finance.assist`, admin, under `/api/bank-assist`): `GET
   /status` = `{available}`. `POST /proposals` `{lineIds (1-25), parties
@@ -1964,28 +2071,131 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   `base-url` Anthropic or this machine only). Nothing stored, linked or
   booked; no migration. Log line `Bank assist: <kind> by <model> in <ms> ms,
   <in> in, <out> out, stop <reason>`, never content.
-- **Factuur zoeken in je mail** (2026-12-10, `be.enrosed.inbox.MailInvoiceSearch`
-  + `MailInvoiceResource`, admin): `GET /api/mail-invoices/status` =
-  `{available}` (a CONNECTED Gmail mailbox the caller sees, TEAM or his own,
-  and Google configured; no Google call). `GET /api/mail-invoices/search?words=
-  (1-4)&day=&before=(0-120, 60)&after=(0-60, 15)` cleans each word to letters,
-  digits, space and `.&'-` (40 chars) and asks every such mailbox
-  `has:attachment after:<day-before> before:<day+after+1> {"w1" "w2"} -in:chats`
-  (`GmailProvider.searchAttachments`: messages.list maxResults 10, then
-  messages.get format=full per mail, `Caller.PERSON`, the gate; BodyWalk's file
-  list, kept in `GmailMessageCache` with name/type/size for a minute). Offered:
-  PDF, or jpeg/png/webp/gif/heic of >= 15 KB, all <= 20 MB (octet-stream by
-  extension). Answer `{available, hits[<=8], skipped}`; rank invoice word in
-  file name or subject +3, a word in the sender +2, then closest to the day;
-  the same Message-ID in two mailboxes once. A RATE_LIMITED (or otherwise
-  failing) mailbox is skipped; none searched = 429 (all rate limited) or 502;
-  a lost grant goes through `InboxProviders.failed`. `GET /api/mail-invoices/
-  file?mailboxId&messageId&partId` = the bytes of a part the search would
-  offer (visibility, GMAIL + CONNECTED, else 404), type sniffed else as the
-  inbox download, attachment disposition, nosniff, no-store; one Gmail call
-  when the search's read is still cached. Nothing stored, no AI here (the
-  browser sends one file to the invoice reading). Logs: counts, ms, mailbox
-  id and Google's status word only. No migration, no property.
+- **Factuur zoeken in je mail** (2026-12-10; second round 2026-12-17, spec
+  `work/kosten-ai/SPEC.md` part B; `be.enrosed.inbox.MailInvoiceSearch` +
+  `MailInvoiceResource`, admin). Why the first round missed "Ea Ncode .nl":
+  Odoo cuts names at capitals and the search looked for words no mail holds.
+  - `MailNames` (pure): raw bank names and references in; out domains
+    (`eancode.nl`: pieces of 1-3 letters before a lone `.nl/.be/.com/...` are
+    glued on), glued labels (`eancode`, `eancodenl`, `qpark`, `royalfloraholland`,
+    `floraholland`, `123inkt`, `q8`), phrases, numbers of the references
+    (compact; strong = 6+ chars with 5+ digits or a +++ reference, weak = 4
+    digits; years, dates, times, BIC, IBAN, card groups and postcodes dropped),
+    valid IBANs (mod 97), `written` (a number as the bank writes it) and `shown`.
+    Never a variant: legal forms (Nv, GmbH after "Gmb H" is repaired), bank and
+    card words (the name stops at the first one), towns (Geel, Amsterdam),
+    processors (`PAYPAL *X` = X, `Stichting Mollie Payments` = no name; a domain
+    in its reference counts), `ANTHROPIC* CLAUDE SUB` = anthropic, a word that
+    names many firms (Royal, Partners) alone.
+  - `MailInvoiceFacts` (pure) + `MailInvoiceFactsPass` (scheduled
+    `inbox-invoice-facts`, every 60 s after 120 s, SKIP) + entity
+    `InboxInvoiceFactEntity` (table `inbox_invoice_fact`, migration
+    `docs/migrations/2026-12-17/inbox-invoice-facts-postgresql.sql`, cascade on
+    the attachment): at most 15 PDFs a minute, newest first, one at a time, of
+    incoming mail of the last 200 days that MailSort calls a bill or whose
+    subject/file name holds an invoice word, <= 8 MB, of CONNECTED mailboxes not
+    in sync backoff; Gmail with the sync's patience
+    (`GmailProvider.attachmentInBackground`, `Caller.TICK`), the demo provider as
+    is. `BillText` text -> `|244.00|51.24|` amounts, numbers (4+ digits, compact
+    and digit runs), IBANs, VAT numbers, labelled total. Status READ, EMPTY (no
+    text or nothing found), FAILED, GONE; only READ has facts; none is retried.
+    Gmail RATE_LIMITED/UNAVAILABLE = nothing stored, that mailbox rests this
+    minute. Never the text or file. Off: `enrosed.inbox.invoice-facts.enabled`
+    (`INBOX_INVOICE_FACTS_ENABLED`). A body re-applied by ThreadStore replaces
+    the attachment rows, so their facts are read again.
+  - `MailInvoiceRank` (pure): one mail against one payment. Named SENDER (domain,
+    or label = the sender domain's registered label, containment only at 6+),
+    NAME (from-name words / start, public-domain local part), SUBJECT; numbers
+    (strong anywhere incl. the text; weak only in file/bill_ref/subject and only
+    beside a name); IBAN (file facts or text); amount in the file (facts) or in
+    the mail (subject, snippet, bill_amount, body; without any name only when it
+    is the mail's labelled total or largest amount). Kept: any name/number/IBAN,
+    or the amount within 15 days. Newsletters (List-Unsubscribe) without amount,
+    number or invoice word never; logos/signature pictures never (offeredType).
+    Kind FILE (offered files; also a headers-only mail with attachments whose
+    file list is not known yet: files []), LINK (an invoice link in text or
+    HTML), TEXT (amount in the mail + invoice word or bill). Score: name 40
+    (subject 20), number 60, IBAN 50, amount file 45 / mail 35, conflict -25,
+    PDF 10, invoice word 5, day 10/5/2, newsletter -10. `certain` = (name,
+    number or IBAN) and amount, and (number or within 60 days). Reasons (<= 3):
+    "Factuurnummer staat bij de betaling", "Bedrag staat in de factuur",
+    "Bedrag staat in de mail", "Afzender komt overeen", "Naam komt overeen",
+    "Naam staat in het onderwerp", "IBAN komt overeen", "Rond dezelfde dag".
+  - Review fixes (2026-12-17, `checks/review/findings-mail.md` + `verdicts-mail.md`;
+    these override the bullets above where they differ). Order of evidence: (1) a
+    long number of the bank text in a file (facts or file name), the subject or
+    bill_ref decides; a short one (our customer number at ESTA, "3405") counts
+    only when the bank text has no long one; months/quarters ("12/2026") are
+    weak numbers; card post codes (US94104) and our own VAT/company number and
+    IBAN (company profile) are no numbers. When any mail holds the long number,
+    no other mail is certain (also in /match when that file is used up). (2)
+    Certain on an amount needs the file's labelled total or largest amount (or
+    the text mail's total); an amount only on a line is "Bedrag staat ergens in
+    de factuur", never certain. (3) `MailInvoiceRank.settled`: same evidence,
+    mail on/before the payment day beats a later day (transfers only; a card
+    payment, `Names.cardDay` from "... Mastercard 11-12-2026", keeps the mail
+    nearest the card's day); two equal ones on the same
+    side, nearest more than 3 days off, are both not certain. (4) bill_reminder
+    and a NL/EN/FR/DE word list (herinnering, statement, creditnota, betaling
+    ontvangen, offerte, proforma, Mahnung, avoir...) in subject/file name: never
+    certain, ranked under invoices. (5) /match: lines whose long number stands
+    in a mail first, then the rest, oldest payment first; what is used up is
+    the file (name+size) of the mail, so one mail with two invoices serves two
+    payments; the hit's first file is the one with the number/total. (6) One
+    odd file never stops anything: `safeFactsOf`, per-file catch in the tick,
+    a non-mailbox Gmail refusal (403 about one file, 4xx) stores FAILED; a 5xx or
+    an exception (STUCK) tries the next file of the mailbox: that one reads =
+    the first is FAILED, stuck too = Google is down, rest, nothing stored; the resource answers 502 "De mail kon niet doorzocht
+    worden" and logs only the exception class. Also: candidates are sorted on
+    name/number/IBAN/amount-in-file before the cut at 80; headers-only mail
+    (before the connection) of a named candidate or one Gmail lists gets its
+    conversation read (`InboxChats.readConversation`, 3 / deep 6) and is scored
+    again, mailAsPdf does the same and reads a Gmail-only mail from Gmail
+    (`FoundMail.text`); apple/google are bank words only before "Pay"; a typed
+    `words` name that leaves nothing is searched as typed; a typed number with
+    no name and no amount counts on its own and goes to Gmail.
+  - `GET /api/mail-invoices/status` = `{available}`: a CONNECTED mailbox he
+    sees (the example mailbox, or Gmail with Google configured).
+  - `GET /search`: old `words` (1-4, they count as names), `day`, `before`
+    (0-200, default 120), `after` (0-60, default 45) keep working; new `name`
+    (repeat, first 8, 120 chars), `ref` (repeat, first 8), `amount` (euro, dot,
+    sign dropped), `deep` (default true). 400 when no name, number or amount.
+    Stored pass (always): incoming mail of every visible mailbox (TEAM + own,
+    example mailbox too; threads removed as SPAM not) in the window, newest 6,000
+    light rows + their files and facts, plus ids whose text/subject/snippet LIKE
+    the amount written four ways or a strong number; candidates (<= 80, closest
+    first) get their text (20,000 chars) and, without files, HTML (100,000).
+    Then PDFs never read are read on the spot (budget 3, deep 6, for the whole
+    search): first of the best candidates, then of invoice mails <= 15 days off
+    (the amount-only case); a stored file's facts are stored. Gmail pass (deep
+    and nothing certain): per CONNECTED Gmail mailbox up to three
+    `messages.list` (ids only, 15 each, no `has:attachment`, `-in:chats
+    -in:sent`, window as above): strong numbers as written, the name
+    `{from:domain "domain" label "phrase"}`, the amount both ways; union, at most
+    15 mails read (`GmailProvider.foundMail`, format=full, person patience,
+    snippet + List-Unsubscribe), a stored mail with known files is not read; no
+    new Gmail call after 15 s. A failing mailbox counts in `skipped`; the search
+    itself no longer fails with 429/502. Answer `{available, hits[<= 8],
+    skipped, searchedFor, deep}`; certain first, then score, then day; the same
+    Message-ID once. Hit = old fields + `kind`, `reasons`, `certain`; FileHit +
+    `attachmentId` (stored files). TEXT: one file `partId "mail"`; LINK: files
+    []; a legacy call (only `words`) gets no LINK hits. `gmailUrl` only for
+    Gmail mailboxes.
+  - `POST /match` `{lines:[{id, day, amount, names, refs}]}` (<= 150, else
+    400): stored mail only (no Gmail, no file read), window of all lines, newest
+    8,000; per line the mails with a name, a strong number or the IBAN (40
+    closest), texts of at most 400 mails, only certain hits, greedy best pair
+    first so one invoice serves one line -> `{available, matches:[{lineId,
+    hit}]}`. Measured locally: 150 lines x 5,100 mails 1.6 s.
+  - `GET /file`: old `mailboxId&messageId&partId` (Gmail, CONNECTED, visible);
+    `attachmentId=` (stored file through `InboxService.attachment`: visibility
+    as the inbox, any provider incl. the example mailbox); `partId=mail` with
+    mailboxId + messageId: `MailAsPdf` (PDFBox, DejaVu Sans, A4, Van/Aan/Datum/
+    Onderwerp + body text, <= 20 pages, escaped text only). Not visible = 404.
+  - Log: counts, ms, mailbox ids, Google status words only (never names,
+    amounts, numbers, addresses, subjects, file names). Checked locally with
+    `work/kosten-ai/run/fake-google.mjs` (Gmail list/get/attachments + token)
+    and the data of `work/kosten-ai/checks/be-mail/seed.mjs`.
 - **AI in de ERP** (2026-12-11, package `be.enrosed.assistant`, admin, under
   `/api/erp-ai`; spec `work/invoice-ai/SPEC4-erp-ai.md`): `GET /status` =
   `{available}`. `POST /question` `{question (<= 300), today, customers
@@ -2469,6 +2679,27 @@ the ERP (`cash-forecast.ts`); the backend stores the choices and the facts it ne
   that endpoint). There is no 24-argument constructor: every copy names the due date and must carry the stored one
   (update, validated, paymentState for every payment write and markPaid, the imported update, the entity); new costs
   of the recurring job, the Odoo import and the bank registration start without one.
+- **Supplier and payment reference on a cost** (2026-12-17, kosten-ai round; migration
+  `2026-12-17/cost-supplier-postgresql.sql`): `company_cost.supplier_id` (bigint, FK to `supplier` ON DELETE SET NULL,
+  partial index) and `company_cost.payment_reference` (varchar 140), `CompanyCost.supplierId` / `paymentReference`, the
+  26th and 27th components, both `@JsonInclude(NON_NULL)` so a cost without them serialises as before (bank registration
+  hash: a retry of a request made before this round still answers the same; checked with the old and the new jar). A
+  supplier link is for an invoice WITHOUT a container (local goods, packaging, a forwarder's own bill); a container
+  invoice stays a `purchase_invoice` and never becomes a cost. POST: `supplierId` 0 or absent = none, `paymentReference`
+  stripped, "" = none, over 140 refused ("De betaalreferentie is maximaal 140 tekens"). PUT: absent (old web bundles,
+  both phone apps) keeps the stored value, `supplierId: 0` and `paymentReference: ""` take it off. A new supplierId that
+  does not exist (or ≤ 0) is refused, "Deze leverancier bestaat niet meer" (create, PUT when it changes, and through
+  `costs.create` the bank registration); keeping the stored id is never re-checked. On an Odoo-imported cost both stay
+  editable (not source facts). Every copy names both: there are TWELVE `new CompanyCost(` sites (the map said 11; the
+  fully qualified one in `BankStatementService` "Verschil boeken" was missed): update, setDueDate, paymentState, validated,
+  the imported update (twice), createImported, the entity, `BankCostRegistrationService.unpaid` (carries the request's
+  values as sent), `RecurringCostService.costFor`, `TicaSettlementService`, `BankStatementService` difference (null, null).
+  `GET /api/costs?supplierId=` lists one supplier's costs (with `from`/`to`); `GET /api/suppliers/{id}/usage` answers
+  `{products, costs}`. Deleting a supplier: `SupplierService.delete` first calls `CompanyCostService.unlinkSupplier`
+  (the dev H2 database has no foreign key), the costs stay. Category `GOEDEREN` is ordinary free text (ERP AI label added).
+- **Rate check on a total entered incl.** (`inclusiveChecked`): VAT may differ from excl. x rate by € 0,02 plus excl. x
+  0.00005, the rounding of a rate stored with two decimals. An invoice that mixes 6 % and 21 % is stored with its
+  effective rate (also when that happens to round to a whole one). `vatPct` is rounded to two decimals before the check.
 - **"Boeken als"** (`BankLineClassificationService`, POST/DELETE `/api/bank-statements/{id}/classification`, six
   nullable plain-text columns on `bank_statement_line`): INTERNAL_TRANSFER (optionally with the other leg: another own
   account by canonical key, the exact opposite amount, within five days, free; the two legs point at each other and
@@ -3999,7 +4230,8 @@ the Factureren figures and notes come in later stages on top of it.
   veiling € p; externe kost € c; resultaat − € r; onze waarde € v", since review round 2 no longer the
   settlement's own `plan.detail()`; own: "<product>: 36 rozen; netto; kost; resultaat; onze waarde"). The manual
   Veilingafrekening keeps its texts (`ReportTexts` null). Every amount in these notes (and in the bell,
-  push, activity and preview warning texts) comes from `PartnerSaleTexts.euro` / `unitEuro`: below zero
+  push, activity and preview warning texts) comes from `PartnerSaleTexts.euro` / `unitEuro` (both two
+  decimals, the size rounded up, since 2026-12-18): below zero
   "− € 220,29" (U+2212 before the euro sign, the frontend's `signedEur` and the staff screens), never
   "€ -220,29"; no-break spaces between sign, € and number keep an amount on one line (review round 2;
   DejaVu Sans, the PDF font, has both characters).

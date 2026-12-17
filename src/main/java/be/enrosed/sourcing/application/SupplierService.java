@@ -33,6 +33,9 @@ public class SupplierService {
     /* Who makes what since several suppliers per product; pure unit tests run without, counting product cards. */
     @Inject
     Instance<be.enrosed.catalog.application.ProductSupplierService> productSuppliers;
+    /* Costs may name a supplier: they stay when it goes, without the link. Absent in the unit tests. */
+    @Inject
+    Instance<be.enrosed.finance.application.CompanyCostService> costs;
 
     public SupplierService(SourcingRepositories.Suppliers suppliers, ProductRepository products) {
         this.suppliers = suppliers;
@@ -92,8 +95,15 @@ public class SupplierService {
         if (purchaseOrders != null && purchaseOrders.isResolvable()
                 && purchaseOrders.get().referencesSupplierIncludingDeleted(id))
             throw new BusinessRuleException("Deze leverancier heeft inkooporders, mogelijk in de prullenbak, en kan niet worden verwijderd");
+        /* PostgreSQL's foreign key sets the link to null by itself; the dev database has none, so the code does it on both. */
+        if (costs != null && costs.isResolvable()) costs.get().unlinkSupplier(id);
         suppliers.deleteById(id);
         recordActivity(ActivityLogService.ACTION_DELETED, supplier, "Leverancier verwijderd");
+    }
+
+    /** Company costs linked to this supplier (invoices without a container). */
+    public long costCount(long supplierId) {
+        return costs != null && costs.isResolvable() ? costs.get().countBySupplier(supplierId) : 0;
     }
 
     /** Products this supplier makes: its rows (active and inactive) of existing products plus legacy products. */

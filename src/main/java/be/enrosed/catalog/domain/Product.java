@@ -274,13 +274,27 @@ public record Product(
         return calculateSalesPriceEur(fixedSalesPriceEur, landedCostEur, markupPct);
     }
 
-    /** Shared by the ERP product and its public projections; imported price observations are historical only. */
+    /**
+     * Shared by the ERP product and its public projections; imported price observations are historical only.
+     * Rounded up to the cent (the owner's rule of 2026-12-17), never half up.
+     */
     public static BigDecimal calculateSalesPriceEur(
             BigDecimal fixedSalesPriceEur, BigDecimal landedCostEur, BigDecimal markupPct) {
         BigDecimal price = fixedSalesPriceEur != null && fixedSalesPriceEur.signum() > 0
                 ? fixedSalesPriceEur
-                : Money.addPercent(landedCostEur, markupPct);
-        return price.setScale(2, RoundingMode.HALF_UP);
+                : costPlusMarkup(landedCostEur, markupPct);
+        return price.setScale(2, RoundingMode.CEILING);
+    }
+
+    /**
+     * Cost + markup, exact and rounded up to the cent: 1.2301 + 0 % is 1.24, an exact 2.50 stays 2.50.
+     * Worked out without a division, so no rounding speck can push an exact price a cent higher.
+     * Every sales price the ERP calculates from a cost goes through here.
+     */
+    public static BigDecimal costPlusMarkup(BigDecimal costEur, BigDecimal markupPct) {
+        BigDecimal cost = Money.nz(costEur);
+        BigDecimal factor = Money.HUNDRED.add(Money.nz(markupPct));
+        return cost.multiply(factor).movePointLeft(2).setScale(2, RoundingMode.CEILING);
     }
 
     /**
