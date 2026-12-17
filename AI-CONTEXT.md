@@ -6195,6 +6195,11 @@ zodat onze leverancier deze kan printen en plakken".
   for shared designs. For measured cartons the SVG and guide specify the same print size below the tape.
   A new model without a master can use a photo trace marked for review. A missing photo is never substituted
   with one of another colour.
+- **Carton branding**: The selected illustration style (A) uses the Enrosed rose in place of the O.
+  The display wordmark is the single-ink contour of `catalog-assets/logo-gold-print.png`, including LONDON.
+  Narrow ribbons and the guide header use the compact wordmark from `seed-images/logo.png`.
+  Keep the logo as geometry in the illustration's even-odd path: the kraft paper shows through dark trays.
+  No label-printer layout or product photo changes.
 - **Saved artwork**: `carton_artwork` stores one set of images per product, with cascading delete. First export
   writes the preview, sketch and document photo rendition. A SHA-256 fingerprint covers label content,
   dimensions, immutable photo key, SVG and layout version. Bump that version when changing the preview layout.

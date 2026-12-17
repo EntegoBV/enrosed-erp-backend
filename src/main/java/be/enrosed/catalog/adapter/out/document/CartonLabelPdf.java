@@ -182,6 +182,7 @@ public class CartonLabelPdf {
     private byte[] pdf(List<Label> labels, LoadAssets load) throws IOException {
         try (PDDocument doc = new PDDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Fonts fonts = fonts(doc, true);
+            PDImageXObject logo = load == null ? null : wordmark(doc);
             for (Label label : labels) {
                 if (load == null) {
                     try (var cs = page(doc, new PDRectangle(LABEL_W * MM, LABEL_H * MM))) {
@@ -195,9 +196,11 @@ public class CartonLabelPdf {
                 var box = PDImageXObject.createFromByteArray(doc, assets.boxPng(), "Carton");
                 var photo = assets.photoJpeg() == null ? null : JPEGFactory.createFromByteArray(doc, assets.photoJpeg());
                 try (var cs = page(doc, PDRectangle.A4)) {
+                    header(cs, fonts, label, logo, "OUTER CARTON    /    PLACEMENT     1   OF   2");
                     placement(cs, fonts, label, box, sketch, print.drawing().svg() == null);
                 }
                 try (var cs = page(doc, PDRectangle.A4)) {
+                    header(cs, fonts, label, logo, "OUTER CARTON    /    ARTWORK     2   OF   2");
                     originals(cs, fonts, label, photo, sketch, size(label, assets));
                 }
             }
@@ -284,8 +287,17 @@ public class CartonLabelPdf {
 
     /* ---- two consecutive A4 pages per article ---- */
 
-    private static void header(PDPageContentStream cs, Fonts f, Label label, String title) throws IOException {
-        text(cs, f.bold, 3.8f, ROSE, "ENROSED", 15, 280);
+    /** Reuse one black rose wordmark on every page of the guide. The label itself stays unchanged. */
+    private static PDImageXObject wordmark(PDDocument doc) throws IOException {
+        try (InputStream source = CartonLabelPdf.class.getResourceAsStream("/seed-images/logo.png")) {
+            if (source == null) throw new IOException("Missing Enrosed wordmark");
+            return CartonDrawing.proof(doc, source.readAllBytes());
+        }
+    }
+
+    private static void header(PDPageContentStream cs, Fonts f, Label label, PDImageXObject logo, String title)
+            throws IOException {
+        contain(cs, logo, 15, 279, 31, 5.3f);
         right(cs, f.bold, 3, ROSE, title, 195, 280);
         stroke(cs, ROSE, 0.4f, 15, 275, 195, 275);
         text(cs, f.bold, fit(f.bold, label.sku(), 8.3f, 180), INK, label.sku(), 15, 263);
@@ -304,7 +316,6 @@ public class CartonLabelPdf {
 
     private static void placement(PDPageContentStream cs, Fonts f, Label label, PDImageXObject box,
                                   PDImageXObject sketch, boolean traced) throws IOException {
-        header(cs, f, label, "OUTER CARTON    /    PLACEMENT     1   OF   2");
         facts(cs, f, label, 15, 242);
         stroke(cs, LINE, .25f, 15, 231, 195, 231);
         contain(cs, box, 24, 112, 162, 115);
@@ -339,7 +350,6 @@ public class CartonLabelPdf {
 
     private static void originals(PDPageContentStream cs, Fonts f, Label label,
                                   PDImageXObject photo, PDImageXObject sketch, PrintSize size) throws IOException {
-        header(cs, f, label, "OUTER CARTON    /    ARTWORK     2   OF   2");
         stroke(cs, LINE, .25f, 15, 246, 195, 246);
         text(cs, f.bold, 3.15f, ROSE, "PRODUCT PHOTO", 15, 237);
         text(cs, f.bold, 3.15f, ROSE, "SIDE PANEL ARTWORK", 111, 237);
