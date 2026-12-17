@@ -6240,3 +6240,10 @@ as the edited lines and VOORRAAD_GECORRIGEERD. A return on the same invoice
 restores its own takes only. Net those returns against the original takes for
 cost and batch detail. A credit note has a separate id and is never netted
 against the original invoice here.
+
+### Purchase inspection sheets (2026-12-17)
+
+The price-free inspection brief links variant photos, supplier references A and
+carton references C. `PurchaseCartonSheets` places the same artwork and full-size
+labels in supplier V2 and the inspection PDF before the final signature page.
+See docs/purchase-inspection-export.md for independent options and missing data.

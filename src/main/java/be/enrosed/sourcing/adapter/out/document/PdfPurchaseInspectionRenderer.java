@@ -1,15 +1,19 @@
 package be.enrosed.sourcing.adapter.out.document;
 
+import be.enrosed.catalog.adapter.out.document.CartonLabelPdf;
+import be.enrosed.catalog.adapter.out.document.CatalogPdfFonts;
 import be.enrosed.catalog.adapter.out.document.PdfImageEncoder;
+import be.enrosed.catalog.application.CartonBarcodeService;
 import be.enrosed.catalog.application.ProductService;
 import be.enrosed.catalog.application.ProductSupplierAgreementPhotoService;
 import be.enrosed.catalog.application.ProductSupplierAgreementService;
 import be.enrosed.catalog.domain.Dimensions;
+import be.enrosed.catalog.domain.OrderSteps;
 import be.enrosed.catalog.domain.Product;
 import be.enrosed.shared.Brand;
 import be.enrosed.shared.Language;
 import be.enrosed.shared.NotFoundException;
-import be.enrosed.shared.PdfFonts;
+import be.enrosed.shared.PurchaseInspectionText;
 import be.enrosed.sourcing.domain.PurchaseOrder;
 import be.enrosed.sourcing.domain.PurchaseOrderLine;
 import be.enrosed.sourcing.domain.Supplier;
@@ -37,19 +41,21 @@ public class PdfPurchaseInspectionRenderer {
     private static final Logger LOG = Logger.getLogger(PdfPurchaseInspectionRenderer.class);
     private final Template template;
     private final Brand brand;
-    private final PdfFonts fonts;
+    private final CatalogPdfFonts fonts;
+    private final CartonBarcodeService cartonBarcodes;
     private final ProductService products;
     private final ProductSupplierAgreementService agreements;
     private final ProductSupplierAgreementPhotoService agreementPhotos;
     private final PdfImageEncoder images;
 
     public PdfPurchaseInspectionRenderer(@Location("purchase-inspection.html") Template template,
-            Brand brand, PdfFonts fonts, ProductService products,
+            Brand brand, CatalogPdfFonts fonts, CartonBarcodeService cartonBarcodes, ProductService products,
             ProductSupplierAgreementService agreements,
             ProductSupplierAgreementPhotoService agreementPhotos, PdfImageEncoder images) {
         this.template = template;
         this.brand = brand;
         this.fonts = fonts;
+        this.cartonBarcodes = cartonBarcodes;
         this.products = products;
         this.agreements = agreements;
         this.agreementPhotos = agreementPhotos;
@@ -64,7 +70,8 @@ public class PdfPurchaseInspectionRenderer {
         return Language.valueOf(normalized);
     }
 
-    public record Options(Language language, boolean includePhotos, boolean includeSupplierAgreements) {
+    public record Options(Language language, boolean includePhotos, boolean includeSupplierAgreements,
+                          boolean includeCartonSheets) {
         public Options {
             language = PdfPurchaseInspectionRenderer.language(language == null ? null : language.name());
         }
@@ -73,31 +80,39 @@ public class PdfPurchaseInspectionRenderer {
     public record Fact(String label, String value) {}
     public record InspectionLine(int position, Long lineId, Long productId, String sku, String name,
             String colour, String variantSize, int ordered, String piecesPerCarton, String cartons,
-            String photo, List<Fact> facts, String agreementReference) {}
+            String photo, List<Fact> facts, String agreementReference, String cartonReference, boolean display) {}
     public record ReferencePhoto(int position, String caption, String dataUri) {}
     public record Agreement(String reference, List<String> appliesTo, List<String> paragraphs,
             List<ReferencePhoto> photos) {}
     public record Brief(String number, String generatedOn, List<Fact> shipment,
             String supplierName, List<String> supplierAddress, List<Fact> supplierContact,
-            List<InspectionLine> lines, List<Agreement> agreements, long orderedPieces) {}
+            List<InspectionLine> lines, List<Agreement> agreements, long orderedPieces,
+            long orderedDisplays, String totalCartons) {}
 
     public PdfPurchaseRenderer.Document render(PurchaseOrder order, Supplier supplier, Options options) {
-        Brief brief = prepare(order, supplier, options);
-        String html = template.data("brief", brief).data("t", labels(options.language()))
+        Map<String, CartonLabelPdf.Label> sheets = new LinkedHashMap<>();
+        Brief brief = prepare(order, supplier, options, sheets);
+        String html = template.data("brief", brief).data("t", PurchaseInspectionText.of(options.language()))
+                .data("includePhotos", options.includePhotos())
+                .data("cartonReferences", List.copyOf(sheets.keySet()))
                 .data("logo", brand.logoDataUri()).data("language", options.language().code()).render();
         String number = order.number() == null ? String.valueOf(order.id()) : order.number();
         String filename = "inspection-" + number.replaceAll("[^\\p{L}\\p{N}._-]", "-")
                 + "-" + options.language().code() + ".pdf";
-        return new PdfPurchaseRenderer.Document(filename, fonts.render(html), "application/pdf");
+        byte[] pdf = PurchaseCartonSheets.render(html, fonts, cartonBarcodes, sheets);
+        return new PdfPurchaseRenderer.Document(filename, pdf, "application/pdf");
     }
 
-    Brief prepare(PurchaseOrder order, Supplier supplier, Options options) {
-        Map<String, String> t = labels(options.language());
+    private Brief prepare(PurchaseOrder order, Supplier supplier, Options options,
+                          Map<String, CartonLabelPdf.Label> sheets) {
+        Map<String, String> t = PurchaseInspectionText.of(options.language());
         Map<Long, Product> byId = new HashMap<>();
         Map<String, String> photoCache = new HashMap<>();
         Map<Long, ProductSupplierAgreementService.ResolvedAgreement> resolved = new HashMap<>();
         Map<String, Group> groups = new LinkedHashMap<>();
         List<InspectionLine> lines = new ArrayList<>();
+        long totalCartons = 0;
+        boolean packingKnown = true;
         for (PurchaseOrderLine line : order.lines()) {
             if (line == null) continue;
             int position = lines.size() + 1;
@@ -120,10 +135,14 @@ public class PdfPurchaseInspectionRenderer {
                     reference = group.reference;
                 }
             }
-            Integer packing = product != null && product.carton() != null
-                    && product.carton().piecesPerCarton() > 0 ? product.carton().piecesPerCarton() : null;
             int ordered = line.ordered();
-            String cartons = packing == null ? "-" : Long.toString((ordered + (long) packing - 1) / packing);
+            var carton = product == null ? null : product.carton();
+            int packing = OrderSteps.knownPiecesPerCarton(carton);
+            long count = packing == 0 ? 0 : (ordered + (long) packing - 1) / packing;
+            if (packing == 0) packingKnown = false;
+            totalCartons += count;
+            String cartonReference = options.includeCartonSheets()
+                    ? PurchaseCartonSheets.add(sheets, cartonBarcodes, product, ordered, position) : null;
             List<Fact> facts = new ArrayList<>();
             facts.add(new Fact(t.get("productDimensions"), dimensions(product == null ? null : product.dimensions())));
             facts.add(new Fact(t.get("productBarcode"), value(productBarcode(product))));
@@ -136,18 +155,20 @@ public class PdfPurchaseInspectionRenderer {
             facts.add(new Fact(t.get("packagingBarcode"), value(packaging == null ? null : packaging.barcode())));
             facts.add(new Fact(t.get("packagingPieces"), packaging == null || !packaging.isPresent()
                     || packaging.piecesPerUnit() == null ? "-" : packaging.piecesPerUnit().toString()));
-            var carton = product == null ? null : product.carton();
             facts.add(new Fact(t.get("cartonDimensions"), dimensions(carton == null ? null : carton.dimensions())));
             facts.add(new Fact(t.get("cartonWeight"), carton == null || carton.weightKg() == null
                     || carton.weightKg().signum() <= 0 ? "-" : decimal(carton.weightKg()) + " kg"));
-            facts.add(new Fact(t.get("cartonBarcode"), value(product == null || product.barcodes() == null ? null : product.barcodes().outer())));
+            String outer = product == null || product.barcodes() == null ? null : product.barcodes().outer();
+            facts.add(new Fact(t.get("cartonBarcode"), options.includeCartonSheets() && cartonReference == null
+                    ? t.get("cartonPending") : value(outer)));
             lines.add(new InspectionLine(position, line.id(), line.productId(),
                     value(product == null ? null : product.sku()),
                     product == null ? t.get("missingProduct") + " #" + line.productId() : value(product.nameIn(options.language())),
                     value(product == null ? null : product.colourIn(options.language())),
                     value(product == null ? null : product.variantSize()), ordered,
-                    packing == null ? "-" : packing.toString(), cartons,
-                    options.includePhotos() ? photo(product, photoCache) : null, List.copyOf(facts), reference));
+                    packing == 0 ? "-" : Integer.toString(packing), packing == 0 ? "-" : Long.toString(count),
+                    options.includePhotos() ? photo(product, photoCache) : null, List.copyOf(facts), reference,
+                    cartonReference, packaging != null && packaging.soldAsDisplay()));
         }
         List<Agreement> preparedAgreements = new ArrayList<>();
         for (Group group : groups.values()) {
@@ -181,7 +202,9 @@ public class PdfPurchaseInspectionRenderer {
                         new Fact(t.get("email"), value(supplier == null ? null : supplier.email())),
                         new Fact(t.get("phone"), value(supplier == null ? null : supplier.phone()))),
                 List.copyOf(lines), List.copyOf(preparedAgreements),
-                lines.stream().mapToLong(InspectionLine::ordered).sum());
+                lines.stream().filter(line -> !line.display()).mapToLong(InspectionLine::ordered).sum(),
+                lines.stream().filter(InspectionLine::display).mapToLong(InspectionLine::ordered).sum(),
+                packingKnown && !lines.isEmpty() ? Long.toString(totalCartons) : "-");
     }
 
     private static final class Group {
@@ -195,16 +218,31 @@ public class PdfPurchaseInspectionRenderer {
     }
 
     private String photo(Product product, Map<String, String> cache) {
-        var photo = product == null ? null : product.primaryPhoto();
-        if (photo == null || photo.storageKey() == null) return null;
-        return cache.computeIfAbsent(photo.storageKey(), key -> {
-            try (InputStream data = products.photoData(key)) {
-                return images.encodeContained(data.readAllBytes(), 700, 700, Color.WHITE);
-            } catch (Exception failure) {
-                LOG.warnf("Inspection product image unavailable for product %d", product.id());
-                return null;
-            }
-        });
+        if (product == null) return null;
+        // Match the carton artwork. If the selected file is missing, try only this variant's own photos.
+        var selected = product.photoForSalesDocument();
+        if (selected == null) return null;
+        String image = photo(selected.storageKey(), product.id(), cache);
+        if (image != null) return image;
+        for (var candidate : product.photos()) {
+            if (candidate.inherited() || Objects.equals(candidate.storageKey(), selected.storageKey())) continue;
+            image = photo(candidate.storageKey(), product.id(), cache);
+            if (image != null) return image;
+        }
+        return null;
+    }
+
+    private String photo(String key, Long productId, Map<String, String> cache) {
+        if (key == null || key.isBlank()) return null;
+        if (cache.containsKey(key)) return cache.get(key);
+        String image = null;
+        try (InputStream data = products.photoData(key)) {
+            image = images.encodeContained(data.readAllBytes(), 700, 700, Color.WHITE);
+        } catch (Exception failure) {
+            LOG.warnf("Inspection product image unavailable for product %d", productId);
+        }
+        cache.put(key, image);
+        return image;
     }
 
     static List<String> paragraphs(String text) {
@@ -251,70 +289,4 @@ public class PdfPurchaseInspectionRenderer {
     private static String date(LocalDate value) { return value == null ? "-" : value.toString(); }
     private static String value(String value) { return value == null || value.isBlank() ? "-" : wrapTokens(value.strip()); }
     private static String wrapTokens(String text) { return text.replaceAll("(\\S{32})(?=\\S)", "$1\u200b"); }
-
-    static Map<String, String> labels(Language language) {
-        boolean nl = language == Language.NL;
-        Map<String, String> t = new LinkedHashMap<>();
-        String[][] rows = {
-                {"title", "Pre-shipment inspection", "Inspectie vóór verzending"},
-                {"subtitle", "Inspection brief & blank worksheet", "Inspectiebrief en invulformulier"},
-                {"draft", "To be completed by the inspector. No results or approval have been recorded.", "In te vullen door de inspecteur. Er zijn geen resultaten of goedkeuring vastgelegd."},
-                {"reference", "Purchase order", "Inkooporder"}, {"generated", "Prepared", "Opgesteld"},
-                {"supplier", "Supplier / factory contact", "Leverancier / fabriekscontact"},
-                {"factoryNote", "Confirm the actual inspection location with the supplier.", "Bevestig de daadwerkelijke inspectielocatie met de leverancier."},
-                {"shipment", "Shipment reference", "Zendingsgegevens"},
-                {"orderDate", "Order date", "Orderdatum"}, {"container", "Container type", "Containertype"},
-                {"departure", "Port of loading", "Vertrekhaven"}, {"destination", "Port of discharge", "Aankomsthaven"},
-                {"shipped", "Recorded departure", "Vastgelegd vertrek"}, {"arrival", "Expected arrival", "Verwachte aankomst"},
-                {"tracking", "Container / shipment reference", "Container- / zendingsreferentie"},
-                {"contact", "Contact", "Contact"}, {"email", "Email", "E-mail"}, {"phone", "Phone", "Telefoon"},
-                {"manifest", "Ordered assortment", "Besteld assortiment"}, {"line", "Line", "Regel"},
-                {"product", "Product / variant", "Product / variant"}, {"colour", "Colour", "Kleur"},
-                {"sizeLabel", "Size option", "Maatvariant"}, {"ordered", "Ordered pcs", "Besteld (st)"},
-                {"packing", "Pcs / carton", "St / omdoos"}, {"cartons", "Cartons*", "Omdozen*"},
-                {"total", "Total ordered pieces", "Totaal bestelde stuks"},
-                {"baseline", "Order quantities use the original placed-order quantity when recorded. Specifications and reference images reflect the current product records; confirm them against approved samples.", "Aantallen volgen de oorspronkelijke bestelhoeveelheid waar vastgelegd. Specificaties en referentiefoto's komen uit de huidige productgegevens; vergelijk ze met goedgekeurde monsters."},
-                {"unknown", "- = not recorded. * Cartons are calculated from ordered pieces and the recorded carton capacity; count the actual packed cartons, including partial cartons.", "- = niet vastgelegd. * Omdozen zijn berekend uit bestelde stuks en de vastgelegde doosinhoud; tel de werkelijk verpakte omdozen, inclusief deeldozen."},
-                {"details", "Product checks", "Productcontroles"}, {"photo", "Product reference", "Productreferentie"},
-                {"noPhoto", "Reference image not included or unavailable", "Referentiefoto niet toegevoegd of niet beschikbaar"},
-                {"productDimensions", "Product W × D × H", "Product B × D × H"},
-                {"productBarcode", "Product barcode", "Productbarcode"}, {"innerBarcode", "Inner barcode", "Binnenbarcode"},
-                {"presentation", "Presentation packaging", "Presentatieverpakking"},
-                {"packagingBarcode", "Packaging barcode", "Verpakkingsbarcode"}, {"packagingPieces", "Pcs / presentation unit", "St / presentatie-eenheid"},
-                {"cartonDimensions", "Outer carton W × D × H", "Omdoos B × D × H"},
-                {"cartonWeight", "Recorded carton weight", "Vastgelegd doosgewicht"}, {"cartonBarcode", "Outer carton barcode", "Omdoosbarcode"},
-                {"missingProduct", "Product record unavailable", "Productgegevens niet beschikbaar"},
-                {"agreement", "Supplier instruction", "Leveranciersafspraak"},
-                {"sampled", "Actual sampled pcs", "Werkelijk onderzochte stuks"}, {"packed", "Actual packed pcs / cartons", "Werkelijk verpakt st / dozen"},
-                {"measured", "Measured dimensions / weight", "Gemeten afmetingen / gewicht"},
-                {"defects", "Defective pcs / defect references", "Stuks met gebreken / gebrekreferenties"},
-                {"photoRefs", "Inspection photo references", "Fotoverwijzingen inspectie"},
-                {"observations", "Findings / differences from the reference", "Bevindingen / afwijkingen van de referentie"},
-                {"agreements", "Linked supplier instructions", "Gekoppelde leveranciersafspraken"},
-                {"agreementLead", "Each instruction is included once for the order lines listed below. Supplier wording and image captions are reproduced as recorded.", "Elke afspraak staat eenmaal bij de hieronder genoemde orderregels. Leverancierstekst en fotobijschriften zijn overgenomen zoals vastgelegd."},
-                {"appliesTo", "Applies to", "Van toepassing op"}, {"imageReference", "Reference image", "Referentiefoto"},
-                {"missingReference", "Image unavailable - obtain this reference before checking it.", "Foto niet beschikbaar - vraag deze referentie op vóór de controle."},
-                {"checklist", "Inspection record", "Inspectieverslag"},
-                {"method", "Record the sampling method and sample size actually used. No sampling standard, acceptance limit or result is prescribed by this worksheet.", "Noteer de werkelijk gebruikte steekproefmethode en omvang. Dit formulier schrijft geen steekproefnorm, acceptatiegrens of uitkomst voor."},
-                {"inspector", "Inspector / inspection company", "Inspecteur / inspectiebedrijf"},
-                {"inspectionDate", "Inspection date / location", "Inspectiedatum / locatie"},
-                {"sampling", "Sampling method / selection / actual sample size", "Steekproefmethode / selectie / werkelijk aantal"},
-                {"check", "Check", "Controle"}, {"result", "Result / evidence / not checked", "Resultaat / bewijs / niet gecontroleerd"},
-                {"identityCheck", "Product identity, colour and size vs approved reference", "Productidentiteit, kleur en maat versus goedgekeurde referentie"},
-                {"quantityCheck", "Piece counts, carton counts and assortment", "Stuks, omdozen en assortimentsverdeling"},
-                {"qualityCheck", "Appearance, damage, finish and assembly", "Uiterlijk, beschadiging, afwerking en montage"},
-                {"functionCheck", "Function / lighting where applicable", "Werking / verlichting waar van toepassing"},
-                {"packingCheck", "Protection, packaging and carton condition", "Bescherming, verpakking en staat van omdozen"},
-                {"labelsCheck", "SKU, barcode readability and carton markings", "SKU, leesbaarheid barcodes en doosmarkeringen"},
-                {"instructionCheck", "Linked supplier instructions and reference photos", "Gekoppelde leveranciersafspraken en referentiefoto's"},
-                {"defectLog", "Defect and evidence log", "Gebreken- en bewijsregistratie"},
-                {"defectDetail", "Line / defect / affected pcs / image reference", "Regel / gebrek / betreffende stuks / fotoreferentie"},
-                {"conclusion", "Inspector conclusion / corrective action / follow-up", "Conclusie inspecteur / herstelactie / opvolging"},
-                {"signature", "Inspector name / signature / date", "Naam / handtekening / datum inspecteur"},
-                {"acknowledgement", "Supplier representative / acknowledgement / date", "Leveranciersvertegenwoordiger / kennisname / datum"},
-                {"footer", "Blank inspection worksheet - complete from actual observations", "Blanco inspectieformulier - vul in op basis van werkelijke waarnemingen"}
-        };
-        for (String[] row : rows) t.put(row[0], row[nl ? 2 : 1]);
-        return Map.copyOf(t);
-    }
 }

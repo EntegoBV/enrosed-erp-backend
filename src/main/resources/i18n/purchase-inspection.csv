@@ -1,0 +1,82 @@
+﻿key;en;nl
+title;Pre-shipment inspection;Inspectie vóór verzending
+subtitle;Inspection brief & blank worksheet;Inspectiebrief en invulformulier
+draft;To be completed by the inspector. No results or approval have been recorded.;In te vullen door de inspecteur. Er zijn geen resultaten of goedkeuring vastgelegd.
+reference;Purchase order;Inkooporder
+generated;Prepared;Opgesteld
+supplier;Supplier / factory contact;Leverancier / fabriekscontact
+factoryNote;Confirm the actual inspection location with the supplier.;Bevestig de daadwerkelijke inspectielocatie met de leverancier.
+shipment;Shipment reference;Zendingsgegevens
+orderDate;Order date;Orderdatum
+container;Container type;Containertype
+departure;Port of loading;Vertrekhaven
+destination;Port of discharge;Aankomsthaven
+shipped;Recorded departure;Vastgelegd vertrek
+arrival;Expected arrival;Verwachte aankomst
+tracking;Container / shipment reference;Container- / zendingsreferentie
+contact;Contact;Contact
+email;Email;E-mail
+phone;Phone;Telefoon
+manifest;Ordered assortment;Besteld assortiment
+line;Line;Regel
+product;Product / variant;Product / variant
+colour;Colour;Kleur
+sizeLabel;Size option;Maatvariant
+ordered;Ordered;Besteld
+packing;Per carton;Per omdoos
+cartons;Cartons*;Omdozen*
+total;Total ordered pieces;Totaal bestelde stuks
+baseline;"Order quantities use the original placed-order quantity when recorded. Specifications and reference images reflect the current product records; confirm them against approved samples.";"Aantallen volgen de oorspronkelijke bestelhoeveelheid waar vastgelegd. Specificaties en referentiefoto's komen uit de huidige productgegevens; vergelijk ze met goedgekeurde monsters."
+unknown;- = not recorded. * Cartons are calculated from ordered units and carton capacity. Count all packed cartons, including partial cartons.;- = niet vastgelegd. * Omdozen zijn berekend uit de bestelde eenheden en de doosinhoud. Tel alle verpakte omdozen, inclusief deeldozen.
+details;Product checks;Productcontroles
+photo;Product reference;Productreferentie
+noPhoto;Reference image not included or unavailable;Referentiefoto niet toegevoegd of niet beschikbaar
+productDimensions;Product W × D × H;Product B × D × H
+productBarcode;Product barcode;Productbarcode
+innerBarcode;Inner barcode;Binnenbarcode
+presentation;Presentation packaging;Presentatieverpakking
+packagingBarcode;Packaging barcode;Verpakkingsbarcode
+packagingPieces;Pcs / presentation unit;St / presentatie-eenheid
+cartonDimensions;Outer carton W × D × H;Omdoos B × D × H
+cartonWeight;Recorded carton weight;Vastgelegd doosgewicht
+cartonBarcode;Outer carton barcode;Omdoosbarcode
+missingProduct;Product record unavailable;Productgegevens niet beschikbaar
+agreement;Supplier instruction;Leveranciersafspraak
+sampled;Actual sampled pcs;Werkelijk onderzochte stuks
+packed;Actual packed pcs / cartons;Werkelijk verpakt st / dozen
+measured;Measured dimensions / weight;Gemeten afmetingen / gewicht
+defects;Defective pcs / defect references;Stuks met gebreken / gebrekreferenties
+photoRefs;Inspection photo references;Fotoverwijzingen inspectie
+observations;Findings / differences from the reference;Bevindingen / afwijkingen van de referentie
+agreements;Linked supplier instructions;Gekoppelde leveranciersafspraken
+agreementLead;Each instruction is included once for the order lines listed below. Supplier wording and image captions are reproduced as recorded.;Elke afspraak staat eenmaal bij de hieronder genoemde orderregels. Leverancierstekst en fotobijschriften zijn overgenomen zoals vastgelegd.
+appliesTo;Applies to;Van toepassing op
+imageReference;Reference image;Referentiefoto
+missingReference;Image unavailable - obtain this reference before checking it.;Foto niet beschikbaar - vraag deze referentie op vóór de controle.
+checklist;Inspection record;Inspectieverslag
+method;Record the sampling method and sample size actually used. No sampling standard, acceptance limit or result is prescribed by this worksheet.;Noteer de werkelijk gebruikte steekproefmethode en omvang. Dit formulier schrijft geen steekproefnorm, acceptatiegrens of uitkomst voor.
+inspector;Inspector / inspection company;Inspecteur / inspectiebedrijf
+inspectionDate;Inspection date / location;Inspectiedatum / locatie
+sampling;Sampling method / selection / actual sample size;Steekproefmethode / selectie / werkelijk aantal
+check;Check;Controle
+result;Result / evidence / not checked;Resultaat / bewijs / niet gecontroleerd
+identityCheck;Product identity, colour and size vs approved reference;Productidentiteit, kleur en maat versus goedgekeurde referentie
+quantityCheck;Piece counts, carton counts and assortment;Stuks, omdozen en assortimentsverdeling
+qualityCheck;Appearance, damage, finish and assembly;Uiterlijk, beschadiging, afwerking en montage
+functionCheck;Function / lighting where applicable;Werking / verlichting waar van toepassing
+packingCheck;Protection, packaging and carton condition;Bescherming, verpakking en staat van omdozen
+labelsCheck;SKU, barcode readability and carton markings;SKU, leesbaarheid barcodes en doosmarkeringen
+instructionCheck;Linked supplier instructions and reference photos;Gekoppelde leveranciersafspraken en referentiefoto's
+defectLog;Defect and evidence log;Gebreken- en bewijsregistratie
+defectDetail;Line / defect / affected pcs / image reference;Regel / gebrek / betreffende stuks / fotoreferentie
+conclusion;Inspector conclusion / corrective action / follow-up;Conclusie inspecteur / herstelactie / opvolging
+signature;Inspector name / signature / date;Naam / handtekening / datum inspecteur
+acknowledgement;Supplier representative / acknowledgement / date;Leveranciersvertegenwoordiger / kennisname / datum
+footer;Blank inspection worksheet - complete from actual observations;Blanco inspectieformulier - vul in op basis van werkelijke waarnemingen
+thumb;Photo;Foto
+cartonSheet;Carton sheet;Omdoosblad
+cartonPending;Check EAN-13. No carton sheet available.;Controleer de EAN-13. Geen omdoosblad beschikbaar.
+totalDisplays;Total ordered displays;Totaal bestelde displays
+displayUnit;displays;displays
+cartonCheck;Compare the front logo and label position with the carton sheet. Check the drawing on both ends and scan the barcode.;Vergelijk het logo en de positie van het etiket met het omdoosblad. Controleer de tekening op beide kopse kanten en scan de barcode.
+contentCheck;Check the SKU, colour, contents and carton number against the packing list. Record any mixed or partial cartons.;Controleer SKU, kleur, inhoud en doosnummer aan de hand van de paklijst. Noteer gemengde of gedeeltelijk gevulde omdozen.

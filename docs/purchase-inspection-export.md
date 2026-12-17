@@ -8,8 +8,18 @@ change an order, record an inspection result or send an email.
 | Query option | Default | Meaning |
 | --- | --- | --- |
 | `language` | `EN` | Document labels and available product translations; `NL` is also supported. |
-| `includePhotos` | `true` | Include the current product reference photograph. |
+| `includePhotos` | `true` | Show the variant photo in the manifest and on the check sheet. |
 | `includeSupplierAgreements` | `true` | Include effective supplier instructions and their reference photographs. |
+| `includeCartonSheets` | `true` | Link one English carton artwork and label page per line with a valid outer EAN-13. |
+
+The three options are independent. The product image follows the same document
+photo selection as the carton artwork. If unreadable, other photos owned by the
+variant are tried. A missing reference remains visible when photos are enabled.
+Carton sheets use the supplier V2 artwork and actual-size 100 × 80 mm labels.
+C numbers follow the order lines even when an A agreement is shared or absent.
+An invalid or missing outer EAN is flagged on the check sheet without printing a
+label. The carton total uses the sum of rounded-up line quantities and is omitted
+when any line lacks a known packing capacity. Displays are counted separately.
 
 The document contains supplier and shipment references, ordered products and
 colours, quantities, recorded packing specifications and barcodes, plus blank

@@ -584,13 +584,14 @@ public class SourcingResource {
     public Response inspectionPdf(@PathParam("id") long id,
             @QueryParam("language") @DefaultValue("EN") String language,
             @QueryParam("includePhotos") @DefaultValue("true") boolean includePhotos,
-            @QueryParam("includeSupplierAgreements") @DefaultValue("true") boolean includeSupplierAgreements) {
+            @QueryParam("includeSupplierAgreements") @DefaultValue("true") boolean includeSupplierAgreements,
+            @QueryParam("includeCartonSheets") @DefaultValue("true") boolean includeCartonSheets) {
         var resolvedLanguage = be.enrosed.sourcing.adapter.out.document.PdfPurchaseInspectionRenderer.language(language);
         PurchaseOrder order = purchaseOrders.get(id);
         Supplier supplier = order.supplierId() == null ? null : suppliers.find(order.supplierId());
         var document = inspectionPdf.render(order, supplier,
                 new be.enrosed.sourcing.adapter.out.document.PdfPurchaseInspectionRenderer.Options(
-                        resolvedLanguage, includePhotos, includeSupplierAgreements));
+                        resolvedLanguage, includePhotos, includeSupplierAgreements, includeCartonSheets));
         return Response.ok(document.content()).header("Cache-Control", "private, no-store")
                 .header("Content-Disposition", "attachment; filename=\"" + document.filename() + "\"")
                 .build();

@@ -695,30 +695,8 @@ public class PdfPurchaseRenderer {
                 ? "-inkooporder-verticaal"
                 : internal ? "-interne-calculatie" : "-inkooporder-horizontaal";
         byte[] content = classic ? classicFonts.render(html)
-                : sheets.isEmpty() ? fonts.render(html) : renderSupplier(html, sheets);
+                : PurchaseCartonSheets.render(html, fonts, cartonBarcodes, sheets);
         return new Document(order.number() + suffix + ".pdf", content, "application/pdf");
-    }
-
-    private byte[] renderSupplier(String html, Map<String, CartonLabelPdf.Label> sheets) {
-        return fonts.renderWithOverlay(html, renderer -> {
-            // Resolve the reserved sheets by ID, never by guessing the length of the manual agreements.
-            var slots = renderer.findPagePositionsByID(Pattern.compile("carton-C[0-9]+"));
-            List<CartonLabelPdf.AgreementPage> pages = new ArrayList<>();
-            var seen = new java.util.HashSet<Integer>();
-            var remaining = new HashMap<>(sheets);
-            for (var slot : slots) {
-                String reference = slot.getId().substring("carton-".length());
-                var label = remaining.remove(reference);
-                int page = slot.getPageNo();
-                if (label == null || page < 1 || page >= renderer.getPdfDocument().getNumberOfPages() - 1
-                        || !seen.add(page)) {
-                    throw new IllegalStateException("Invalid carton agreement page for " + reference);
-                }
-                pages.add(new CartonLabelPdf.AgreementPage(page, reference, label));
-            }
-            if (!remaining.isEmpty()) throw new IllegalStateException("Missing carton agreement pages");
-            cartonBarcodes.drawAgreements(renderer.getPdfDocument(), pages);
-        });
     }
 
     private SupplierPrepared prepareSupplier(PurchaseOrder order, LandedCost costing, boolean withCartons) {
@@ -767,13 +745,8 @@ public class PdfPurchaseRenderer {
             if (withCartons) {
                 // A purchase order has one line per product. Colours with shared instructions
                 // still need individual carton sheets, including orders without manual instructions.
-                var label = cartonBarcodes.agreementLabel(product, orderedQuantity);
-                if (label != null) {
-                    cartonReference = "C" + position;
-                    sheets.put(cartonReference, label);
-                } else {
-                    cartonEan = null;
-                }
+                cartonReference = PurchaseCartonSheets.add(sheets, cartonBarcodes, product, orderedQuantity, position);
+                if (cartonReference == null) cartonEan = null;
                 if (product != null && CartonLabelPdf.isSleevedStem(product.sku())) {
                     productName = CartonLabelPdf.artworkName(product.sku(), productName);
                     packaging = new PackagingFacts(packaging.main(), null, packaging.ean());
