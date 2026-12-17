@@ -534,6 +534,16 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   current design above (`PdfPurchaseRenderer.Design`). It covers all three outputs (Staande
   inkooporder, Leveranciersorder, Interne calculatie), not the inspection file. Both designs read the
   same template data: a renamed or removed data key must be changed in both template pairs.
+- **Supplier purchase PDF V2 (2026-12-17)**: the supplier portrait order uses a V1-style header,
+  dark order facts, repeating seven-column table and per-line quantity units. Each line with a valid
+  outer EAN-13 links to its carton agreement C + line number. One sheet per ordered SKU, even if a
+  manual agreement covers a family or there are no manual instructions. Missing or invalid carton
+  codes are marked "Label pending" and receive no printable barcode. Never assign one during export.
+  The original general packing clauses P1/P2 now refer to the central logo, bottom-right sticker and
+  black drawing on both ends. Order-specific markings go beside the reusable label.
+  OpenHTML reserves a page per SKU before the terms and signatures. CatalogPdfFonts.renderWithOverlay
+  lets PDFBox draw the cached artwork and unscaled 100 × 80 mm vector label in the reserved slot,
+  retaining PO-wide numbering, initials and links. V1 and non-supplier outputs keep their own layouts.
 - **Sales pakbon v2 (2026-11-19, Emre: "Maak design bij inkoop order de nieuwe als optie v2")**:
   `GET /api/sales-orders/{id}/packing-slip?design=v2` renders `packing-slip-v2.html` through
   `CatalogPdfFonts`; without `design` (or any other value) it is `packing-slip.html`, unchanged

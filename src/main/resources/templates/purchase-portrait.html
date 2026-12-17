@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"/>
   <style>
-    /* Purchase order in the family of the compact catalogue, on plain white paper: white rounded cards with a
+    /* Internal portrait order in the family of the compact catalogue, on plain white paper: white rounded cards with a
        warm hairline, Jost for every word with a figure in it (order number, product names, codes, figures),
        Cormorant Garamond only for the section titles, gold hairlines, and per product a calm ribbon of figures.
        Shared axes: every card has its photo in a 19.5 mm square 1.8 mm inside its left edge; the text of the card
@@ -50,7 +50,6 @@
     .eyebrow { color: #85683a; font-size: 6.6pt; font-weight: 500; letter-spacing: 1.2px; text-transform: uppercase; line-height: 1.3; }
     .docno { margin-top: 1.1mm; color: #4b1024; font-size: 19pt; font-weight: 500; letter-spacing: .3px; line-height: 1.08; white-space: nowrap; }
     .docline { margin-top: .8mm; }
-    .supplier-sheet .docline { margin-top: 1.8mm; }
     /* The engine sizes an inline box without its letter-spacing and centres the spaced label over it, so equal
        padding keeps the label in the middle; .2 mm more on the left offsets the trailing letter-space and side bearings
        (measured at 600 dpi: left and right gaps within .1 mm). */
@@ -85,9 +84,6 @@
     .tots td { padding-right: 2mm; }
     .tots td.t-qty { width: 15mm; }
     .tots td.t-ctn { width: 14.5mm; }
-    .supplier-sheet .facts td.f-tot { width: 63mm; }
-    .supplier-sheet .tots td.t-qty { width: 20.5mm; }
-    .supplier-sheet .tots td.t-ctn { width: 14mm; }
     .tot-fig { margin-top: .5mm; color: #30242a; font-size: 10.5pt; font-weight: 500; line-height: 1.15; white-space: nowrap; }
     .tot-fig--main { font-weight: 600; }
 
@@ -124,7 +120,6 @@
     .pname { color: #4b1024; font-size: 9.8pt; font-weight: 500; line-height: 1.3; }
     /* Tick box and line number stand in their own cell, so a wrapped name hangs under its own first word. */
     .ptitle td.plead { width: 10.5mm; white-space: nowrap; }
-    .supplier-sheet .ptitle td.plead { width: 5.4mm; }
     .tick { display: inline-block; width: 3.4mm; height: 3.4mm; margin-right: 1.7mm; border: .25mm solid #c6a15b; border-radius: .8mm; vertical-align: -.55mm; }
     .pos { display: inline-block; min-width: 4.6mm; margin-right: .8mm; color: #85683a; font-size: 8pt; font-weight: 500; }
     .pids { padding-left: 4mm; text-align: right; color: #806c70; font-size: 6.8pt; line-height: 1.35; }
@@ -154,10 +149,6 @@
     .priced .c-cost { width: 27.5mm; }
     .cols.priced td { letter-spacing: .4px; }
     .cols.priced .unit, .cols.priced .hint { letter-spacing: 0; }
-    .sup .c-qty { width: 17mm; }
-    .sup .c-ctn { width: 14mm; }
-    .sup .c-cbm { width: 22mm; }
-    .sup .c-price { width: 26mm; }
     .fig { color: #30242a; font-size: 10pt; font-weight: 500; line-height: 1.15; white-space: nowrap; }
     .fig--main { font-weight: 600; font-size: 10.5pt; }
     .fig--money { font-size: 9.4pt; }
@@ -196,6 +187,53 @@
     .trows tr.grand td.amt { color: #59172d; font-size: 14pt; font-weight: 500; }
     .warning { margin-top: 1.6mm; padding: 2.2mm 3.2mm; border: .2mm solid #d9a9b5; border-radius: 2mm; background: #fff7f8; color: #762239; font-size: 7.5pt; line-height: 1.4; }
     .footnote { margin-top: 2.2mm; color: #806c70; font-size: 6.6pt; text-align: center; letter-spacing: .2px; }
+
+    /* Supplier order. The flat masthead and seven columns follow the classic order.
+       Keep the two parties together and give the route the flexible space in the dark strip. */
+    .supplier-sheet .mast { padding: 0; border: 0; border-radius: 0; }
+    .supplier-rule { height: 1.4mm; margin-bottom: 3.2mm; background: #8f2942; border-bottom: .5mm solid #c6a15b; }
+    .supplier-sheet .mast-doc { width: 92mm; }
+    .supplier-sheet .docno { font-weight: 600; white-space: normal; word-wrap: break-word; }
+    .supplier-sheet .docline { margin-top: 1.4mm; color: #8f2942; font-weight: 600; }
+    .supplier-sheet .mast-rule { margin: 2.5mm 0 0; border-color: #c6a15b; }
+    .supplier-sheet .parties { margin-bottom: 2.2mm; border: .2mm solid #e8ded1; border-top: 0; }
+    .supplier-sheet .parties td { padding: 2mm 3mm; background: #fdfaf6; }
+    .supplier-sheet .parties td + td { border-color: #e8ded1; }
+    .supplier-sheet .parties .lab { color: #8f2942; font-weight: 600; }
+    .supplier-sheet .party-name { font-weight: 600; }
+    .supplier-sheet .party-lines { line-height: 1.26; }
+    .supplier-sheet .facts td { padding: 1.9mm 2.2mm; background: #2a211e; }
+    .supplier-sheet .facts td + td { border-left: .2mm solid #564944; }
+    .supplier-sheet .facts .lab { color: #e4c78f; font-weight: 600; letter-spacing: .45px; }
+    .supplier-sheet .fact-value { color: #ffffff; font-weight: 500; }
+    .supplier-sheet .fact-sub { color: #e8ded1; }
+    .supplier-sheet .facts td.f-qty { width: 17mm; }
+    .supplier-sheet .facts td.f-cartons { width: 15mm; }
+    .supplier-sheet .facts td.f-volume { width: 23mm; }
+
+    .supplier-title { margin: 3.8mm 0 0; padding-bottom: 1.3mm; border-bottom: .25mm solid #c6a15b; color: #8f2942; font-size: 8pt; font-weight: 600; text-transform: uppercase; letter-spacing: 1px; page-break-after: avoid; }
+    .supplier-title span { float: right; color: #725e64; font-size: 7.3pt; font-weight: 400; text-transform: none; letter-spacing: 0; }
+    .supplier-lines { table-layout: fixed; -fs-table-paginate: paginate; }
+    .supplier-lines thead { display: table-header-group; }
+    .supplier-lines tr, .supplier-lines .last-item { page-break-inside: avoid; }
+    .supplier-lines th { padding: 1.7mm 1mm; border-bottom: .3mm solid #392e2a; color: #655451; font-size: 6.7pt; font-weight: 600; line-height: 1.18; letter-spacing: .3px; text-transform: uppercase; vertical-align: middle; }
+    .supplier-lines > tbody > tr > td { padding: 2.2mm 1mm; border-bottom: .2mm solid #e8ded1; vertical-align: top; }
+    .supplier-lines tr.alt > td { background: #fdfaf6; }
+    .supplier-lines .num { text-align: right; }
+    .supplier-lines .row-no { color: #806c70; font-size: 7.5pt; }
+    .supplier-lines .product-info { table-layout: fixed; }
+    .supplier-lines .product-info td.thumb { width: 19mm; padding-right: 2mm; }
+    .supplier-lines .pname { font-size: 9.2pt; font-weight: 600; line-height: 1.2; word-wrap: break-word; }
+    .supplier-lines .ids { margin: .55mm 0; color: #725e64; font-size: 7pt; line-height: 1.26; word-wrap: break-word; }
+    .supplier-lines .spec { font-size: 7.4pt; line-height: 1.28; }
+    .supplier-lines > tbody > tr > td.packing { padding-left: 2mm; border-left: .2mm solid #ede4d8; }
+    .supplier-lines th.packing { padding-left: 2mm; }
+    .supplier-lines .pack-count { font-size: 8.5pt; font-weight: 600; line-height: 1.3; }
+    .supplier-lines .det { font-size: 7.3pt; line-height: 1.24; }
+    .supplier-lines .sheet-link { margin-top: .75mm; color: #8f2942; font-size: 7.5pt; font-weight: 600; }
+    .supplier-lines .sheet-link a { color: #762239; text-decoration: underline; }
+    .supplier-lines .fig { font-size: 9.2pt; }
+    .supplier-lines tr.sum > td { padding: 1.9mm 1mm; background: #f7f1e8; border-top: .35mm solid #392e2a; color: #4b1024; font-weight: 600; font-size: 9.2pt; }
 
     /* Supplier: shipping instruction and agreements. */
     .notice { margin-top: 1.6mm; padding: 2.6mm 4.4mm; border-left: .9mm solid #c6a15b; color: #30242a; font-size: 7.5pt; line-height: 1.45; page-break-inside: avoid; }
@@ -256,6 +294,9 @@
 
     /* General packing specification and binding terms. */
     .packing-spec { page-break-inside: avoid; }
+    /* One A4 per ordered SKU. PDFBox draws on this page after layout at exact millimetre scale.
+       The running PO footer, initials, internal links and page totals remain part of the HTML. */
+    .carton-sheet { page-break-before: always; page-break-inside: avoid; height: 260mm; }
     .spec-card { margin-top: 1.8mm; padding: 3.6mm 5mm 1mm; page-break-inside: avoid; }
     .term-grid { table-layout: fixed; }
     .term-grid td.tcol { width: 50%; padding-right: 4.5mm; }
@@ -293,6 +334,7 @@
 </tr></table></div>
 
 <div class="card mast">
+  {#if supplierMode}<div class="supplier-rule"></div>{/if}
   <table class="mast-top"><tr>
     <td>
       {#if logo}<img class="logo" src="{logo}" alt="Enrosed"/>{#else}<div class="wordmark">ENROSED</div>{/if}
@@ -337,11 +379,9 @@
     <td><div class="lab">Shipping route</div><div class="fact-value"><span class="port">{costLabels.loadingPort}</span> <span class="port"><span class="arrow">&#8594;</span> {costLabels.destinationPort}</span></div><div class="fact-sub">{order.containerType.label}</div></td>
     <td class="f-trade"><div class="lab">Trade term</div><div class="fact-value">{supplierTradeTerm}</div></td>
     <td class="f-arrival"><div class="lab">Required arrival</div><div class="fact-value">{#if order.expectedArrival}{order.expectedArrival.be}{#else}To confirm{/if}</div></td>
-    <td class="f-tot"><div class="tots"><table><tr>
-      <td class="t-qty"><div class="lab">Quantity <span class="unit">pcs</span></div><div class="tot-fig tot-fig--main">{supplierTotals.pieces}</div></td>
-      <td class="t-ctn"><div class="lab">Cartons</div><div class="tot-fig">{supplierTotals.cartons}</div></td>
-      <td><div class="lab">Total volume</div><div class="tot-fig">{#if supplierTotals.cbm}{supplierTotals.cbm}{#else}-{/if}</div></td>
-    </tr></table></div></td>
+    <td class="f-qty"><div class="lab">Quantity</div><div class="fact-value">{supplierTotals.pieces}</div></td>
+    <td class="f-cartons"><div class="lab">Cartons</div><div class="fact-value">{supplierTotals.cartons}</div></td>
+    <td class="f-volume"><div class="lab">Total volume</div><div class="fact-value">{#if supplierTotals.cbm}{supplierTotals.cbm}{#else}-{/if}</div></td>
     {#else}
     <td class="f-date"><div class="lab">Orderdatum</div><div class="fact-value">{orderDate}</div></td>
     <td><div class="lab">Route &amp; levering</div><div class="fact-value"><span class="port">{costLabels.loadingPort}</span> <span class="port"><span class="arrow">&#8594;</span> {costLabels.destinationPort}</span></div><div class="fact-sub"><span class="nowrap">{order.containerType.label}{#if order.expectedArrival || order.trackingReference}&#160;·{/if}</span>{#if order.expectedArrival} <span class="nowrap">verwacht {order.expectedArrival.be}{#if order.trackingReference}&#160;·{/if}</span>{/if}{#if order.trackingReference} <span class="nowrap">{order.trackingReference}</span>{/if}</div></td>
@@ -356,56 +396,68 @@
   </tr></table>
 </div>
 
-<div class="section"><h2>{#if supplierMode}Products and agreed specifications{#else}Producten{/if}</h2></div>
+{#if !supplierMode}<div class="section"><h2>Producten</h2></div>{/if}
 {#if supplierMode}
-<table class="plist">
-  <thead><tr><th><div class="cols-wrap"><table class="cols sup"><tr>
-    <td class="c-lead"><span class="no-head">#</span>Product</td>
-    <td class="c-qty">Quantity <span class="unit">pcs</span></td>
-    <td class="c-ctn">Cartons</td>
-    <td class="c-cbm">Total volume</td>
-    <td class="c-pack">Packing per carton</td>
-    <td class="c-price last">Agreed unit price</td>
-  </tr></table></div></th></tr></thead>
+<h2 class="supplier-title"><span>Dimensions W × D × H in cm · Volumes in m³</span>Products and agreed specifications</h2>
+<table class="supplier-lines">
+  <colgroup>
+    <col style="width:6mm"/><col style="width:73mm"/><col style="width:40mm"/><col style="width:16mm"/>
+    <col style="width:15mm"/><col style="width:19mm"/><col style="width:21mm"/>
+  </colgroup>
+  <thead><tr>
+    <th>#</th>
+    <th>Product</th>
+    <th class="packing">Packing per carton</th>
+    <th class="num">Quantity</th>
+    <th class="num">Cartons</th>
+    <th class="num">Total<br/>volume</th>
+    <th class="num">Agreed<br/>unit price</th>
+  </tr></thead>
   <tbody>
   {#for line in supplierLines}
-  {#if line_count < supplierLines.size.minus(1)}<tr><td class="slot">{#else if line_count == supplierLines.size.minus(1) || supplierLines.size == 1}<tr class="end"><td class="slot">{/if}
-  <div class="card pcard{#if line_count >= supplierLines.size.minus(1)} end-card{/if}"><table class="pgrid"><tr>
-    <td class="pic"><table class="ph"><tr><td>{#if line.photoDataUri}<img src="{line.photoDataUri}" alt=""/>{#else}<span class="ph-empty">EN</span>{/if}</td></tr></table></td>
-    <td class="txt">
-      <table class="ptitle"><tr>
-        <td class="plead"><span class="pos">{line.position}</span></td>
-        <td><div class="pname">{line.productName}</div></td>
-        <td class="pids">{#if line.sku}<span class="code">SKU {line.sku}{#if line.ean || line.supplierReference}&#160;·{/if}</span>{/if}{#if line.ean} <span class="code">EAN {line.ean}{#if line.supplierReference}&#160;·{/if}</span>{/if}{#if line.supplierReference} <span class="code">Your ref. {line.supplierReference}</span>{/if}</td>
-      </tr></table>
-      {#if line.productSize || line.packagingText || (line.colour && !line.colourInName)}<div class="pspecs">{#if line.productSize}<span class="sp"><span class="sl">Size</span> {line.productSize}{#if line.packagingText || (line.colour && !line.colourInName)}<span class="sep">&#160;·</span>{/if}</span>{/if}{#if line.packagingText} <span class="sp"><span class="sl">Packaging</span> {line.packagingText}{#if line.packagingPieces || line.packagingEan || (line.colour && !line.colourInName)}<span class="sep">&#160;·</span>{/if}</span>{#if line.packagingPieces} <span class="sp">{line.packagingPieces}{#if line.packagingEan || (line.colour && !line.colourInName)}<span class="sep">&#160;·</span>{/if}</span>{/if}{#if line.packagingEan} <span class="sp">{line.packagingEan}{#if line.colour && !line.colourInName}<span class="sep">&#160;·</span>{/if}</span>{/if}{/if}{#if line.colour && !line.colourInName} <span class="sp"><span class="sl">Colour</span> {line.colour}</span>{/if}</div>{/if}
-      <div class="ribbon"><table class="rib sup"><tr>
-        <td class="c-qty"><span class="fig fig--main">{line.orderedQuantity}</span></td>
-        <td class="c-ctn"><span class="fig">{line.orderedCartons}</span></td>
-        <td class="c-cbm">{#if line.lineCbm}<span class="fig">{line.lineCbm}</span>{#else}<span class="muted">-</span>{/if}</td>
-        <td class="c-pack">
-          {#if line.piecesPerCarton}<div class="pack-count">{line.piecesPerCarton} {#if line.piecesPerCarton == 1}piece{#else}pieces{/if} per carton</div>{#else}<div class="pack-count muted">Pieces per carton to confirm</div>{/if}
-          {#if line.cartonSize || line.cartonCbm || line.cartonWeight}<span class="det">{#if line.cartonSize}<span class="nowrap">{line.cartonSize}</span>{/if}{#if line.cartonSize && (line.cartonCbm || line.cartonWeight)} · {/if}<span class="nowrap">{#if line.cartonCbm}{line.cartonCbm} m³{/if}{#if line.cartonCbm && line.cartonWeight} · {/if}{#if line.cartonWeight}{line.cartonWeight}{/if}</span></span>{/if}
-          {#if line.cartonEan}<span class="det">Carton EAN {line.cartonEan}</span>{/if}
+  {#if !line_hasNext && line_index > 0}</tbody><tbody class="last-item">{/if}
+  <tr class="{#if line_even}alt{/if}">
+    <td class="row-no">{line.position}</td>
+    <td>
+      <table class="product-info"><tr>
+        <td class="thumb">
+          <table class="ph"><tr><td>{#if line.photoDataUri}<img src="{line.photoDataUri}" alt=""/>{#else}<span class="ph-empty">EN</span>{/if}</td></tr></table>
         </td>
-        <td class="c-price last">{#if line.priceAvailable}<span class="fig fig--money">{line.agreedUnitPrice.moneyUnit}</span><span class="det">{line.currency} · {line.priceBasis}</span>{#else}<span class="muted">-</span>{/if}</td>
-      </tr></table></div>
+        <td>
+          <div class="pname">{line.productName}</div>
+          <div class="ids">
+            {#if line.sku}SKU {line.sku}{/if}{#if line.ean}{#if line.sku} · {/if}<span class="code">EAN {line.ean}</span>{/if}
+            {#if line.supplierReference}<div>Your ref. {line.supplierReference}</div>{/if}
+          </div>
+          {#if line.productSize}<div class="spec">Size {line.productSize}</div>{/if}
+          {#if line.packagingText}<div class="spec">{line.packagingText}</div>{/if}
+          {#if line.packagingPieces}<div class="spec">{line.packagingPieces}</div>{/if}
+          {#if line.packagingEan}<div class="spec">Packaging {line.packagingEan}</div>{/if}
+          {#if line.colour && !line.colourInName}<div class="spec">Colour {line.colour}</div>{/if}
+        </td>
+      </tr></table>
     </td>
-  </tr></table></div>
-  {#if line_count < supplierLines.size.minus(1)}</td></tr>{/if}
+    <td class="packing">
+      {#if line.piecesPerCarton}<div class="pack-count">{line.piecesPerCarton} {line.packingUnit} per carton</div>{#else}<div class="pack-count muted">Contents to confirm</div>{/if}
+      {#if line.cartonSize}<div class="det">{line.cartonSize}</div>{/if}
+      {#if line.cartonCbm || line.cartonWeight}<div class="det">{#if line.cartonCbm}{line.cartonCbm} m³{/if}{#if line.cartonCbm && line.cartonWeight} · {/if}{#if line.cartonWeight}{line.cartonWeight}{/if}</div>{/if}
+      {#if line.cartonEan}<div class="det">Carton EAN {line.cartonEan}</div>{/if}
+      <div class="sheet-link">{#if line.cartonReference}<a href="#carton-{line.cartonReference}">Carton sheet {line.cartonReference}</a>{#else}Label pending{/if}</div>
+    </td>
+    <td class="num"><span class="fig fig--main">{line.orderedQuantity}</span><span class="det">{line.quantityUnit}</span></td>
+    <td class="num"><span class="fig">{line.orderedCartons}</span></td>
+    <td class="num">{#if line.lineCbm}<span class="fig">{line.lineCbm}</span>{#else}<span class="muted">-</span>{/if}</td>
+    <td class="num">{#if line.priceAvailable}<span class="fig">{line.agreedUnitPrice.moneyUnit}</span><span class="det">{line.currency} · {line.priceBasis}</span>{#else}<span class="muted">-</span>{/if}</td>
+  </tr>
   {/for}
-  {#if supplierLines.isEmpty}<tr class="end"><td class="slot">{/if}
-  <div class="card tcard"><table class="pgrid"><tr>
-    <td class="pic"><div class="tlabel">Total</div></td>
-    <td><table class="rib sup"><tr>
-      <td class="c-qty"><span class="fig fig--main">{supplierTotals.pieces}</span></td>
-      <td class="c-ctn"><span class="fig">{supplierTotals.cartons}</span></td>
-      <td class="c-cbm"><span class="fig">{#if supplierTotals.cbm}{supplierTotals.cbm}{#else}-{/if}</span></td>
-      <td class="c-pack"></td>
-      <td class="c-price last"></td>
-    </tr></table></td>
-  </tr></table></div>
-  </td></tr>
+  <tr class="sum">
+    <td></td>
+    <td colspan="2">Total</td>
+    <td class="num">{supplierTotals.pieces}</td>
+    <td class="num">{supplierTotals.cartons}</td>
+    <td class="num">{#if supplierTotals.cbm}{supplierTotals.cbm}{#else}-{/if}</td>
+    <td></td>
+  </tr>
   </tbody>
 </table>
 {#if hasAgreements}
@@ -435,7 +487,7 @@
       <td>
         <div class="agr-kicker">Agreed product instruction</div>
         <div class="agr-name agr-name--product">{line.productName}</div>
-        <div class="agr-meta">{#if line.sku}SKU {line.sku} · {/if}{#if line.ean}EAN {line.ean} · {/if}{#if line.supplierReference}Your ref. {line.supplierReference} · {/if}{line.orderedQuantity} pcs · {line.orderedCartons} cartons{#if line.lineCbm} · {line.lineCbm}{/if}</div>
+        <div class="agr-meta">{#if line.sku}SKU {line.sku} · {/if}{#if line.ean}EAN {line.ean} · {/if}{#if line.supplierReference}Your ref. {line.supplierReference} · {/if}{line.orderedQuantity} {line.quantityUnit} · {line.orderedCartons} {#if line.orderedCartons == 1}carton{#else}cartons{/if}{#if line.lineCbm} · {line.lineCbm}{/if}</div>
       </td>
     </tr></table>
   </th></tr>
@@ -608,19 +660,19 @@
   <div class="card spec-card">
   <table class="term-grid"><tr>
     <td class="tcol">
-      <div class="term"><table class="term-head"><tr><td class="term-no">P1</td><td class="term-title">ENROSED logo on every outer carton</td></tr></table>
-        <p>Print the ENROSED logo in black on two adjacent sides of every outer carton, at least 80 mm wide.
-          No supplier name, other brand or advertising on the outside of the carton.</p>
+      <div class="term"><table class="term-head"><tr><td class="term-no">P1</td><td class="term-title">Carton artwork</td></tr></table>
+        <p>Follow the carton sheet for each SKU. Centre the black ENROSED LONDON logo on the long front panel.
+          Print the same upright product drawing on both short sides. No supplier name, other brand or advertising.</p>
       </div>
-      <div class="term"><table class="term-head"><tr><td class="term-no">P2</td><td class="term-title">One carton label with the contents</td></tr></table>
-        <p>Every outer carton carries one printed label on a short side, at least <span class="nowrap">100 × 70 mm</span>: the product exactly
-          as named in this order, SKU and EAN, the colour, the number of pieces inside, the carton number out of
-          the total for that product, and this PO number.</p>
+      <div class="term"><table class="term-head"><tr><td class="term-no">P2</td><td class="term-title">One barcode label per carton</td></tr></table>
+        <p>Apply the matching <span class="nowrap">100 × 80 mm</span> label at the bottom right of the front panel.
+          Mark the PO number, actual contents and carton sequence beside it. For pending labels or artwork,
+          obtain approval from ENROSED before printing.</p>
       </div>
     </td>
     <td class="tcol">
       <div class="term"><table class="term-head"><tr><td class="term-no">P3</td><td class="term-title">One product, one colour per carton</td></tr></table>
-        <p>Never mix products or colours in one carton. Pieces per carton and carton size must match the packing
+        <p>Never mix products or colours in one carton. Contents and carton size must match the packing
           column of this order. A partial or mixed carton needs ENROSED's written approval and its own label
           stating the exact contents.</p>
       </div>
@@ -634,6 +686,10 @@
   </div>
 </section>
 
+{#for reference in cartonReferences}
+<div id="carton-{reference}" class="carton-sheet">&#160;</div>
+{/for}
+
 <section class="agreement-page">
   <div class="card spec-card">
   <div class="eyebrow">Binding order terms</div>
@@ -641,8 +697,8 @@
   <p class="agreement-lead">
     This Purchase Order Agreement forms the complete production and supply instruction for
     <b>{order.number}</b>. By signing this document, confirming it in writing, or commencing
-    production, the Supplier accepts the product lines, reference images, product instructions
-    and terms below. A specific written product instruction takes precedence over a general term.
+    production, the Supplier accepts the product lines, reference images, product instructions,
+    carton sheets, labels and terms below. A specific written product instruction takes precedence over a general term.
   </p>
   <div class="mast-rule"></div>
   <table class="term-grid"><tr>

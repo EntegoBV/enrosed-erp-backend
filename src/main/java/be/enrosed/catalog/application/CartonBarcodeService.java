@@ -112,9 +112,9 @@ public class CartonBarcodeService {
             Product product = found.get(id);
             if (product == null) return;
             String code = BarcodeOwner.normalize(product.barcodes() == null ? null : product.barcodes().outer());
-            String sku = product.sku() == null || product.sku().isBlank() ? product.name() : product.sku().trim();
+            String sku = printSku(product);
             if (code == null) without.add(sku);
-            else if (code.length() != 13 || !validator.validate(code).valid()) {
+            else if (!printable(code)) {
                 throw new BusinessRuleException("Omdoosbarcode " + code + " van " + sku
                         + " is geen geldige EAN-13. Controleer de cijfers voordat je afdrukt.");
             } else labels.add(label(product, sku, code, pieces));
@@ -126,6 +126,27 @@ public class CartonBarcodeService {
         }
         if (labels.isEmpty()) throw new BusinessRuleException("Geen producten gevonden voor de omdoosetiketten");
         return pdf.render(labels, format, this::openPhoto);
+    }
+
+    /** The supplier order keeps incomplete products visible, without printing a bogus barcode. */
+    public CartonLabelPdf.Label agreementLabel(Product product, int ordered) {
+        if (product == null || product.id() == null || product.barcodes() == null) return null;
+        String code = BarcodeOwner.normalize(product.barcodes().outer());
+        if (!printable(code)) return null;
+        return label(product, printSku(product), code, ordered);
+    }
+
+    private boolean printable(String code) {
+        return code != null && code.length() == 13 && validator.validate(code).valid();
+    }
+
+    private static String printSku(Product product) {
+        return product.sku() == null || product.sku().isBlank() ? product.name() : product.sku().trim();
+    }
+
+    public void drawAgreements(org.apache.pdfbox.pdmodel.PDDocument doc, List<CartonLabelPdf.AgreementPage> pages)
+            throws java.io.IOException {
+        pdf.drawAgreements(doc, pages, this::openPhoto);
     }
 
     /** Read one original at a time, only for formats with artwork. */

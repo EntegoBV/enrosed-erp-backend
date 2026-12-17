@@ -37,6 +37,20 @@ public class CatalogPdfFonts {
      * so a caller can inspect the boxes first and ask for a different document instead.
      */
     public Optional<byte[]> render(String html, Predicate<PdfBoxRenderer> accept) {
+        return render(html, accept, null);
+    }
+
+    @FunctionalInterface
+    public interface Overlay {
+        void draw(PdfBoxRenderer renderer) throws IOException;
+    }
+
+    /** Draw print-size artwork after pagination, before writing the PDF once. */
+    public byte[] renderWithOverlay(String html, Overlay overlay) {
+        return render(html, laidOut -> true, overlay).orElseThrow();
+    }
+
+    private Optional<byte[]> render(String html, Predicate<PdfBoxRenderer> accept, Overlay overlay) {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             PdfRendererBuilder builder = new PdfRendererBuilder();
             builder.useFastMode();
@@ -58,7 +72,14 @@ public class CatalogPdfFonts {
             try (PdfBoxRenderer renderer = builder.buildPdfRenderer()) {
                 renderer.layout();
                 if (!accept.test(renderer)) return Optional.empty();
-                renderer.createPDF();
+                if (overlay == null) {
+                    renderer.createPDF();
+                } else {
+                    try (var document = renderer.createPDFKeepOpen()) {
+                        overlay.draw(renderer);
+                        document.save(out);
+                    }
+                }
             }
             return Optional.of(out.toByteArray());
         } catch (IOException e) {

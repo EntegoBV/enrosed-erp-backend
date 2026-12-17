@@ -1,6 +1,8 @@
 package be.enrosed.sourcing.adapter.out.document;
 
+import be.enrosed.catalog.adapter.out.document.CartonLabelPdf;
 import be.enrosed.catalog.adapter.out.document.PdfImageEncoder;
+import be.enrosed.catalog.application.CartonBarcodeService;
 import be.enrosed.catalog.application.ProductService;
 import be.enrosed.catalog.application.ProductSupplierAgreementPhotoService;
 import be.enrosed.catalog.application.ProductSupplierAgreementService;
@@ -164,6 +166,9 @@ public class PdfPurchaseRenderer {
 
     @Inject
     ProductSupplierAgreementService effectiveSupplierAgreements;
+
+    @Inject
+    CartonBarcodeService cartonBarcodes;
 
     /* What the order's supplier asks per product (its row); hand-built renderers in pure tests price as before. */
     @Inject
@@ -428,7 +433,18 @@ public class PdfPurchaseRenderer {
             /** "12 pieces per display" and "EAN …": the small lines under the packaging. */
             String packagingPieces, String packagingEan,
             /** The supplier's own article code ("Your ref."): the line's snapshot, a concept's live row. */
-            String supplierReference) {
+            String supplierReference, boolean display, String cartonReference) {
+        public String quantityUnit() {
+            if (display) return orderedQuantity == 1 ? "display" : "displays";
+            return orderedQuantity == 1 ? "pc" : "pcs";
+        }
+
+        public String packingUnit() {
+            boolean one = Integer.valueOf(1).equals(piecesPerCarton);
+            if (display) return one ? "display" : "displays";
+            return one ? "piece" : "pieces";
+        }
+
         /** The line has an instruction, reference images or a history worth their own block. */
         public boolean hasAgreement() {
             return !supplierNoteLines.isEmpty() || !agreementPhotos.isEmpty() || !priorIssues.isEmpty();
@@ -502,7 +518,8 @@ public class PdfPurchaseRenderer {
         public String firstVariant() { return appliesTo.isEmpty() ? "" : appliesTo.getFirst(); }
     }
 
-    private record SupplierPrepared(List<SupplierLineView> lines, List<SupplierAgreementGroup> agreements) {}
+    private record SupplierPrepared(List<SupplierLineView> lines, List<SupplierAgreementGroup> agreements,
+                                    Map<String, CartonLabelPdf.Label> sheets) {}
 
     /**
      * @param showRevenue shows the desired extra revenue as its own line.
@@ -602,8 +619,12 @@ public class PdfPurchaseRenderer {
                 .data("showEnrosedUnitCost", options.includeEnrosedUnitCost())
                 .data("showPaymentTerms", options.showPaymentTerms());
 
+        Map<String, CartonLabelPdf.Label> sheets = Map.of();
         if (supplierAudience) {
-            SupplierPrepared prepared = prepareSupplier(order, costing);
+            SupplierPrepared prepared = prepareSupplier(order, costing, !classic);
+            sheets = prepared.sheets();
+            // Do not expose the image storage keys or product objects to the supplier template.
+            instance.data("cartonReferences", List.copyOf(sheets.keySet()));
             instance.data("supplierLines", prepared.lines())
                     .data("supplierTotals", supplierTotals(prepared.lines()))
                     .data("supplierAgreements", prepared.agreements())
@@ -673,11 +694,35 @@ public class PdfPurchaseRenderer {
                 : layout == Layout.PORTRAIT
                 ? "-inkooporder-verticaal"
                 : internal ? "-interne-calculatie" : "-inkooporder-horizontaal";
-        return new Document(order.number() + suffix + ".pdf",
-                classic ? classicFonts.render(html) : fonts.render(html), "application/pdf");
+        byte[] content = classic ? classicFonts.render(html)
+                : sheets.isEmpty() ? fonts.render(html) : renderSupplier(html, sheets);
+        return new Document(order.number() + suffix + ".pdf", content, "application/pdf");
     }
 
-    private SupplierPrepared prepareSupplier(PurchaseOrder order, LandedCost costing) {
+    private byte[] renderSupplier(String html, Map<String, CartonLabelPdf.Label> sheets) {
+        return fonts.renderWithOverlay(html, renderer -> {
+            // Resolve the reserved sheets by ID, never by guessing the length of the manual agreements.
+            var slots = renderer.findPagePositionsByID(Pattern.compile("carton-C[0-9]+"));
+            List<CartonLabelPdf.AgreementPage> pages = new ArrayList<>();
+            var seen = new java.util.HashSet<Integer>();
+            var remaining = new HashMap<>(sheets);
+            for (var slot : slots) {
+                String reference = slot.getId().substring("carton-".length());
+                var label = remaining.remove(reference);
+                int page = slot.getPageNo();
+                if (label == null || page < 1 || page >= renderer.getPdfDocument().getNumberOfPages() - 1
+                        || !seen.add(page)) {
+                    throw new IllegalStateException("Invalid carton agreement page for " + reference);
+                }
+                pages.add(new CartonLabelPdf.AgreementPage(page, reference, label));
+            }
+            if (!remaining.isEmpty()) throw new IllegalStateException("Missing carton agreement pages");
+            cartonBarcodes.drawAgreements(renderer.getPdfDocument(), pages);
+        });
+    }
+
+    private SupplierPrepared prepareSupplier(PurchaseOrder order, LandedCost costing, boolean withCartons) {
+        Map<String, CartonLabelPdf.Label> sheets = new java.util.LinkedHashMap<>();
         Map<Long, Product> catalog = products.list().stream()
                 .filter(product -> product.id() != null)
                 .collect(Collectors.toMap(Product::id, Function.identity(), (left, right) -> left));
@@ -712,6 +757,28 @@ public class PdfPurchaseRenderer {
             boolean matchingSupplier = product != null && order.supplierId() != null && offer != null;
             Carton carton = product == null ? null : product.carton();
             PackagingFacts packaging = supplierPackaging(product);
+            boolean display = product != null && product.packaging().soldAsDisplay();
+            String productName = product == null
+                    ? (costingLine == null ? "Product #" + orderLine.productId() : costingLine.productName())
+                    : supplierProductName(product);
+            String cartonReference = null;
+            String cartonEan = product == null || product.barcodes() == null
+                    ? null : blankToNull(product.barcodes().outer());
+            if (withCartons) {
+                // A purchase order has one line per product. Colours with shared instructions
+                // still need individual carton sheets, including orders without manual instructions.
+                var label = cartonBarcodes.agreementLabel(product, orderedQuantity);
+                if (label != null) {
+                    cartonReference = "C" + position;
+                    sheets.put(cartonReference, label);
+                } else {
+                    cartonEan = null;
+                }
+                if (product != null && CartonLabelPdf.isSleevedStem(product.sku())) {
+                    productName = CartonLabelPdf.artworkName(product.sku(), productName);
+                    packaging = new PackagingFacts(packaging.main(), null, packaging.ean());
+                }
+            }
 
             if (matchingSupplier) {
                 /* The Voorkeur's agreement (colour-shared links included), or another supplier's row's own. */
@@ -727,15 +794,16 @@ public class PdfPurchaseRenderer {
                                             agreement.sourceProductId() + ":" + agreement.supplierId(),
                                             ignored -> supplierAgreementPhotoViews(agreement.sourceProductId(),
                                                     voorkeur ? null : agreement.supplierId()))));
-                    group.appliesTo().add("Line " + position + " · " + supplierProductName(product)
+                    String unit = withCartons && display ? (orderedQuantity == 1 ? " display" : " displays") : " pcs";
+                    group.appliesTo().add("Line " + position + " · " + productName
                             + " · SKU " + product.sku() + " · " + supplierColour(product)
-                            + " · " + orderedQuantity + " pcs");
+                            + " · " + orderedQuantity + unit);
                 }
             }
 
             lines.add(new SupplierLineView(
                     orderLine.productId(), product == null ? null : product.sku(),
-                    product == null ? (costingLine == null ? "Product #" + orderLine.productId() : costingLine.productName()) : supplierProductName(product),
+                    productName,
                     photo(product, photoCache, true), supplierProductSpecs(product),
                     piecesPerCarton(product), ean(product),
                     List.of(), List.of(),
@@ -753,13 +821,12 @@ public class PdfPurchaseRenderer {
                     packaging.main(),
                     carton == null ? null : dimensionValue(carton.dimensions()),
                     carton == null ? null : DocumentFormat.kg(carton.weightKg()),
-                    product == null || product.barcodes() == null ? null : blankToNull(product.barcodes().outer()),
-                    packaging.pieces(), packaging.ean(),
-                    supplierReference(order, orderLine, offer)));
+                    cartonEan, packaging.pieces(), packaging.ean(),
+                    supplierReference(order, orderLine, offer), display, cartonReference));
         }
         return new SupplierPrepared(List.copyOf(lines), groupedAgreements.values().stream()
                 .map(group -> new SupplierAgreementGroup(group.reference(), List.copyOf(group.appliesTo()),
-                        group.noteLines(), group.photos())).toList());
+                        group.noteLines(), group.photos())).toList(), sheets);
     }
 
     /** The stock lines that name a container: what the warehouse reported after receipt. */

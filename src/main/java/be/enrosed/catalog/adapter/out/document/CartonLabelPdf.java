@@ -57,7 +57,7 @@ public class CartonLabelPdf {
         // The approved sleeve print follows the photographed 5 × 2 tray. The commercial
         // display count in the catalogue is independent of this artwork.
         boolean sleevedStem() {
-            return "stem-slv".equals(CartonDrawing.modelForSku(sku));
+            return isSleevedStem(sku);
         }
 
         boolean measured() {
@@ -260,7 +260,7 @@ public class CartonLabelPdf {
         float skuSize = fit(fonts.bold, label.sku(), 11, inner);
         centered(cs, fonts.bold, skuSize, Color.BLACK, label.sku(), LABEL_W / 2, 67);
 
-        List<String> lines = wrap(fonts.regular, 3.3f, description(label), inner, 2);
+        List<String> lines = wrapDescription(fonts.regular, 3.3f, label, inner);
         float y = 60.5f;
         for (String line : lines) {
             centered(cs, fonts.regular, fit(fonts.regular, line, 3.3f, inner), Color.BLACK, line, LABEL_W / 2, y);
@@ -295,14 +295,32 @@ public class CartonLabelPdf {
         return String.join(" ", digits.split(""));
     }
 
+    public static boolean isSleevedStem(String sku) {
+        return sku != null && "stem-slv".equals(CartonDrawing.modelForSku(sku));
+    }
+
+    public static String artworkName(String sku, String name) {
+        if (name == null || !isSleevedStem(sku)) return name;
+        return name.replaceFirst("(?i)\\s*[-–·]?\\s*\\bdisplay of \\d+\\b", "").strip();
+    }
+
     private static String description(Label label) {
-        String name = label.name() == null ? "" : label.name().strip();
-        if (label.sleevedStem()) {
-            name = name.replaceFirst("(?i)\\s*[-–·]?\\s*\\bdisplay of \\d+\\b", "").strip();
-        }
+        String name = label.name() == null ? "" : artworkName(label.sku(), label.name().strip());
         String colour = label.colour() == null ? "" : label.colour().strip();
         if (colour.isEmpty() || name.toLowerCase().contains(colour.toLowerCase())) return name;
         return name.isEmpty() ? colour : name + " · " + colour;
+    }
+
+    /** The colour is essential for cartons that share the same drawing, even with a long product name. */
+    private static List<String> wrapDescription(PDFont font, float size, Label label, float max) throws IOException {
+        var lines = wrap(font, size, description(label), max, 2);
+        String colour = label.colour();
+        if (lines.size() == 2 && lines.getLast().endsWith(" …") && colour != null && !colour.isBlank()
+                && !String.join(" ", lines).toLowerCase(java.util.Locale.ROOT)
+                        .contains(colour.strip().toLowerCase(java.util.Locale.ROOT))) {
+            lines.set(1, lines.getLast() + " · " + colour.strip());
+        }
+        return lines;
     }
 
     /* ---- two consecutive A4 pages per article ---- */
@@ -322,7 +340,7 @@ public class CartonLabelPdf {
         stroke(cs, ROSE, 0.4f, 15, 275, 195, 275);
         text(cs, f.bold, fit(f.bold, label.sku(), 8.3f, 180), INK, label.sku(), 15, 263);
         float y = 256;
-        for (String line : wrap(f.regular, 3.7f, description(label), 180, 2)) {
+        for (String line : wrapDescription(f.regular, 3.7f, label, 180)) {
             text(cs, f.regular, fit(f.regular, line, 3.7f, 180), MUTED, line, 15, y);
             y -= 4.7f;
         }
@@ -338,21 +356,8 @@ public class CartonLabelPdf {
                                   PDImageXObject sketch, boolean traced) throws IOException {
         facts(cs, f, label, 15, 242);
         stroke(cs, LINE, .25f, 15, 231, 195, 231);
-        // For sales by display the carton quantity counts displays, not individual flowers.
-        var pack = label.packaging();
-        boolean showContents = pack.soldAsDisplay() && label.piecesPerCarton() != null
-                && pack.piecesPerUnit() != null && pack.piecesPerUnit() > 0;
-        if (label.sleevedStem()) {
-            centered(cs, f.bold, 3.65f, ROSE, "Display artwork  /  5 roses across, 2 rows deep", 105, 223);
-        } else if (showContents) {
-            int displays = label.piecesPerCarton();
-            int pieces = pack.piecesPerUnit();
-            String contents = displays + (displays == 1 ? " display" : " displays") + " × "
-                    + UnitNames.count(pack.unitKey(), pieces, Language.EN) + " per display = "
-                    + UnitNames.count(pack.unitKey(), (long) displays * pieces, Language.EN) + " per carton";
-            centered(cs, f.bold, fit(f.bold, contents, 3.65f, 177), ROSE, contents, 105, 223);
-        }
-        contain(cs, box, 24, 112, 162, label.sleevedStem() || showContents ? 108 : 115);
+        boolean withContents = displayContents(cs, f, label);
+        contain(cs, box, 24, 112, 162, withContents ? 108 : 115);
         if (!label.measured()) {
             centered(cs, f.bold, 3.1f, ROSE, "Example only. Confirm the carton dimensions before printing.", 105, 107);
         } else if (!fitsSticker(label) || CartonFront.layout(label).logoWidth() <= 0) {
@@ -401,6 +406,30 @@ public class CartonLabelPdf {
         }
         stroke(cs, LINE, .25f, 15, 132, 195, 132);
 
+        printBlock(cs, f, label, frontLogo);
+        footer(cs, f, label, "Use the separate artwork files in the ZIP for production.");
+    }
+
+    private static boolean displayContents(PDPageContentStream cs, Fonts f, Label label) throws IOException {
+        // For sales by display the carton quantity counts displays, not individual flowers.
+        var pack = label.packaging();
+        boolean showContents = pack.soldAsDisplay() && label.piecesPerCarton() != null
+                && pack.piecesPerUnit() != null && pack.piecesPerUnit() > 0;
+        if (label.sleevedStem()) {
+            centered(cs, f.bold, 3.65f, ROSE, "Display artwork  /  5 roses across, 2 rows deep", 105, 223);
+        } else if (showContents) {
+            int displays = label.piecesPerCarton();
+            int pieces = pack.piecesPerUnit();
+            String contents = displays + (displays == 1 ? " display" : " displays") + " × "
+                    + UnitNames.count(pack.unitKey(), pieces, Language.EN) + " per display = "
+                    + UnitNames.count(pack.unitKey(), (long) displays * pieces, Language.EN) + " per carton";
+            centered(cs, f.bold, fit(f.bold, contents, 3.65f, 177), ROSE, contents, 105, 223);
+        }
+        return label.sleevedStem() || showContents;
+    }
+
+    private static void printBlock(PDPageContentStream cs, Fonts f, Label label, PDImageXObject frontLogo)
+            throws IOException {
         text(cs, f.bold, 3.15f, ROSE, "OUTER CARTON LABEL", 15, 123);
         right(cs, f.bold, 3.15f, INK, "100 × 80 mm", 115, 123);
         cs.saveGraphicsState();
@@ -426,7 +455,60 @@ public class CartonLabelPdf {
         stroke(cs, INK, .28f, 125, 40, 175, 40);
         for (int mm = 0; mm <= 50; mm += 10) stroke(cs, INK, .28f, 125 + mm, 40, 125 + mm, 43);
         text(cs, f.regular, 2.85f, MUTED, "This line must measure 50 mm.", 125, 34);
-        footer(cs, f, label, "Use the separate artwork files in the ZIP for production.");
+    }
+
+    /** Page indices come from the laid-out purchase order, so its footer and page count include these sheets. */
+    public record AgreementPage(int index, String reference, Label label) {}
+
+    public void drawAgreements(PDDocument doc, List<AgreementPage> pages, Function<String, InputStream> photos)
+            throws IOException {
+        Fonts fonts = fonts(doc, true);
+        var wordmark = wordmark(doc);
+        var frontLogo = CartonDrawing.proof(doc, CartonFront.LOGO_PNG);
+        for (var page : pages) {
+            var label = page.label();
+            var print = images(label, photos);
+            var assets = print.images();
+            try (var cs = new PDPageContentStream(doc, doc.getPage(page.index()),
+                    PDPageContentStream.AppendMode.APPEND, true, true)) {
+                cs.transform(Matrix.getScaleInstance(MM, MM));
+                header(cs, fonts, label, wordmark, "CARTON AGREEMENT    /    " + page.reference());
+                facts(cs, fonts, label, 15, 242);
+                stroke(cs, LINE, .25f, 15, 231, 195, 231);
+                displayContents(cs, fonts, label);
+                var box = PDImageXObject.createFromByteArray(doc, assets.boxPng(), "Carton");
+                var sketch = CartonDrawing.proof(doc, assets.sketchPng());
+                contain(cs, box, 12, 134, 112, 82);
+                text(cs, fonts.bold, 3.15f, ROSE, "BOTH SHORT SIDES", 127, 210);
+                if (sketch != null) {
+                    contain(cs, sketch, 127, 151, 68, 54);
+                    var size = size(label, assets);
+                    String dimensions = size == null ? "Confirm size" : size.width + " × " + size.height + " mm";
+                    String spec = "Black ink  /  " + dimensions;
+                    text(cs, fonts.regular, fit(fonts.regular, spec, 3.05f, 68), MUTED, spec, 127, 145);
+                } else {
+                    text(cs, fonts.bold, 3.3f, ROSE, "Drawing pending", 127, 177);
+                }
+
+                text(cs, fonts.bold, 3.05f, INK, "Front", 15, 128);
+                text(cs, fonts.regular, 3.05f, INK, "Centre the logo. Place one label at the bottom right, clear of folds and tape.", 35, 128);
+                text(cs, fonts.bold, 3.05f, INK, "Ends", 15, 122);
+                text(cs, fonts.regular, 3.05f, INK, "Print the same upright drawing on both short sides, centred below the tape.", 35, 122);
+                stroke(cs, LINE, .25f, 15, 119, 195, 119);
+                // The shared print block is translated only. Never scale the physical sticker.
+                cs.saveGraphicsState();
+                cs.transform(Matrix.getTranslateInstance(0, -9));
+                printBlock(cs, fonts, label, frontLogo);
+                cs.restoreGraphicsState();
+
+                String note = !label.measured() || !fitsSticker(label) || CartonFront.layout(label).logoWidth() <= 0
+                        ? "Example only. Confirm dimensions and placement with ENROSED before printing."
+                        : sketch == null || print.drawing().svg() == null
+                        ? "Confirm the side drawing with ENROSED before printing."
+                        : "Use the supplied artwork for this SKU and colour only.";
+                text(cs, fonts.bold, fit(fonts.bold, note, 2.85f, 179), ROSE, note, 15, 18);
+            }
+        }
     }
 
     private static void paragraph(PDPageContentStream cs, Fonts f, String value, float x, float y, float w,
