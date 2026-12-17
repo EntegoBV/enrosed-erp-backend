@@ -37,22 +37,30 @@ record CartonFront(float labelX, float labelY, float logoX, float logoY, float l
     static CartonFront layout(CartonLabelPdf.Label label) {
         float width = label.measured() ? label.widthCm().max(label.depthCm()).floatValue() * 10 : 500;
         float height = label.measured() ? label.heightCm().floatValue() * 10 : 400;
-        float sx = width < LABEL_W + 100 ? (width - LABEL_W) / 2
-                : Math.max((width - LABEL_W) / 2, width - LABEL_W - Math.max(30, width * .14f));
-        float sy = height >= LABEL_H + 60 ? Math.max(32, (height - LABEL_H) * .42f)
-                : Math.max(0, (height - LABEL_H) / 2);
+        float sideInset = Math.min(30, Math.max(0, Math.min(width * .06f, (width - LABEL_W) / 2)));
+        float sx = width - LABEL_W - sideInset;
+        float sy = Math.min(30, Math.max(0, Math.min(height * .06f, (height - LABEL_H) / 2)));
+        float gap = Math.min(16, Math.min(width, height) * .04f);
 
-        // Reserve clear space on all sides of the logo, including the edge closest to the label.
-        float gap = Math.min(20, Math.min(width, height) * .07f);
-        float above = height - gap - (sy + LABEL_H + gap);
-        float beside = sx - 2 * gap;
-        float target = width * .56f;
-        boolean shallow = above * ASPECT < target * .8f && beside > above * ASPECT;
-        float available = shallow ? Math.min(beside, (height - 2 * gap) * ASPECT) : above * ASPECT;
-        float w = Math.max(0, Math.min(target, available));
+        // A centred logo clears the bottom-right sticker either above it or to its left.
+        float above = (height - 2 * (sy + LABEL_H + gap)) * ASPECT;
+        float beside = 2 * (sx - gap) - width;
+        float target = Math.min(width * .56f, (height - 2 * gap) * ASPECT);
+        float w = Math.min(target, Math.max(above, beside));
+        float centreX = width / 2, centreY = height / 2;
+        if (w < target * .55f) {
+            // Only a very small face needs the centre of its remaining print area.
+            float freeHeight = height - sy - LABEL_H - 2 * gap;
+            if (freeHeight * ASPECT >= sx - 2 * gap) {
+                w = Math.min(target, freeHeight * ASPECT);
+                centreY = (height + sy + LABEL_H) / 2;
+            } else {
+                w = Math.min(target, sx - 2 * gap);
+                centreX = sx / 2;
+            }
+        }
+        w = Math.max(0, w);
         float h = w / ASPECT;
-        float x = ((shallow ? sx : width) - w) / 2;
-        float y = shallow ? (height - h) / 2 : Math.max(sy + LABEL_H + gap, height * .69f - h / 2);
-        return new CartonFront(sx, sy, x, Math.min(y, height - gap - h), w, h);
+        return new CartonFront(sx, sy, centreX - w / 2, centreY - h / 2, w, h);
     }
 }

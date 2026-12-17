@@ -144,7 +144,7 @@ public class CartonLabelPdf {
     /** Only artwork inputs belong here. A different order always gets fresh quantities on the guide. */
     private PrintAssets images(Label label, Function<String, InputStream> photos) throws IOException {
         var drawing = CartonDrawing.forSku(label.sku());
-        String key = String.join("\0", "carton-v2", CartonFront.LOGO_DIGEST, label.sku(), description(label), label.ean13(),
+        String key = String.join("\0", "carton-v3", CartonFront.LOGO_DIGEST, label.sku(), description(label), label.ean13(),
                 String.valueOf(label.widthCm()), String.valueOf(label.depthCm()), String.valueOf(label.heightCm()),
                 label.photoKey() == null ? "" : label.photoKey(),
                 drawing.svg() == null ? "" : PhotoRenditionService.sha256(drawing.svg()));
@@ -364,7 +364,7 @@ public class CartonLabelPdf {
         text(cs, f.bold, 3, ROSE, "03    RIGHT END", 149, 93);
 
         text(cs, f.bold, 4.2f, INK, "Logo and one label", 15, 82);
-        paragraph(cs, f, "Print the logo in black on the front. Apply one 100 × 80 mm label on the same panel, clear of the logo.",
+        paragraph(cs, f, "Centre the black logo on the front. Apply one 100 × 80 mm label at the bottom right, clear of folds.",
                 15, 74, 67, 3.25f, 5);
         paragraph(cs, f, "Check the SKU and colour. Keep tape and straps off the barcode. Scan the first printed label.",
                 15, 49, 67, 3.25f, 5);
