@@ -92,7 +92,9 @@ public class BusinessRuleMapper implements ExceptionMapper<BusinessRuleException
                                    "timestamp", Instant.now().toString()))
                     .build();
         }
+        /* JSON by name: a refused PDF would otherwise print this map as text. */
         return Response.status(409)
+                .type(MediaType.APPLICATION_JSON_TYPE)
                 .entity(Map.of("status", 409,
                                "message", exception.getMessage(),
                                "timestamp", Instant.now().toString()))

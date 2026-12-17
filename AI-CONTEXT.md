@@ -6174,3 +6174,21 @@ The lists were slow by the number of statements, not by one slow query (producti
 - ERP photo `renditions/medium`: an opaque PNG of 1280 px or narrower goes out as JPEG at the same size (2.3 MB -> 0.4 MB).
 - Statements before/after on the local seed: purchase list 542/25, notifications 244/18, sales list 215/~50, stock levels 142/5,
   families 92/26. Proof: 1,994 answers byte-equal to the former jar (`work/mail-snel/run/perf`: capture.py, compare.py, home.py).
+
+## Omdoosbarcodes en omdoosetiketten (2026-12-17)
+
+Emre: "elke omdoos van al onze producten hebben een barcode ook nodig ... 3d graphic met de SKU en die omdoos barcode
+zodat onze leverancier deze kan printen en plakken".
+- **Codes**: `POST /api/barcodes/cartons` (`CartonBarcodeService.assignMissing`) gives every non-demo product without
+  `barcodeOuter` the lowest free EAN-13 of `barcode_pool`, in product-id order, one transaction, with an activity row per
+  product. A demo is left out (shown, never shipped) and gets a code only by hand. Too few free codes: 409, nothing
+  written. The 66 open products got theirs on production the same day.
+- **Labels**: `CartonLabelPdf` draws with PDFBox in millimetres (vector; no HTML, no picture). `format=SHEET` is A4 per
+  product: the carton in 3D at its own proportions (parallel projection, each side an affine map of a flat drawing), the
+  sticker on the long side at true size, and the sticker at 100 % to print. `format=LABEL` is the 100 x 80 mm sticker
+  alone, one per page. EAN-13 at 200 % (0.66 mm module). English: the supplier reads it. The sticker carries only SKU,
+  name, colour and code; contents and sizes stand on the sheet, because they can change per order.
+- **Routes**: `GET /api/barcodes/cartons/labels.pdf?productId=1&productId=2&format=`,
+  `GET /api/purchase-orders/{id}/carton-labels.pdf?format=` (adds "Labels needed" = ordered pieces in whole cartons).
+  A product without a carton code refuses the whole PDF (409 names the SKUs): never a sheet that misses a carton.
+- `BusinessRuleMapper` now names its 409 JSON; on an `application/pdf` route it printed the map as text.

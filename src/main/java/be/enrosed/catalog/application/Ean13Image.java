@@ -45,7 +45,7 @@ public final class Ean13Image {
         "LGGLLG", "LGGGLL", "LGLGLG", "LGLGGL", "LGGLGL" };
 
     /** The 95 modules of the symbol as a string of 0/1. */
-    static String modules(String ean13) {
+    public static String modules(String ean13) {
         if (ean13 == null || !ean13.matches("\\d{13}")) {
             throw new BusinessRuleException("Een EAN-13 heeft 13 cijfers");
         }

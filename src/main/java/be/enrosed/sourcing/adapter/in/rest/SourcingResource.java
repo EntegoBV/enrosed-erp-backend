@@ -41,6 +41,7 @@ public class SourcingResource {
     private final PdfPurchaseRenderer purchasePdf;
     @jakarta.inject.Inject PdfPurchasePaymentsRenderer paymentsPdf;
     @jakarta.inject.Inject be.enrosed.sourcing.adapter.out.document.PdfPurchaseInspectionRenderer inspectionPdf;
+    @jakarta.inject.Inject be.enrosed.catalog.application.CartonBarcodeService cartonBarcodes;
     @jakarta.inject.Inject PurchaseSupplierCreditService supplierCredits;
     @jakarta.inject.Inject PurchaseInvoiceService invoices;
     @jakarta.inject.Inject ArrivalPlanStore arrivals;
@@ -555,6 +556,23 @@ public class SourcingResource {
                 showEur, eurOnly, showFreight, includeFreight, includeEnrosedCost,
                 includeUnitPrice, includeEnrosedUnitCost, showPaymentTerms,
                 showOuterCarton, showBarcode, showSeparateCosts, null);
+    }
+
+    /** The stickers for this order's outer cartons, with how many of each are needed. */
+    @GET
+    @Path("/purchase-orders/{id}/carton-labels.pdf")
+    @Produces("application/pdf")
+    public Response cartonLabelsPdf(@PathParam("id") long id, @QueryParam("format") String format) {
+        PurchaseOrder order = purchaseOrders.get(id);
+        java.util.Map<Long, Integer> pieces = new java.util.LinkedHashMap<>();
+        for (var line : order.lines()) {
+            if (line != null && line.productId() != null) pieces.merge(line.productId(), line.ordered(), Integer::sum);
+        }
+        byte[] content = cartonBarcodes.labels(pieces,
+                be.enrosed.catalog.adapter.out.document.CartonLabelPdf.Format.parse(format));
+        return Response.ok(content).header("Cache-Control", "private, no-store")
+                .header("Content-Disposition", "attachment; filename=\"carton-labels-" + id + ".pdf\"")
+                .build();
     }
 
     /** Inspector-facing worksheet: no costing calculation or payment ledger enters the export. */

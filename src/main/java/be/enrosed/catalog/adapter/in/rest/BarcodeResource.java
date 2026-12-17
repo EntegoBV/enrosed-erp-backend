@@ -1,7 +1,9 @@
 package be.enrosed.catalog.adapter.in.rest;
 
+import be.enrosed.catalog.adapter.out.document.CartonLabelPdf;
 import be.enrosed.catalog.application.BarcodePoolService;
 import be.enrosed.catalog.application.BarcodeValidator;
+import be.enrosed.catalog.application.CartonBarcodeService;
 import be.enrosed.catalog.application.Ean13Image;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.security.AdminIdentityProvider;
@@ -21,10 +23,12 @@ public class BarcodeResource {
 
     private final BarcodePoolService pool;
     private final BarcodeValidator validator;
+    private final CartonBarcodeService cartons;
 
-    public BarcodeResource(BarcodePoolService pool, BarcodeValidator validator) {
+    public BarcodeResource(BarcodePoolService pool, BarcodeValidator validator, CartonBarcodeService cartons) {
         this.pool = pool;
         this.validator = validator;
+        this.cartons = cartons;
     }
 
     @GET
@@ -55,6 +59,24 @@ public class BarcodeResource {
     @Path("/pool/next")
     public Next next() {
         return new Next(pool.next(), pool.count());
+    }
+
+    /** Gives every product without a carton barcode the next free code. */
+    @POST
+    @Path("/cartons")
+    public List<CartonBarcodeService.Assigned> assignCartons() {
+        return cartons.assignMissing();
+    }
+
+    /** The carton stickers for the supplier: format SHEET (A4 with the 3D carton) or LABEL (100 x 80 mm). */
+    @GET
+    @Path("/cartons/labels.pdf")
+    @Produces("application/pdf")
+    public Response cartonLabels(@QueryParam("productId") List<Long> productIds, @QueryParam("format") String format) {
+        return Response.ok(cartons.labels(productIds, CartonLabelPdf.Format.parse(format)))
+                .header("Cache-Control", "private, no-store")
+                .header("Content-Disposition", "attachment; filename=\"carton-labels.pdf\"")
+                .build();
     }
 
     /** Print-ready EAN-13, 300 dpi unless asked otherwise. */
