@@ -33,6 +33,11 @@ public class CountryService {
         return code == null ? null : countries.findByCode(code).orElse(null);
     }
 
+    /** {@link #find} for several codes in one read, by code; an unknown code is left out (find gives null). */
+    public java.util.Map<String, Country> findAll(java.util.Collection<String> codes) {
+        return countries.findAllByCode(codes);
+    }
+
     @Transactional
     public Country save(Country country) {
         if (country == null) {

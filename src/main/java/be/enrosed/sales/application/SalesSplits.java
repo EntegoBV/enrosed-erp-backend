@@ -68,6 +68,7 @@ public class SalesSplits {
     @Inject IncomingPaymentService incoming;
     @Inject EntityManager entities;
     @Inject jakarta.enterprise.inject.Instance<SalesListPreloads> preloads;
+    @Inject jakarta.enterprise.inject.Instance<be.enrosed.shared.http.RequestReads> reads;
     @Inject ObjectMapper json;
     @Inject CatalogMutationLock catalogLock;
     @Inject ActivityLogService activity;
@@ -534,11 +535,15 @@ public class SalesSplits {
     private Map<Long, Product> catalog() { return products.list().stream().collect(Collectors.toMap(Product::id, Function.identity())); }
     private SalesSplitPartEntity part(long id) {
         SalesListPreloads held = SalesListPreloads.held(preloads);
-        return held != null ? held.splitParts.get(id) : entities.find(SalesSplitPartEntity.class, id);
+        if (held != null) return held.splitParts.get(id);
+        /* One staff read asks the same document up to five times; a document that is no part (a miss, which the
+           persistence context does not keep) is asked of the database once (RequestReads, 2026-12-18). */
+        return be.enrosed.shared.http.RequestReads.once(reads, "split-part:" + id, () -> entities.find(SalesSplitPartEntity.class, id));
     }
     private void savePart(SalesOrder order, SalesSplitGroupEntity group, int number, boolean waiting, SalesSplitPricing pricing) {
         var part = new SalesSplitPartEntity(); part.salesOrderId = order.id(); part.order = entities.getReference(SalesEntities.SalesOrderEntity.class, order.id());
         part.group = group; part.partNumber = number; part.waitingForStock = waiting; part.pricingJson = write(pricing); entities.persist(part);
+        be.enrosed.shared.http.RequestReads.forget(reads);
     }
     private SalesSplitPricing read(String value) { try { return json.readValue(value, SalesSplitPricing.class); } catch (Exception e) { throw new IllegalStateException("Opgeslagen orderverdeling is niet leesbaar", e); } }
     private String write(Object value) { try { return json.writeValueAsString(value); } catch (Exception e) { throw new IllegalStateException("Orderverdeling kon niet vastgelegd worden", e); } }

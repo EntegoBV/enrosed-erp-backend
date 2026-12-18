@@ -235,13 +235,22 @@ public class InboxFollowUps {
         Map<Long, BigDecimal> totals = new HashMap<>();
         if (candidates.isEmpty() || !sales.isResolvable()) return totals;
         SalesOrderService service = sales.get();
-        for (Candidate candidate : candidates) {
+        /* The documents in one read and priced as one page (2026-12-18), as the Pijplijn does; a document apart only when
+           the page cannot be priced. One removed meanwhile has no amount. */
+        List<SalesOrder> documents = service.getAll(candidates.stream().map(Candidate::documentId).distinct().toList());
+        List<be.enrosed.sales.domain.PricedOrder> priced = null;
+        try {
+            priced = service.priceAll(documents);
+        } catch (RuntimeException together) {
+            LOG.debugf("Inbox: de voorstellen worden per document geprijsd (%s)", together.getClass().getSimpleName());
+        }
+        for (int index = 0; index < documents.size(); index++) {
+            SalesOrder document = documents.get(index);
             try {
-                SalesOrder document = service.get(candidate.documentId());
                 /* Excl. VAT, like the Pijplijn and a card's open quotes: one quote reads the same on every CRM screen. */
-                totals.put(candidate.documentId(), service.priceAll(List.of(document)).get(0).totals().total());
+                totals.put(document.id(), (priced != null ? priced.get(index) : service.priceAll(List.of(document)).get(0)).totals().total());
             } catch (RuntimeException unpriced) {
-                LOG.debugf("Inbox: voorstel bij document %d zonder bedrag", candidate.documentId());
+                LOG.debugf("Inbox: voorstel bij document %d zonder bedrag", document.id());
             }
         }
         return totals;

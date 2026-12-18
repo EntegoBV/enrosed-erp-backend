@@ -174,6 +174,10 @@ public class PdfPurchaseRenderer {
     @Inject
     Instance<PurchasePriceResolver> prices;
 
+    /** The drawn product photos across documents (2026-12-18); hand-built renderers draw each one themselves. */
+    @Inject
+    Instance<be.enrosed.catalog.adapter.out.document.PdfPhotoCache> photoCache;
+
     private PurchasePriceResolver resolver() {
         return prices != null && prices.isResolvable() ? prices.get() : PurchasePriceResolver.legacy();
     }
@@ -1114,17 +1118,22 @@ public class PdfPurchaseRenderer {
         Photo photo = product == null ? null : product.primaryPhoto();
         if (photo == null || photo.storageKey() == null || photo.storageKey().isBlank()) return null;
         String encoded = cache.computeIfAbsent(photo.storageKey(), storageKey -> {
-            try (InputStream data = products.photoData(storageKey)) {
-                byte[] bytes = data.readAllBytes();
-                String value = contained
-                        ? imageEncoder.encodeContained(bytes, 360, 360, Color.WHITE)
-                        : imageEncoder.encode(bytes, 320);
-                return value == null ? "" : value;
-            } catch (Exception exception) {
-                LOG.warnf("Productfoto %s kon niet in inkoop-PDF: %s",
-                        storageKey, exception.getMessage());
-                return "";
-            }
+            java.util.function.Supplier<String> drawn = () -> {
+                try (InputStream data = products.photoData(storageKey)) {
+                    byte[] bytes = data.readAllBytes();
+                    String value = contained
+                            ? imageEncoder.encodeContained(bytes, 360, 360, Color.WHITE)
+                            : imageEncoder.encode(bytes, 320);
+                    return value == null ? "" : value;
+                } catch (Exception exception) {
+                    LOG.warnf("Productfoto %s kon niet in inkoop-PDF: %s",
+                            storageKey, exception.getMessage());
+                    return "";
+                }
+            };
+            /* Across documents too (PdfPhotoCache, 2026-12-18), by key and by the way it is drawn. */
+            return photoCache != null && photoCache.isResolvable()
+                    ? photoCache.get().get((contained ? "purchase-360:" : "purchase-320:") + storageKey, drawn) : drawn.get();
         });
         return encoded.isBlank() ? null : encoded;
     }

@@ -262,12 +262,8 @@ public class InboxMoments {
         if (ids.isEmpty() || !sales.isResolvable()) return moments;
         Map<Long, BigDecimal> totals = new HashMap<>();
         SalesOrderService service = sales.get();
-        List<SalesOrder> documents = new ArrayList<>();
-        for (Long id : ids) {
-            try {
-                documents.add(service.get(id));
-            } catch (RuntimeException gone) { /* deleted meanwhile: no total */ }
-        }
+        /* In one read (2026-12-18); one deleted meanwhile has no total. */
+        List<SalesOrder> documents = service.getAll(ids);
         try {
             List<PricedOrder> priced = service.priceAll(documents);
             for (int i = 0; i < documents.size(); i++) totals.put(documents.get(i).id(), priced.get(i).totals().totalInclVat());

@@ -6479,3 +6479,134 @@ The price-free inspection brief links variant photos, supplier references A and
 carton references C. `PurchaseCartonSheets` places the same artwork and full-size
 labels in supplier V2 and the inspection PDF before the final signature page.
 See docs/purchase-inspection-export.md for independent options and missing data.
+
+## Speed round 2: Mail, Vraag Enrosed and PDFs without changing a figure (be-speed, 2026-12-18)
+
+Every answer of the base jar (fix-apps) and of this branch compared on a copy of production of 2026-12-15 brought to
+2026-12-18 (migrations, mail clean and sort passes) plus a small overlay for paths the copy never reached: 3,091 GET and
+Vraag Enrosed answers, 0 different (2,929 byte-equal, 148 PDFs equal without their creation date and /ID, 14 only in
+timestamps). Kit: `work/kosten-ai/run/speed` (capture.py, compare.py, PdfNorm.java, measure.py, fake-claude.mjs for Vraag
+Enrosed, bm.sql + capture-bm.py for dossier mail); the review round's own copy, overlay and runs in `run/speed/r2`
+(overlay.sql, bm-tie.sql, bm.sh, REPORT.md next to it).
+- `SalesOrderService.getAll(ids)`: a page of documents with lines and pallets in a few reads, each as `get(id)` gives it,
+  in the order asked; an id without a readable document is left out (the loops skipped it). Use it instead of `get` in a
+  loop. Used by the Pijplijn, `InboxRelations.money`, `InboxMoments`, `InboxErpBrief`, `InboxFollowUps` (now one
+  `priceAll` with the per-document fallback) and `AskTools`.
+- New port methods with one-by-one defaults in `SalesRepositories` (a new adapter gets the old behaviour for free):
+  `Orders.findAllById`, `Customers.findAllById` (contact moments in findById's order, `doneAt, id`) and
+  `Countries.findAllByCode`; the Panache adapters read them in one query, or from the RequestReads table a staff GET
+  already keeps.
+- `priceAll` reads the customers (`CustomerService.getAll`) and countries (`CountryService.findAll`) of a page with more
+  than one of them in one read each; a customer that is not found is still asked (and refused) by `get`.
+- `IncomingPayments.forOrders` + `IncomingPaymentService.summary(order, priced, receipts)`: a page's receipts in one read.
+- `AskTools`: money_open, relation_overview's documents, find_document and the credit-note credit use getAll + priceAll
+  (each alone when the page fails) + one receipts read. No request-scoped preload there: the question is a POST.
+- `DocumentMails.of` is NOT changed: one query per number, as before. A one-pass query (row_number per number) was tried
+  and reverted in review: at the 400-candidate cut a tie on sent_at was broken by a sort shared with the document's other
+  numbers (another set of mails could come back), and on a mailbox of production size it was no faster (no hits) or about
+  2.4 times slower (many substring hits). Do not bring it back without a tie-break and a timing on a big mailbox.
+- `SalesSplits.part(id)` is read once per staff GET, hit or miss (RequestReads `split-part:<id>`); `savePart` forgets.
+- `PdfPhotoCache`: the drawn product photo of the sales PDFs (240 px) and the purchase PDFs (360/320 px) by storage key
+  and drawing, 8 MB LRU; only a made picture is kept. It relies on insert-only storage keys (a new upload gets a new UUID
+  key, a sha256 key is its own content, blobs are deleted only without references). A storage that ever rewrites the
+  bytes under an existing key (an S3 variant, say) must clear this cache.
+- `PdfImageReuse` (be.enrosed.shared, hooked in `PdfFonts.render` and `CatalogPdfFonts` before the layout): the logo's
+  pdfbox encoding is made once per process. The first PDF lets pdfbox decode and deflate the 4064 x 675 RGBA logo as
+  always and keeps the image stream and soft mask (dictionaries with the same keys in the same order, values and direct
+  flags, and the encoded bytes); later PDFs get new objects in their own document built from that, so the file is the
+  same byte for byte (checked strictly with fixed dates and /ID, and on every captured PDF). Only bytes registered by
+  `Brand` are reused; anything unexpected goes the usual way. It reaches into openhtmltopdf (the user agent's private
+  `_outputDevice`, by reflection): re-check it when openhtmltopdf or pdfbox is upgraded (it falls back to the plain path
+  when the field is gone).
+- Local copy: /api/inbox/pipeline 405 -> 23 statements, a customer card 72 -> 33, money_open 206 -> 38; a quote PDF with
+  six photos about 250 -> 160 ms with the photo cache, then about 150 -> 45 ms with the logo kept (purchase PDF 138 -> 32
+  ms, inspection PDF 405 -> 310 ms; median of 7 warm calls, two rounds). Seen and left: money_open US reads each container's invoices one by one (no purchase invoices on the
+  copy to measure); the sales list's CPU is mostly the pallet packer (PalletPacker, about 45 % of its samples), the same
+  work per document per request (a memo would be a cross-request cache).
+- Limits of the proof: the copy has no purchase invoices, costs, bank lines, documents in other currencies or partner
+  documents of more than one customer, and its customer account has no PDF document; the dossier-mail check runs on a
+  synthetic mailbox (bm.sql + bm-tie.sql, 240 answers). Writes were not exercised against the request caches. The overlay
+  (r2/overlay.sql) adds follow-up candidates of six customers, contact moments (with a tie on done_at) and a deleted quote.
+
+## Gedeeld: files shared into ENROSED (share round, fixed after the review, 2026-12-18)
+
+Emre shares a file from WhatsApp, Mail, Files or the web; the server reads it, proposes where it belongs, and nothing is
+filed, booked, linked or sent before his own tap. The contract for the apps and the web, with real answers, is
+`work/apps-r11/next/SHARE-API.md`; the words are in `work/apps-r11/next/WORDS.md`.
+- **Package** `be.enrosed.media.share`: `SharedFileResource` (`/api/shared-files`, every endpoint admin, class-level
+  `@RolesAllowed`), `SharedFileService` (upload, lists, his taps), `SharedReader` (threads, sweep, caps), `SharedReading`
+  (claim, read, ask, keep; the eager invoice reading), `SharedText` (the server's own reading), `SharedReadingPrompt`,
+  `SharedChecks` (Claude's answer checked), `SharedPlaces` (the decision, plain code), `SharedWorlds` (what the server
+  knows), `SharedPdf` (photos to A4 PDF, pictures for Claude), `SharedDtos`.
+- **Tables** (`docs/migrations/2026-12-18/shared-files-postgresql.sql`, additive, rerunnable): `shared_drop` (one per
+  request, `request_id` unique: a retry never makes a second), `shared_item` (a document found, its proposal JSON, where
+  it went, `undo_json` = exactly what filing made, `spent` = never read again), `shared_file` (file to asset to item),
+  `shared_ai_call` (one row per
+  call to Claude, two days). The bytes live in the media library; same bytes = same asset. States are plain varchar.
+- **States**: drop READING / READ; item READY, UNREAD (no AI reading, `unread` says why; the server's own match may
+  still propose), READING (split or read again), DONE (`done_how` FILED, BOOKED, QUOTED, ALREADY, LINKED, SPLIT),
+  SET_ASIDE ("Niet nodig": the item leaves the list, nothing else changes). The sweep (every minute) writes LINKED when
+  every file of an open item got a place elsewhere.
+- **Departure from PLAN 1.2: set-aside does not archive** (third review, 2026-12-18). PLAN had "its own new, unlinked
+  files go to Archief". An archived asset refuses every link (409), so a later booking of the same bytes from Factuur
+  boeken, the mail or a new share could not hang the invoice on its cost: his rule, a cost never without its invoice.
+  Now the files stay where they are (a file that hangs nowhere stays parked in Overig); `undo_json.archived` of a new
+  set-aside is empty. Kept for items set aside before this change: `reopen` restores `undo_json.archived`, and a
+  re-share restores such an asset (`restoreSetAside`, C4). Filing pictures as one PDF still sends the pictures to
+  Archief (Terugzetten restores them).
+- **The reading**: claim (one transaction), load the bytes (second), ask Claude outside any transaction, keep (third,
+  only while the claim is still ours). A unit is one call: the new files of a share, or one split or read-again item.
+  Parts made while a reading runs are read by that same reading after its keep; split and read-again never clear a
+  running claim. Attempt 1 fails: the sweep tries again after 5 minutes. Attempt 2 fails: the share ends READ with
+  UNREAD "Dit kon niet gelezen worden." built from the rows. A third claim (the process went down twice while reading)
+  touches no bytes at all. Those items are `spent`: Opnieuw lezen answers 409 "Dit bestand kan niet gelezen worden; kies
+  zelf waar het hoort.", Apart sorteren makes spent parts from the rows alone, `/text` answers 404 without reading. A
+  retry resets `attempts`, so the mark must sit on the item. Then, for invoice kinds, the unchanged
+  `InvoiceReadingService` on its own thread.
+- **Caps** (`enrosed.share.*`, SHARE_* variables): 25 MB a file, 1 document or 10 pictures a request, 200 files a person
+  a day; AI 40 calls an hour (above it the share waits for the sweep) and 200 a day (then UNREAD "Vandaag al 200
+  gelezen."), counted from `shared_ai_call` (a split of ten counts ten, a failed call counts); two sort threads; eager
+  invoice readings 60 a day; read again twice per item; Terugzetten 7 days. `ERP_AI_ENABLED=false` stops the AI sort.
+- **Privacy, what leaves for Claude**: a document's text (at most 15,000 characters) in a tag of its own, or a scan's
+  first 5 pages; pictures only redrawn by `SharedPdf.forClaude` (upright, 1,600 px, JPEG, no EXIF), never an original:
+  a picture that cannot be drawn keeps its unit with the server unless the library made a re-encoded web copy (a web
+  key of its own: `MediaService.applyWeb` keeps the original's key for a small, EXIF-turned or animated picture). The
+  eager invoice reading gets pictures as their A4 PDF. Context: our name, VAT and address (as the receiver), the
+  supplier list, the offered containers, the folders, the catalogue keys for pictures, his note as data. Never a
+  customer, contact, e-mail, amount, IBAN or bank line: customers are matched on the server only. The log names the
+  share, counts and kinds, never a title, number or file name. An identity document keeps no number, date or phone.
+- **Exact evidence only for HIGH**: a cost reference, and a PO's purchase-invoice number, counts only as the printed
+  invoice number and only with the same party (else it asks; a party proven to be another: no match); our own VAT
+  number is never the issuer; "Eigen document" HIGH only by one of our own numbers;
+  a dossier already full for that kind (5, invoice kinds 10, as `addDocument` counts) makes a FILE proposal ask.
+- **Full dossier after the reading** (third review): `file()` counts the PO's documents of that kind itself, with the
+  order row locked as `addDocument` locks it, before anything is written. Full: every open item whose proposal files on
+  that PO as that kind becomes MEDIUM ("Bij PO-…?", why "al 5 keer Packing list", `SharedPlaces.asked`), then
+  `DossierFull` (a `BusinessRuleException` with addDocument's own two sentences) gives the 409; `accept` and `file` are
+  `@Transactional(dontRollbackOn = DossierFull.class)` so the questions commit with the refusal. A filing that fills the
+  dossier does the same for the others. Items another request holds are skipped (`for update skip locked`): waiting
+  for them would deadlock against that request's wait for the order lock. Keep the two sentences in step with
+  `PurchaseOrderService.addDocument`.
+- **`GET /api/shared-files/{id}/text`**: the server's own text of an item's one file (XLSX, DOCX, CSV, TXT, a PDF with a
+  text layer), 15,000 characters, 404 "Dit bestand heeft geen leesbare tekst.". The clients put it in Offerte uit tekst
+  for an order that is not a PDF or picture of at most 20 MB (`/api/erp-ai/order-lines` reads only those as a file).
+- **Linux microsecond rule**: `claim()` truncates its time to MICROS, as Postgres keeps it; `keep()` finds its own
+  claim by that value. A nanosecond `Instant.now()` (Linux, the production image) never equals what comes back from
+  the database, and every share would stay READING. A Mac clock hides this. Same guard as `WebOrderMails`.
+- **Office memory rule**: never open a shared XLSX or DOCX as a whole (`XSSFWorkbook`, `XWPFDocument`): a workbook of a
+  few sheets just under POI's 100 MB part limit needs more than a gigabyte, and production runs with
+  `-XX:+ExitOnOutOfMemoryError`. `SharedText` reads the zip parts with StAX from a temp file: sheet order, number
+  formats, shared strings up to 2 million characters and 1 million entries, sheets until 15,000 characters, at most
+  64 MB unzipped per sheet, strings or document part and 400 MB per file; a DTD is not read. The StAX factory must stay
+  non-coalescing: coalescing buffers one text node whole (a 389 KB xlsx with one 380 MB string needed 2 GB). What
+  the reader keeps whole (a tag with its attributes, a comment, CDATA, a PI) is cut at 1 MB by `SharedText.Markup`,
+  nesting at 500. Every builder (a cell, a line, a table row, tabs) stops at 15,000 characters. Proof (run/checks/rcfix,
+  rcfix2): three 99.6 MB sheets, a 95 MB strings table and a 95 MB document read in 1 to 2 s at `-Xmx128m` with the
+  Dockerfile flags (the old code died at `-Xmx1500m`); nine crafted files (one 380 MB string, inline string, w:t, a
+  300 MB attribute or comment, 80 million empty strings, 50 million levels deep, 8 million table cells, tabs) read
+  at `-Xmx48m` (the first pass died at `-Xmx512m`).
+- **Proof scripts**: `work/kosten-ai/run/checks/r3fix-server` (cases.py: full dossier, refusal, Niet nodig then booking;
+  reset.sh), `work/kosten-ai/run/checks/share` (full.sh, check.py; set TREE, APP, DB and the ports for another
+  stand) and `work/kosten-ai/run/checks/rcfix` (cases.py, a case per review finding; s1.py and s1-kill.sh with the
+  production JVM flags, start-prod.sh), `work/kosten-ai/run/checks/rcfix2` (after the verification: v1.py and the
+  crafted files, v2.sh spent shares, v3.py container invoice numbers, v4.py the web copy that is the original).

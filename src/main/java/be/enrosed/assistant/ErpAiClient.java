@@ -10,11 +10,13 @@ import com.anthropic.errors.PermissionDeniedException;
 import com.anthropic.errors.UnauthorizedException;
 import com.anthropic.models.beta.messages.BetaBase64ImageSource;
 import com.anthropic.models.beta.messages.BetaBase64PdfSource;
+import com.anthropic.models.beta.messages.BetaCacheControlEphemeral;
 import com.anthropic.models.beta.messages.BetaContentBlockParam;
 import com.anthropic.models.beta.messages.BetaImageBlockParam;
 import com.anthropic.models.beta.messages.BetaOutputConfig;
 import com.anthropic.models.beta.messages.BetaRequestDocumentBlock;
 import com.anthropic.models.beta.messages.BetaStopReason;
+import com.anthropic.models.beta.messages.BetaTextBlockParam;
 import com.anthropic.models.beta.messages.MessageCreateParams;
 import com.anthropic.models.beta.messages.StructuredMessage;
 import com.anthropic.models.beta.messages.StructuredMessageCreateParams;
@@ -33,7 +35,7 @@ import java.util.Optional;
 
 /**
  * The only class of the ERP AI that knows Anthropic: one request, one structured answer. Model `claude-opus-5-5` by
- * default with effort low; no temperature and no fallback models. 60 s and one retry; reading order lines (a PDF or a
+ * default with effort low; no temperature, and a fallback model only for Gedeeld (read). 60 s and one retry; reading order lines (a PDF or a
  * photo, up to 80 lines back) gets 90 s. The key is the server's `ANTHROPIC_API_KEY`, the same one the mail app, the
  * bank AI and Factuur lezen use; without it, or with `enrosed.ai.enabled=false`, nothing here is offered. A refusal, a
  * cut-off answer and every failure become one calm Dutch 409; the log names the kind, the model, the time and the token
@@ -52,6 +54,8 @@ public class ErpAiClient {
     static final long EXPLAIN_MAX_TOKENS = 8000L;
     /* Up to 80 lines of about eighty tokens each, plus the thinking over a document. */
     static final long ORDER_MAX_TOKENS = 16000L;
+    /* Only {@link #read} (Gedeeld) asks for a fallback model on a refusal; the older requests stay as they were. */
+    static final String FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
     @ConfigProperty(name = "enrosed.ai.api-key") Optional<String> apiKey;
     @ConfigProperty(name = "enrosed.ai.enabled", defaultValue = "true") boolean enabled;
@@ -87,6 +91,60 @@ public class ErpAiClient {
     /** `bytes` and `mediaType` are null without a file; the type is one of PDF, JPEG, PNG, GIF, WEBP, sniffed from the bytes. */
     public Reply<ErpAiPrompts.OrderReading> orderLines(byte[] bytes, String mediaType, String user) {
         return ask("order-lines", orderParams(model(), bytes, mediaType, user), ORDER_TIMEOUT);
+    }
+
+    /**
+     * One piece of a user message for {@link #read}: a text, or a file (application/pdf, image/jpeg, image/png,
+     * image/gif or image/webp, sniffed from the bytes by the caller).
+     */
+    public record Part(String text, byte[] bytes, String mediaType) {
+        public static Part text(String text) {
+            return new Part(text, null, null);
+        }
+
+        public static Part file(byte[] bytes, String mediaType) {
+            return new Part(null, bytes, mediaType);
+        }
+    }
+
+    /**
+     * Gedeeld (2026-12-18): one structured answer to a fixed system text (sent as a cached block) and one user message
+     * of several parts (a document, up to ten pictures, then the text). Same key, model, effort and trusted address as
+     * the rest of the ERP AI, 60 s and one retry; a request the model's safety check declines runs on the API's default
+     * fallback model (beta server-side-fallback-2026-07-01), as Factuur lezen does. The log line names the kind, model,
+     * time, tokens and stop reason, never the content; every failure is {@link AiFailed}.
+     */
+    public <T> Reply<T> read(String kind, String system, Class<T> answer, List<Part> parts, long maxTokens) {
+        return ask(kind, readParams(model(), system, answer, parts, maxTokens), TIMEOUT);
+    }
+
+    /** The {@link #read} request as it leaves; package-visible for an offline look at the JSON. */
+    <T> StructuredMessageCreateParams<T> readParams(String wanted, String system, Class<T> answer, List<Part> parts, long maxTokens) {
+        List<BetaContentBlockParam> blocks = new ArrayList<>();
+        for (Part part : parts) {
+            if (part.bytes() == null) {
+                blocks.add(BetaContentBlockParam.ofText(BetaTextBlockParam.builder().text(part.text()).build()));
+                continue;
+            }
+            String data = Base64.getEncoder().encodeToString(part.bytes());
+            blocks.add("application/pdf".equals(part.mediaType())
+                    ? BetaContentBlockParam.ofDocument(BetaRequestDocumentBlock.builder()
+                            .source(BetaBase64PdfSource.builder().data(data).build()).build())
+                    : BetaContentBlockParam.ofImage(BetaImageBlockParam.builder()
+                            .source(BetaBase64ImageSource.builder().data(data).mediaType(imageType(part.mediaType())).build()).build()));
+        }
+        return MessageCreateParams.builder()
+                .model(wanted)
+                .maxTokens(maxTokens)
+                .systemOfBetaTextBlockParams(List.of(BetaTextBlockParam.builder()
+                        .text(system)
+                        .cacheControl(BetaCacheControlEphemeral.builder().build())
+                        .build()))
+                .addUserMessageOfContentBlockParams(blocks)
+                .addBeta(FALLBACK_BETA)
+                .fallbacksDefault()
+                .outputConfig(StructuredOutputConfig.<T>builder().format(answer).effort(effort()).build())
+                .build();
     }
 
     /** The question request as it leaves; package-visible for an offline look at the JSON. */

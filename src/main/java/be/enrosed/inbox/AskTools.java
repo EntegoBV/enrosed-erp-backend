@@ -79,6 +79,7 @@ public class AskTools {
     @Inject Instance<SalesOrderService> sales;
     @Inject Instance<IncomingPaymentService> payments;
     @Inject Instance<CompanyCostService> costs;
+    @Inject Instance<be.enrosed.sourcing.application.PurchaseInvoiceService> purchaseInvoices;
 
     /* ================================================================== the ledger */
 
@@ -305,10 +306,9 @@ public class AskTools {
                 .setParameter("id", customerId).setMaxResults(30).getResultList();
         ArrayNode quotes = json.createArrayNode();
         ArrayNode unpaid = json.createArrayNode();
-        LocalDate today = LocalDate.now(InboxService.ZONE);
-        for (Object value : ids) {
-            Document document = document(((java.lang.Number) value).longValue(), today);
-            if (document == null) continue;
+        List<Long> numbers = ids.stream().map(value -> ((java.lang.Number) value).longValue()).toList();
+        Map<Long, BigDecimal> credit = openCredit(numbers);
+        for (Document document : documents(numbers, credit)) {
             if (!document.order().isClaimDocument() && quotes.size() < 6) {
                 quotes.add(documentRow(document, ledger));
             } else if (document.order().isInvoice() && document.open() != null && unpaid.size() < 8) {
@@ -432,12 +432,10 @@ public class AskTools {
         String wanted = number.toLowerCase(Locale.ROOT);
         ObjectNode out = json.createObjectNode();
         ArrayNode found = out.putArray("documents");
-        LocalDate today = LocalDate.now(InboxService.ZONE);
-        for (Object value : em.createNativeQuery("select id from sales_order where lower(number) = :n and deleted_at is null")
-                .setParameter("n", wanted).setMaxResults(3).getResultList()) {
-            Document document = document(((java.lang.Number) value).longValue(), today);
-            if (document != null) found.add(documentRow(document, ledger));
-        }
+        List<Long> numbered = ((List<Object>) em.createNativeQuery("select id from sales_order where lower(number) = :n and deleted_at is null")
+                .setParameter("n", wanted).setMaxResults(3).getResultList()).stream().map(value -> ((java.lang.Number) value).longValue()).toList();
+        Map<Long, BigDecimal> credit = openCredit(numbered);
+        for (Document document : documents(numbered, credit)) found.add(documentRow(document, ledger));
         for (Object[] row : (List<Object[]>) em.createNativeQuery("select o.id, o.number, o.alias, o.status, o.orderdate, o.shippedon,"
                         + " o.expectedarrival, o.port_arrived_on, o.warehouse_arrival_on, o.trackingreference, s.name from purchase_order o"
                         + " left join supplier s on s.id = o.supplierid where lower(o.number) = :n and o.deleted_at is null")
@@ -466,17 +464,72 @@ public class AskTools {
         return out;
     }
 
+    /**
+     * What the issued credit notes of these invoices still hold, by invoice: a credit note takes the invoice back also
+     * before it is set off; a part set off or paid back is already in the payments and no longer counts.
+     */
+    @SuppressWarnings("unchecked")
+    private Map<Long, BigDecimal> openCredit(java.util.Collection<Long> invoiceIds) {
+        Map<Long, BigDecimal> credit = new HashMap<>();
+        if (invoiceIds.isEmpty() || !sales.isResolvable() || !payments.isResolvable()) return credit;
+        List<Long> noteIds = ((List<Object>) em.createNativeQuery("select id from sales_order where credited_invoice_id in (:ids)"
+                + " and deleted_at is null").setParameter("ids", invoiceIds).getResultList()).stream()
+                .map(value -> ((java.lang.Number) value).longValue()).toList();
+        if (noteIds.isEmpty()) return credit;
+        /* The notes in one read, priced as one page and their receipts in one read (2026-12-18); a note that cannot be
+           read or priced is left out, as before. */
+        List<SalesOrder> notes = sales.get().getAll(noteIds).stream().filter(note -> note.isCreditNote()
+                && note.creditedInvoiceId() != null && PartnerFinancingService.issued(note)).toList();
+        Map<Long, PricedOrder> priced = priced(notes);
+        Map<Long, List<be.enrosed.sales.domain.SalesPayment>> receipts = receipts(notes);
+        for (SalesOrder note : notes) {
+            try {
+                PricedOrder pricedNote = priced.get(note.id());
+                if (pricedNote == null) continue;
+                BigDecimal held = payments.get().summary(note, pricedNote, receipts.get(note.id())).creditEur();
+                if (held != null && held.signum() > 0) credit.merge(note.creditedInvoiceId(), held, BigDecimal::add);
+            } catch (RuntimeException unreadable) {
+                LOG.debugf("Vraag Enrosed: credit note %s could not be read", note.id());
+            }
+        }
+        return credit;
+    }
+
     /** One sales document read and priced as its own screen does; the open amount only for an issued invoice. */
     record Document(SalesOrder order, PricedOrder priced, BigDecimal open, String customer) {}
 
-    private Document document(long id, LocalDate today) {
+    /**
+     * The documents of these ids, each read and priced as its own screen does, in the order asked; one that cannot be
+     * read or priced is left out. One read of the documents, one pricing of the page and one read of the receipts for
+     * all of them (2026-12-18), instead of a read of the catalogue and the receipts per document.
+     */
+    private List<Document> documents(List<Long> ids, Map<Long, BigDecimal> credit) {
+        if (ids.isEmpty()) return List.of();
+        List<SalesOrder> orders = sales.get().getAll(ids);
+        Map<Long, PricedOrder> priced = priced(orders);
+        Map<Long, List<be.enrosed.sales.domain.SalesPayment>> receipts = receipts(orders.stream()
+                .filter(order -> order.isInvoice() && PartnerFinancingService.issued(order)).toList());
+        List<Document> found = new ArrayList<>(orders.size());
+        for (SalesOrder order : orders) {
+            Document document = document(order, priced.get(order.id()), receipts.get(order.id()), credit);
+            if (document != null) found.add(document);
+        }
+        return found;
+    }
+
+    private Document document(SalesOrder order, PricedOrder priced, List<be.enrosed.sales.domain.SalesPayment> receipts,
+                              Map<Long, BigDecimal> credit) {
+        long id = order.id();
+        if (priced == null) {
+            LOG.debugf("Vraag Enrosed: document %d could not be read", id);
+            return null;
+        }
         try {
-            SalesOrder order = sales.get().get(id);
-            if (order == null) return null;
-            PricedOrder priced = sales.get().price(order);
             BigDecimal open = null;
             if (order.isInvoice() && PartnerFinancingService.issued(order)) {
-                BigDecimal remaining = payments.get().summary(order, priced).remainingEur();
+                BigDecimal remaining = payments.get().summary(order, priced, receipts).remainingEur();
+                /* What its credit notes still hold comes off, as on the invoice's own screen. */
+                if (remaining != null) remaining = remaining.subtract(credit.getOrDefault(id, BigDecimal.ZERO));
                 if (remaining != null && remaining.compareTo(HALF_CENT) >= 0) open = remaining;
             }
             String customer = null;
@@ -488,6 +541,35 @@ public class AskTools {
         } catch (RuntimeException unreadable) {
             LOG.debugf("Vraag Enrosed: document %d could not be read", id);
             return null;
+        }
+    }
+
+    /** The page priced at once, as the sales list prices it; when that fails, each document alone (InboxRelations.money). */
+    private Map<Long, PricedOrder> priced(List<SalesOrder> orders) {
+        Map<Long, PricedOrder> found = new HashMap<>();
+        if (orders.isEmpty()) return found;
+        try {
+            List<PricedOrder> all = sales.get().priceAll(orders);
+            for (int index = 0; index < orders.size(); index++) found.put(orders.get(index).id(), all.get(index));
+        } catch (RuntimeException together) {
+            for (SalesOrder order : orders) {
+                try {
+                    found.put(order.id(), sales.get().priceAll(List.of(order)).get(0));
+                } catch (RuntimeException alone) {
+                    LOG.debugf("Vraag Enrosed: document %d could not be priced", order.id());
+                }
+            }
+        }
+        return found;
+    }
+
+    /** The receipts of these documents in one read; when that fails, each summary reads its own as before. */
+    private Map<Long, List<be.enrosed.sales.domain.SalesPayment>> receipts(List<SalesOrder> orders) {
+        if (orders.isEmpty()) return Map.of();
+        try {
+            return payments.get().receiptsOf(orders.stream().map(SalesOrder::id).toList());
+        } catch (RuntimeException unreadable) {
+            return Map.of();
         }
     }
 
@@ -586,13 +668,12 @@ public class AskTools {
         if ("CUSTOMERS".equals(side)) {
             if (!sales.isResolvable() || !payments.isResolvable()) throw new Refused("Sales are not available here.");
             List<Document> open = new ArrayList<>();
-            for (Object value : em.createNativeQuery("select id from sales_order where doctype = 'FACTUUR' and deleted_at is null"
+            List<Long> issued = ((List<Object>) em.createNativeQuery("select id from sales_order where doctype = 'FACTUUR' and deleted_at is null"
                             + " and status not in ('CONCEPT', 'BETAALD', 'GEANNULEERD', 'AFGEWEZEN', 'VERLOPEN') and number is not null"
                             + " order by orderdate desc nulls last, id desc")
-                    .setMaxResults(120).getResultList()) {
-                Document document = document(((java.lang.Number) value).longValue(), today);
-                if (document != null && document.open() != null) open.add(document);
-            }
+                    .setMaxResults(120).getResultList()).stream().map(value -> ((java.lang.Number) value).longValue()).toList();
+            Map<Long, BigDecimal> credit = openCredit(issued);
+            for (Document document : documents(issued, credit)) if (document.open() != null) open.add(document);
             BigDecimal total = BigDecimal.ZERO;
             BigDecimal overdue = BigDecimal.ZERO;
             int late = 0;
@@ -627,37 +708,70 @@ public class AskTools {
         out.put("unpaidCosts", unpaid.size());
         out.put("unpaidCostsOpenTotal", eur(unpaid.stream().map(CostView::openEur).reduce(BigDecimal.ZERO, BigDecimal::add)));
         for (CostView view : unpaid.stream().limit(12).toList()) list.add(costRow(view, ledger));
-        /* Supplier invoices: what is paid in the invoice's own currency, as MailBills reads it; a settled stream is paid. */
-        Map<Long, BigDecimal> paid = new HashMap<>();
-        Set<Long> settled = new java.util.HashSet<>();
-        for (Object[] row : (List<Object[]>) em.createNativeQuery("select p.invoice_id, p.amount, p.settles_stream, p.currency, i.currency"
-                + " from purchase_payment p join purchase_invoice i on i.id = p.invoice_id").getResultList()) {
-            long invoice = ((java.lang.Number) row[0]).longValue();
-            if (Boolean.TRUE.equals(row[2])) settled.add(invoice);
-            if (row[1] != null && java.util.Objects.equals(row[3], row[4])) paid.merge(invoice, (BigDecimal) row[1], BigDecimal::add);
+        /* Supplier invoices: their payments as the container screen assigns them (a payment left on automatic counts for
+           its payee's invoice), compared in the invoice's own currency; a settled stream is paid. */
+        Map<Long, Object[]> paymentRows = new HashMap<>();
+        for (Object[] row : (List<Object[]>) em.createNativeQuery("select id, amount, currency, settles_stream, amounteur from purchase_payment")
+                .getResultList()) {
+            paymentRows.put(((java.lang.Number) row[0]).longValue(), row);
         }
         ArrayNode invoices = out.putArray("supplierInvoices");
         int unpaidInvoices = 0;
-        for (Object[] row : (List<Object[]>) em.createNativeQuery("select i.id, i.order_id, i.number, i.invoice_date, i.amount, i.currency,"
-                        + " o.number, s.name from purchase_invoice i join purchase_order o on o.id = i.order_id and o.deleted_at is null"
-                        + " left join supplier s on s.id = o.supplierid where i.amount > 0 order by i.invoice_date asc nulls last, i.id")
-                .getResultList()) {
-            long id = ((java.lang.Number) row[0]).longValue();
-            BigDecimal amount = (BigDecimal) row[4];
-            BigDecimal open = amount.subtract(paid.getOrDefault(id, BigDecimal.ZERO));
-            if (settled.contains(id) || open.compareTo(HALF_CENT) < 0) continue;
+        Map<Long, String[]> orderNames = new HashMap<>();
+        for (Object[] row : (List<Object[]>) em.createNativeQuery("select o.id, o.number, s.name from purchase_order o"
+                + " left join supplier s on s.id = o.supplierid where o.deleted_at is null"
+                + " and exists (select 1 from purchase_invoice i where i.order_id = o.id and i.amount > 0) order by o.id").getResultList()) {
+            orderNames.put(((java.lang.Number) row[0]).longValue(), new String[] { (String) row[1], (String) row[2] });
+        }
+        List<Object[]> owed = new ArrayList<>();
+        for (Map.Entry<Long, String[]> order : orderNames.entrySet()) {
+            List<be.enrosed.sourcing.application.PurchaseInvoiceService.PurchaseInvoiceView> views;
+            try {
+                views = purchaseInvoices.isResolvable() ? purchaseInvoices.get().list(order.getKey()) : List.of();
+            } catch (RuntimeException unreadable) {
+                LOG.debugf("Vraag Enrosed: the invoices of purchase order %d could not be read", order.getKey());
+                continue;
+            }
+            for (var view : views) {
+                if (view.amount() == null || view.amount().signum() <= 0) continue;
+                String currency = view.currency() == null ? "EUR" : view.currency().name();
+                boolean settled = false;
+                BigDecimal paidOwn = BigDecimal.ZERO;
+                boolean otherCurrency = false;
+                for (Long paymentId : view.paymentIds()) {
+                    Object[] payment = paymentRows.get(paymentId);
+                    if (payment == null) continue;
+                    if (Boolean.TRUE.equals(payment[3])) settled = true;
+                    if (payment[1] != null && currency.equals(payment[2] == null ? "EUR" : payment[2])) paidOwn = paidOwn.add((BigDecimal) payment[1]);
+                    else otherCurrency = true;
+                }
+                if (settled) continue;
+                BigDecimal open = view.amount().subtract(paidOwn);
+                /* Paid in another currency than invoiced: compare in euro when the invoice names its euro. */
+                if (otherCurrency && view.amountEur() != null && view.paidEur() != null) {
+                    BigDecimal openEur = view.amountEur().subtract(view.paidEur());
+                    if (openEur.compareTo(HALF_CENT) < 0) continue;
+                }
+                if (open.compareTo(HALF_CENT) < 0) continue;
+                owed.add(new Object[] { view, open, currency, order.getKey(), order.getValue() });
+            }
+        }
+        owed.sort(Comparator.comparing((Object[] row) -> ((be.enrosed.sourcing.application.PurchaseInvoiceService.PurchaseInvoiceView) row[0]).invoiceDate(),
+                Comparator.nullsLast(Comparator.naturalOrder())));
+        for (Object[] row : owed) {
+            var view = (be.enrosed.sourcing.application.PurchaseInvoiceService.PurchaseInvoiceView) row[0];
             unpaidInvoices++;
             if (invoices.size() >= 12) continue;
-            long order = ((java.lang.Number) row[1]).longValue();
+            long order = (Long) row[3];
+            String[] names = (String[]) row[4];
             ObjectNode invoice = invoices.addObject();
-            String currency = row[5] == null ? "EUR" : (String) row[5];
-            invoice.put("ref", ledger.ref("ERP", "purchases/" + order, "Inkoopfactuur " + row[2], join((String) row[6], (String) row[7])));
-            putText(invoice, "number", (String) row[2]);
-            putDate(invoice, "invoiceDate", row[3]);
-            invoice.put("open", open.setScale(2, RoundingMode.UP));
-            invoice.put("currency", currency);
-            putText(invoice, "purchaseOrder", (String) row[6]);
-            putText(invoice, "supplier", cut((String) row[7], 120));
+            invoice.put("ref", ledger.ref("ERP", "purchases/" + order, "Inkoopfactuur " + view.number(), join(names[0], names[1])));
+            putText(invoice, "number", view.number());
+            putDate(invoice, "invoiceDate", view.invoiceDate());
+            invoice.put("open", ((BigDecimal) row[1]).setScale(2, RoundingMode.UP));
+            invoice.put("currency", (String) row[2]);
+            putText(invoice, "purchaseOrder", names[0]);
+            putText(invoice, "supplier", cut(names[1], 120));
         }
         out.put("unpaidSupplierInvoices", unpaidInvoices);
         return out;

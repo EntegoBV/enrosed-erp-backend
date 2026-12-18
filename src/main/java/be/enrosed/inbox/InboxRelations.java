@@ -588,14 +588,8 @@ public class InboxRelations {
                 "select id from sales_order where customerid = :id and deleted_at is null order by id desc")
                 .setParameter("id", customerId).setMaxResults(MAX_DOCUMENTS).getResultList()).stream()
                 .map(value -> ((Number) value).longValue()).toList();
-        List<SalesOrder> documents = new ArrayList<>();
-        for (Long id : ids) {
-            try {
-                documents.add(service.get(id));
-            } catch (RuntimeException gone) {
-                /* Removed between the two reads. */
-            }
-        }
+        /* In one read (2026-12-18); one removed between the two reads is left out. */
+        List<SalesOrder> documents = new ArrayList<>(service.getAll(ids));
         if (documents.isEmpty()) {
             return new Money(new Figures(0, money(BigDecimal.ZERO), money(BigDecimal.ZERO), 0, money(BigDecimal.ZERO), 0, null, null, null,
                     0, money(BigDecimal.ZERO)),
@@ -621,6 +615,16 @@ public class InboxRelations {
         for (Object[] row : (List<Object[]>) em.createNativeQuery("select sales_order_id, sum(amount_eur) from sales_payment "
                 + "where voided_at is null and sales_order_id in (:ids) group by sales_order_id").setParameter("ids", ids).getResultList()) {
             paid.put(((Number) row[0]).longValue(), row[1] == null ? BigDecimal.ZERO : new BigDecimal(row[1].toString()));
+        }
+        /* What each issued credit note still holds against its invoice: it takes the invoice back also before it is set off
+           (a part set off or paid back is already in the payments). The customer's own credit notes are among the documents. */
+        Map<Long, BigDecimal> credit = new HashMap<>();
+        for (SalesOrder note : documents) {
+            if (!note.isCreditNote() || note.creditedInvoiceId() == null || !PartnerFinancingService.issued(note)) continue;
+            PricedOrder pricedNote = pricedById.get(note.id());
+            if (pricedNote == null || pricedNote.totals() == null || pricedNote.totals().totalInclVat() == null) continue;
+            BigDecimal held = pricedNote.totals().totalInclVat().abs().add(paid.getOrDefault(note.id(), BigDecimal.ZERO));
+            if (held.signum() > 0) credit.merge(note.creditedInvoiceId(), held, BigDecimal::add);
         }
         LocalDate yearAgo = LocalDate.now(InboxService.ZONE).minusYears(1);
         int openQuotes = 0;
@@ -659,7 +663,8 @@ public class InboxRelations {
                 }
             }
             if (document.status() != QuoteStatus.BETAALD && sum.totalInclVat() != null) {
-                BigDecimal open = sum.totalInclVat().subtract(paid.getOrDefault(document.id(), BigDecimal.ZERO));
+                BigDecimal open = sum.totalInclVat().subtract(paid.getOrDefault(document.id(), BigDecimal.ZERO))
+                        .subtract(credit.getOrDefault(document.id(), BigDecimal.ZERO));
                 if (open.compareTo(new BigDecimal("0.005")) > 0) {
                     unpaid++;
                     unpaidTotal = unpaidTotal.add(open);

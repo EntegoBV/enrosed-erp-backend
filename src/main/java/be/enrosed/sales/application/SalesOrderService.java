@@ -154,6 +154,36 @@ public class SalesOrderService {
         return orders.findById(id).orElseThrow(() -> new NotFoundException("Verkooporder", id));
     }
 
+    /**
+     * The documents with these ids as {@link #get} reads each one, in the order asked (an id asked twice comes twice).
+     * One read for a page of them instead of one per id (2026-12-18). For the pages that skip a document get() refuses:
+     * an id without a document, or one that cannot be read, is left out, and the others still come.
+     */
+    public List<SalesOrder> getAll(java.util.Collection<Long> ids) {
+        if (ids == null || ids.isEmpty()) return List.of();
+        Map<Long, SalesOrder> byId = new HashMap<>();
+        try {
+            for (SalesOrder order : orders.findAllById(ids)) byId.put(order.id(), order);
+        } catch (RuntimeException together) {
+            /* One document that cannot be read does not take the others with it: each on its own, as get() reads it. */
+            byId.clear();
+            for (Long id : ids) {
+                if (id == null || byId.containsKey(id)) continue;
+                try {
+                    orders.findById(id).ifPresent(order -> byId.put(id, order));
+                } catch (RuntimeException alone) {
+                    /* Left out, as the page left it out when get() refused it. */
+                }
+            }
+        }
+        List<SalesOrder> found = new java.util.ArrayList<>(ids.size());
+        for (Long id : ids) {
+            SalesOrder order = id == null ? null : byId.get(id);
+            if (order != null) found.add(order);
+        }
+        return found;
+    }
+
     SalesOrder numberSplitDraft(SalesOrder draft) {
         /* A split invoice is a concept: it gets its number when it leaves. */
         return SalesSplits.copy(draft, null, draft.isInvoice() ? null : nextNumber(), draft.lines(),
@@ -322,6 +352,18 @@ public class SalesOrderService {
                 tiers.list(TierScope.LINE), tiers.list(TierScope.ORDER), new HashMap<>(), new HashMap<>(),
                 this.orders.palletCountRules(), new HashMap<>(),
                 needLeft.isEmpty() ? Map.of() : events.findByOrders(needLeft, LeftConcept.TYPES));
+        /* A page of several customers reads them in one go, not two reads per customer (2026-12-18); each is the
+           customer get() gives, and one that cannot be found is still asked (and refused) by get() below. */
+        Set<Long> customerIds = orders.stream().map(SalesOrder::customerId).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
+        if (customerIds.size() > 1) page.customers().putAll(customers.getAll(customerIds));
+        /* The same for the countries of a page (one read), each as find() reads it; an unknown code finds none. */
+        Set<String> countryCodes = orders.stream().map(SalesOrder::countryCode).filter(Objects::nonNull)
+                .collect(Collectors.toCollection(java.util.LinkedHashSet::new));
+        if (countryCodes.size() > 1) {
+            Map<String, Country> known = countries.findAll(countryCodes);
+            for (String code : countryCodes) page.countries().put(code, Optional.ofNullable(known.get(code)));
+        }
         if (deliveries() != null) deliveries().preloadForRequest();
         /* The split terms of the page in one read, not one per document (2026-12-15). */
         Map<Long, SalesSplitPricing> splitTerms = splitOrders != null && splitOrders.isResolvable()

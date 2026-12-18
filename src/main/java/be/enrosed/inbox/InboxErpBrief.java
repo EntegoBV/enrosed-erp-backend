@@ -183,14 +183,10 @@ public class InboxErpBrief {
         if (ids.isEmpty()) return new Documents(List.of(), List.of(), List.of());
         SalesOrderService service = sales.get();
         List<SalesOrder> read = new ArrayList<>();
-        for (Long id : ids) {
-            try {
-                SalesOrder document = service.get(id);
-                /* The same customer, checked once more on the document itself. */
-                if (document != null && document.customerId() != null && document.customerId() == customerId) read.add(document);
-            } catch (RuntimeException gone) {
-                /* Removed between the two reads. */
-            }
+        /* In one read (2026-12-18); one removed between the two reads is left out. */
+        for (SalesOrder document : service.getAll(ids)) {
+            /* The same customer, checked once more on the document itself. */
+            if (document.customerId() != null && document.customerId() == customerId) read.add(document);
         }
         Map<Long, PricedOrder> priced = priced(service, read);
         Map<Long, BigDecimal> paid = new HashMap<>();

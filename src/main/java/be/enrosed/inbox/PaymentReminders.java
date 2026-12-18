@@ -82,10 +82,23 @@ public class PaymentReminders {
         }
         PricedOrder priced = sales.get().price(order);
         var summary = payments.get().summary(order, priced);
-        BigDecimal open = summary.remainingEur();
-        if (open == null || open.compareTo(HALF_CENT) < 0) throw new BusinessRuleException("Op deze factuur staat niets meer open.");
+        BigDecimal open = summary.remainingEur() == null ? BigDecimal.ZERO : summary.remainingEur();
+        /* A credit note takes back part or all of the invoice, also before it is set off against it: what it still holds
+           comes off (what was set off or paid back is already in the invoice's or the note's payments). */
+        BigDecimal credited = BigDecimal.ZERO;
+        for (SalesOrder note : sales.get().liveCreditNotesOf(order.id())) {
+            if (!PartnerFinancingService.issued(note)) continue;
+            BigDecimal held = payments.get().summary(note, sales.get().price(note)).creditEur();
+            if (held != null && held.signum() > 0) credited = credited.add(held);
+        }
+        open = open.subtract(credited).max(BigDecimal.ZERO);
+        if (open.compareTo(HALF_CENT) < 0) {
+            throw new BusinessRuleException(credited.signum() > 0 ? "Deze factuur is gecrediteerd; er staat niets meer open."
+                    : "Op deze factuur staat niets meer open.");
+        }
         BigDecimal claim = summary.invoiceTotalEur();
-        boolean part = summary.receivedEur() != null && summary.receivedEur().signum() > 0;
+        /* 'We received part of it' only when the customer paid; a credit note is no payment: then the plain open amount. */
+        boolean part = credited.signum() == 0 && summary.receivedEur() != null && summary.receivedEur().signum() > 0;
 
         Customer customer = order.customerId() == null || !customers.isResolvable() ? null : customers.get().get(order.customerId());
         Language language = customer == null || customer.language() == null ? Language.NL : customer.language();

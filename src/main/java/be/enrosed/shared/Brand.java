@@ -37,7 +37,10 @@ public class Brand {
                 LOG.warnf("Geen logo gevonden op %s; documenten krijgen alleen tekst", RESOURCE);
                 return null;
             }
-            return "data:image/png;base64," + Base64.getEncoder().encodeToString(in.readAllBytes());
+            byte[] logo = in.readAllBytes();
+            /* pdfbox encodes it once per process, not once per PDF (PdfImageReuse, 2026-12-18). */
+            PdfImageReuse.register(logo);
+            return "data:image/png;base64," + Base64.getEncoder().encodeToString(logo);
         } catch (IOException e) {
             LOG.warn("Logo kon niet gelezen worden", e);
             return null;

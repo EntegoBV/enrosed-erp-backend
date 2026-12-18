@@ -54,6 +54,32 @@ public final class PanacheSalesRepositories {
                     .map(entity -> SalesMapper.toDomain(entity, touchpointsOf(entity.id))));
         }
 
+        /**
+         * A page of customers in two reads (2026-12-18): the rows, then their contact moments in findById's order. A
+         * staff read that keeps what it read takes the whole table as findById does from the second customer on.
+         */
+        @Override
+        public Map<Long, Customer> findAllById(java.util.Collection<Long> ids) {
+            Map<Long, Customer> found = new java.util.HashMap<>();
+            if (ids == null || ids.isEmpty()) return found;
+            Set<Long> wanted = new java.util.LinkedHashSet<>(ids);
+            wanted.remove(null);
+            if (wanted.isEmpty()) return found;
+            boolean kept = false;
+            for (Long id : wanted) if (RequestReads.many(reads, "customers", id, 1)) kept = true;
+            if (kept) {
+                Map<Long, Customer> all = RequestReads.once(reads, "customers", this::byId);
+                for (Long id : wanted) if (all.get(id) != null) found.put(id, all.get(id));
+                return found;
+            }
+            List<Long> list = List.copyOf(wanted);
+            Map<Long, List<CustomerTouchpointEntity>> moments = touchpoints.list("customerId in ?1 order by doneAt, id", list)
+                    .stream().collect(Collectors.groupingBy(row -> row.customerId, java.util.LinkedHashMap::new, Collectors.toList()));
+            for (CustomerEntity entity : dao.list("id in ?1", list))
+                found.put(entity.id, SalesMapper.toDomain(entity, moments.getOrDefault(entity.id, List.of())));
+            return found;
+        }
+
         /** Every customer as findById gives it, the contact moments in the same order. */
         private Map<Long, Customer> byId() {
             Map<Long, List<CustomerTouchpointEntity>> moments = touchpoints.list("order by doneAt, id").stream()
@@ -141,6 +167,29 @@ public final class PanacheSalesRepositories {
             }
             return RequestReads.once(reads, "country:" + code,
                     () -> Optional.ofNullable(dao.findById(code)).map(SalesMapper::toDomain));
+        }
+
+        /* A page's countries in one read (2026-12-18); a staff read that keeps what it read shares findByCode's table. */
+        @Override
+        public Map<String, Country> findAllByCode(java.util.Collection<String> codes) {
+            Map<String, Country> found = new java.util.HashMap<>();
+            if (codes == null || codes.isEmpty()) return found;
+            Set<String> wanted = new java.util.LinkedHashSet<>(codes);
+            wanted.remove(null);
+            if (wanted.isEmpty()) return found;
+            boolean kept = false;
+            for (String code : wanted) if (RequestReads.many(reads, "countries", code, 1)) kept = true;
+            if (kept) {
+                Map<String, Country> all = RequestReads.once(reads, "countries", () -> findAll().stream()
+                        .collect(Collectors.toMap(Country::code, country -> country)));
+                for (String code : wanted) if (all.get(code) != null) found.put(code, all.get(code));
+                return found;
+            }
+            for (CountryEntity entity : dao.list("code in ?1", List.copyOf(wanted))) {
+                Country country = SalesMapper.toDomain(entity);
+                found.put(country.code(), country);
+            }
+            return found;
         }
 
         @Override
@@ -260,6 +309,18 @@ public final class PanacheSalesRepositories {
             if (all != null) return all.stream().filter(order -> order.id() != null && order.id() == id).findFirst();
             return RequestReads.once(reads, "sales-order:" + id,
                     () -> dao.find("id = ?1", id).firstResultOptional().map(SalesMapper::toDomain));
+        }
+
+        /* The documents, their lines and their pallets in a few reads (fetch batch size), mapped as findById maps one. */
+        @Override
+        public List<SalesOrder> findAllById(java.util.Collection<Long> ids) {
+            if (ids == null || ids.isEmpty()) return List.of();
+            java.util.Set<Long> wanted = new java.util.LinkedHashSet<>(ids);
+            wanted.remove(null);
+            if (wanted.isEmpty()) return List.of();
+            List<SalesOrder> all = RequestReads.known(reads, "sales-orders");
+            if (all != null) return all.stream().filter(order -> order.id() != null && wanted.contains(order.id())).toList();
+            return dao.list("id in ?1", List.copyOf(wanted)).stream().map(SalesMapper::toDomain).toList();
         }
 
         @Override

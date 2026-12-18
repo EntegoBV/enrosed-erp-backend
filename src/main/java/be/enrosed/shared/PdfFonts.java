@@ -1,5 +1,6 @@
 package be.enrosed.shared;
 
+import com.openhtmltopdf.pdfboxout.PdfBoxRenderer;
 import com.openhtmltopdf.pdfboxout.PdfRendererBuilder;
 
 import java.io.ByteArrayOutputStream;
@@ -94,7 +95,11 @@ public class PdfFonts {
             applyTo(builder);
             builder.withHtmlContent(html, null);
             builder.toStream(out);
-            builder.run();
+            /* builder.run(), with the logo's encoding of an earlier PDF reused (PdfImageReuse, 2026-12-18). */
+            try (PdfBoxRenderer renderer = builder.buildPdfRenderer()) {
+                PdfImageReuse.attach(renderer);
+                renderer.createPDF();
+            }
             return out.toByteArray();
         } catch (IOException e) {
             throw new UncheckedIOException("Could not build the PDF", e);

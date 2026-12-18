@@ -85,7 +85,17 @@ public class IncomingPaymentService {
 
     /** A credit note reads as a negative claim: the existing credit, refund and settled logic then applies unchanged. */
     public SalesPaymentSummary summary(SalesOrder order, PricedOrder priced) {
-        List<SalesPayment> rows = order.id() == null ? List.of() : payments.forOrder(order.id());
+        return summary(order, priced, order.id() == null ? List.of() : payments.forOrder(order.id()));
+    }
+
+    /** The receipts of a page of documents in one read (2026-12-18), for {@link #summary(SalesOrder, PricedOrder, List)}. */
+    public Map<Long, List<SalesPayment>> receiptsOf(java.util.Collection<Long> orderIds) {
+        return payments.forOrders(orderIds);
+    }
+
+    /** {@link #summary(SalesOrder, PricedOrder)} with the document's receipts already read ({@link #receiptsOf}). */
+    public SalesPaymentSummary summary(SalesOrder order, PricedOrder priced, List<SalesPayment> receipts) {
+        List<SalesPayment> rows = order.id() == null ? List.of() : receipts != null ? receipts : payments.forOrder(order.id());
         BigDecimal total = DocumentSign.claim(order, priced);
         BigDecimal received = Money.money(rows.stream().map(SalesPayment::amountEur).reduce(ZERO, BigDecimal::add));
         BigDecimal remaining = total.signum() > 0 ? total.subtract(received).max(ZERO) : ZERO;

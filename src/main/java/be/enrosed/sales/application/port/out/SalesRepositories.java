@@ -12,6 +12,12 @@ public interface SalesRepositories {
     interface Customers {
         List<Customer> findAll();
         Optional<Customer> findById(long id);
+        /** The customers with these ids, each as {@link #findById} reads it, by id; an unknown id is left out. */
+        default Map<Long, Customer> findAllById(java.util.Collection<Long> ids) {
+            Map<Long, Customer> found = new java.util.HashMap<>();
+            for (Long id : ids) if (id != null) findById(id).ifPresent(customer -> found.put(id, customer));
+            return found;
+        }
         Customer save(Customer customer);
         void deleteById(long id);
     }
@@ -19,6 +25,12 @@ public interface SalesRepositories {
     interface Countries {
         List<Country> findAll();
         Optional<Country> findByCode(String code);
+        /** The countries with these codes, each as {@link #findByCode} reads it, by code; an unknown code is left out. */
+        default Map<String, Country> findAllByCode(java.util.Collection<String> codes) {
+            Map<String, Country> found = new java.util.HashMap<>();
+            for (String code : codes) if (code != null) findByCode(code).ifPresent(country -> found.put(code, country));
+            return found;
+        }
         Country save(Country country);
         void deleteByCode(String code);
     }
@@ -42,6 +54,13 @@ public interface SalesRepositories {
             return findAll().stream().map(o -> new ReservedNumber(o.id(), o.number(), o.docType())).toList();
         }
         Optional<SalesOrder> findById(long id);
+        /**
+         * The documents with these ids, each as {@link #findById} reads it, in no particular order; an id without a
+         * document (deleted, or never made) is left out. One read for all of them instead of one per id (2026-12-18).
+         */
+        default List<SalesOrder> findAllById(java.util.Collection<Long> ids) {
+            return ids.stream().distinct().map(this::findById).flatMap(Optional::stream).toList();
+        }
         /** Serialises workflows that may create a derived invoice or delete its source quote. */
         default void lockById(long id) {}
         Optional<SalesOrder> findByPortalToken(String token);

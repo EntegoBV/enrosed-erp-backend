@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * Builds the quote document: Qute renders the HTML, openhtmltopdf turns it
@@ -68,6 +69,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
     Instance<be.enrosed.sourcing.application.PurchaseOrderService> purchaseOrders;
     @Inject
     Instance<PdfImageEncoder> imageEncoder;
+    /** The drawn product photos across documents, by storage key (2026-12-18). */
+    @Inject
+    Instance<be.enrosed.catalog.adapter.out.document.PdfPhotoCache> photoCache;
     @Inject
     Instance<be.enrosed.sales.application.IncomingPaymentService> incomingPayments;
     @Inject
@@ -752,13 +756,16 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         String storageKey = product.photoForSalesDocument().storageKey();
         if (storageKey == null || storageKey.isBlank()) return null;
         String encoded = cache.computeIfAbsent(storageKey, key -> {
-            try (var input = products.get().photoData(key)) {
-                String data = imageEncoder.get().encodeContained(
-                        input.readAllBytes(), 240, 240, java.awt.Color.WHITE);
-                return data == null ? "" : data;
-            } catch (Exception ignored) {
-                return "";
-            }
+            Supplier<String> drawn = () -> {
+                try (var input = products.get().photoData(key)) {
+                    String data = imageEncoder.get().encodeContained(
+                            input.readAllBytes(), 240, 240, java.awt.Color.WHITE);
+                    return data == null ? "" : data;
+                } catch (Exception ignored) {
+                    return "";
+                }
+            };
+            return photoCache != null && photoCache.isResolvable() ? photoCache.get().get("sales-240:" + key, drawn) : drawn.get();
         });
         return encoded.isBlank() ? null : encoded;
     }

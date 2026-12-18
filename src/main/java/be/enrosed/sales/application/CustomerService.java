@@ -66,6 +66,13 @@ public class CustomerService {
         return named(customers.findById(id).orElseThrow(() -> new NotFoundException("Klant", id)));
     }
 
+    /** The customers with these ids as {@link #get} gives each one, by id, in one read; an unknown id is left out. */
+    public Map<Long, Customer> getAll(java.util.Collection<Long> ids) {
+        Map<Long, Customer> found = new java.util.HashMap<>();
+        customers.findAllById(ids).forEach((id, customer) -> found.put(id, named(customer)));
+        return found;
+    }
+
     /** The list as /api/customers answers it: each customer with its partner origin when a partner added it. */
     public List<CustomerView> listViews() {
         List<Customer> all = list();

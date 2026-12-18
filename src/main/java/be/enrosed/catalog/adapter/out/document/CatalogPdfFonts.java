@@ -70,6 +70,8 @@ public class CatalogPdfFonts {
             builder.withHtmlContent(html, null);
             builder.toStream(out);
             try (PdfBoxRenderer renderer = builder.buildPdfRenderer()) {
+                /* The logo's encoding of an earlier PDF reused (2026-12-18). */
+                be.enrosed.shared.PdfImageReuse.attach(renderer);
                 renderer.layout();
                 if (!accept.test(renderer)) return Optional.empty();
                 if (overlay == null) {

@@ -21,6 +21,30 @@ public class IncomingPayments {
                 .setParameter("id", id).getResultList().stream().map(IncomingPayments::domain).toList();
     }
 
+    /**
+     * {@link #forOrder} for a page of documents in one read (2026-12-18): every document asked gets its receipts, in the
+     * same order, an empty list when it has none.
+     */
+    public java.util.Map<Long, List<SalesPayment>> forOrders(java.util.Collection<Long> ids) {
+        java.util.Map<Long, List<SalesPayment>> found = new java.util.HashMap<>();
+        List<Long> wanted = ids == null ? List.of() : ids.stream().filter(java.util.Objects::nonNull).distinct().toList();
+        if (wanted.isEmpty()) return found;
+        SalesListPreloads held = SalesListPreloads.held(preloads);
+        if (held != null) {
+            for (Long id : wanted) found.put(id, held.payments.getOrDefault(id, List.of()).stream().map(IncomingPayments::domain).toList());
+            return found;
+        }
+        java.util.Map<Long, List<SalesPayment>> rows = new java.util.HashMap<>();
+        for (int from = 0; from < wanted.size(); from += 500) {
+            for (SalesPaymentEntity entity : entities.createQuery("from SalesPaymentEntity p where p.salesOrderId in :ids and p.voidedAt is null"
+                            + " order by p.receivedAt,p.id", SalesPaymentEntity.class)
+                    .setParameter("ids", wanted.subList(from, Math.min(wanted.size(), from + 500))).getResultList())
+                rows.computeIfAbsent(entity.salesOrderId, id -> new java.util.ArrayList<>()).add(domain(entity));
+        }
+        for (Long id : wanted) found.put(id, List.copyOf(rows.getOrDefault(id, List.of())));
+        return found;
+    }
+
     public List<SalesPayment> all() {
         return entities.createQuery("from SalesPaymentEntity p where p.voidedAt is null order by p.receivedAt,p.id", SalesPaymentEntity.class)
                 .getResultList().stream().map(IncomingPayments::domain).toList();

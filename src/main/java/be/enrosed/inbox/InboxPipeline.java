@@ -149,15 +149,9 @@ public class InboxPipeline {
         Map<Long, BigDecimal> totals = new HashMap<>();
         if (rows.isEmpty() || !sales.isResolvable()) return totals;
         SalesOrderService service = sales.get();
-        /* One read of the catalogue for the whole page (2026-12-15); a document apart only when the page cannot be priced. */
-        List<SalesOrder> documents = new ArrayList<>(rows.size());
-        for (Row row : rows) {
-            try {
-                documents.add(service.get(row.id()));
-            } catch (RuntimeException gone) {
-                LOG.debugf("Inbox: offerte %d in de pijplijn niet gelezen", row.id());
-            }
-        }
+        /* One read of the catalogue for the whole page (2026-12-15); a document apart only when the page cannot be priced.
+           The quotes themselves in one read too (2026-12-18); one removed meanwhile is left out. */
+        List<SalesOrder> documents = service.getAll(rows.stream().map(Row::id).toList());
         List<PricedOrder> priced = null;
         try {
             priced = service.priceAll(documents);
