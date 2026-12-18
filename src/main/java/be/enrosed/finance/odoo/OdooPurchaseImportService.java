@@ -1,5 +1,6 @@
 package be.enrosed.finance.odoo;
 
+import be.enrosed.finance.banking.BankAmountMatch;
 import be.enrosed.finance.banking.BankStatementLineEntity;
 import be.enrosed.shared.BusinessRuleException;
 import com.fasterxml.jackson.annotation.JsonUnwrapped;
@@ -22,10 +23,12 @@ public class OdooPurchaseImportService {
     @Inject be.enrosed.finance.banking.BankStatementService bank;
     public record Item(@JsonUnwrapped OdooDocumentService.Document document,Long companyCostId,boolean registered,boolean eligible,String unavailableReason) {}
     public record Page(List<Item> documents,long nextAfterId,boolean hasMore,boolean peppolSupported) {}
+    /** {@code restEur}: with part, what stays to link on the line after this document (without sign); null without part. */
     public record Preview(OdooDocumentService.Document document,String snapshotHash,BigDecimal invoiceTotalEur,BigDecimal netEur,BigDecimal vatEur,
                           BigDecimal paymentAmountEur,BigDecimal differenceEur,String supplierCountry,Long companyCostId,
-                          List<OdooCostImportStore.Candidate> existingCandidates,boolean eligible,String unavailableReason,String actionMessage) {}
-    public record Request(long odooInvoiceId,String snapshotHash,Long existingCompanyCostId,String category) {}
+                          List<OdooCostImportStore.Candidate> existingCandidates,boolean eligible,String unavailableReason,String actionMessage,BigDecimal restEur) {}
+    /** {@code part}: the document takes part of the line (or the rest of a partly linked one); {@code expectedOpenEur}: what the screen showed as still to link. */
+    public record Request(long odooInvoiceId,String snapshotHash,Long existingCompanyCostId,String category,Boolean part,BigDecimal expectedOpenEur) {}
 
     public Page list(long lineId,long afterId,int limit) {
         config.requireReady();var line=store.line(lineId);OdooCostImportStore.requireBankSource(line,config.sourceNamespace());
@@ -38,26 +41,34 @@ public class OdooPurchaseImportService {
         }
         return new Page(List.copyOf(result),page.nextAfterId(),page.hasMore(),page.peppolSupported());
     }
-    public Preview preview(long lineId,long documentId,Long existingCostId) {
+    public Preview preview(long lineId,long documentId,Long existingCostId,boolean part) {
         var snapshot=documents.purchaseSnapshot(documentId);var line=store.line(lineId);
-        var plan=store.plan(lineId,snapshot,existingCostId,true);
+        var plan=store.plan(lineId,snapshot,existingCostId,true,part);
+        BigDecimal difference=plan.paymentAmountEur()==null?null:line.amountEur.add(plan.paymentAmountEur()),rest=null;
+        if(part&&plan.paymentAmountEur()!=null) {
+            // Beside the line's other parts: what is left of the open part, and only cents count as a difference.
+            BigDecimal left=bank.describe(line).openEur.add(store.onLine(plan.companyCostId(),lineId)?BigDecimal.ZERO:plan.paymentAmountEur());
+            boolean closes=left.abs().compareTo(BankAmountMatch.MAX_DIFFERENCE)<=0;
+            difference=closes?left:BigDecimal.ZERO.setScale(2);rest=closes?BigDecimal.ZERO.setScale(2):left.abs();
+        }
         return new Preview(snapshot.document(),snapshot.hash(),snapshot.totalEur(),snapshot.netEur(),snapshot.vatEur(),plan.paymentAmountEur(),
-                plan.paymentAmountEur()==null?null:line.amountEur.add(plan.paymentAmountEur()),snapshot.supplierCountry(),plan.companyCostId(),
-                plan.existingCandidates(),plan.unavailableReason()==null,plan.unavailableReason(),plan.actionMessage());
+                difference,snapshot.supplierCountry(),plan.companyCostId(),
+                plan.existingCandidates(),plan.unavailableReason()==null,plan.unavailableReason(),plan.actionMessage(),rest);
     }
     public OdooCostImportStore.Result register(long lineId,Request request) {
         config.requireReady();
         if(request==null||request.odooInvoiceId()<=0||request.snapshotHash()==null||!request.snapshotHash().matches("[0-9a-f]{64}"))
             throw new BusinessRuleException("Open en controleer eerst het factuurvoorbeeld");
         bank.requireUnclassified(store.line(lineId));
-        var retry=store.completedRetry(config.sourceNamespace(),lineId,request.odooInvoiceId(),request.snapshotHash());
+        boolean part=Boolean.TRUE.equals(request.part());
+        var retry=store.completedRetry(config.sourceNamespace(),lineId,request.odooInvoiceId(),request.snapshotHash(),part);
         if(retry!=null) {
             if(request.existingCompanyCostId()!=null&&request.existingCompanyCostId()!=retry.companyCostId())throw new BusinessRuleException("Deze bronfactuur hoort al bij een andere kost");
             return retry;
         }
         var snapshot=documents.purchaseSnapshot(request.odooInvoiceId());
         if(!snapshot.hash().equals(request.snapshotHash()))throw new OdooFailure("PURCHASE_PREVIEW_CHANGED");
-        var plan=store.plan(lineId,snapshot,request.existingCompanyCostId(),true);
+        var plan=store.plan(lineId,snapshot,request.existingCompanyCostId(),true,part);
         if(plan.unavailableReason()!=null)throw new BusinessRuleException(plan.unavailableReason());
         if(plan.companyCostId()==null&&!plan.existingCandidates().isEmpty())throw new BusinessRuleException("Kies de bestaande kost om een dubbele registratie te voorkomen");
         var existing=store.find(snapshot.namespace(),request.odooInvoiceId());List<OdooCostImportStore.Downloaded> files=new ArrayList<>();
@@ -76,7 +87,7 @@ public class OdooPurchaseImportService {
         if(!refreshed.hash().equals(snapshot.hash()))throw new OdooFailure("PURCHASE_PREVIEW_CHANGED");
         try {slots.reserve(snapshot.namespace(),snapshot.companyId(),request.odooInvoiceId());}
         catch(RuntimeException raced) {if(!slots.exists(snapshot.namespace()+":"+request.odooInvoiceId()))throw raced;}
-        return store.register(lineId,snapshot,request.snapshotHash(),request.existingCompanyCostId(),request.category(),List.copyOf(files),true);
+        return store.register(lineId,snapshot,request.snapshotHash(),request.existingCompanyCostId(),request.category(),List.copyOf(files),true,part,request.expectedOpenEur());
     }
     private static String basicReason(BankStatementLineEntity line,OdooDocumentService.Document document) {
         if(!Set.of("draft","posted").contains(document.state()))return "Dit document is geannuleerd of niet beschikbaar";

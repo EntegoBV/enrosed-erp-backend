@@ -52,4 +52,8 @@ public class PlannerItemEntity extends io.quarkus.hibernate.orm.panache.PanacheE
 
     @Column(nullable = false)
     public Instant createdAt = Instant.now();
+
+    /** The mail this point came from (inbox_message.id; apps round 2026-12-18); null for none. */
+    @Column(name = "mail_id")
+    public Long mailId;
 }

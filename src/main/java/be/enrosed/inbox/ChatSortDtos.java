@@ -39,7 +39,7 @@ public final class ChatSortDtos {
 
     public record BillFile(long id, String fileName, String mimeType, long sizeBytes) {}
 
-    /** state PAID, BOOKED or BANK; label "Kost", "PO-2026-021", ...; key as the invoice finder spells it ("cost:12", "pi:4"). */
+    /** state PAID, BOOKED or BANK; label "Kost", "PO-2026-021", ...; key as the invoice finder spells it ("cost:12", "pi:4"), "line:90" for BANK. */
     public record BillErp(String state, String key, String label, LocalDate on) {}
 
     /** One bill: its row is the newest mail that carries the document, else its newest mail. closedBy null, DONE or ERP. */

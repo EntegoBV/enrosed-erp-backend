@@ -383,11 +383,11 @@ public class MailBills {
     private record Record(String state, String key, String label, LocalDate on, String party) {}
 
     /**
-     * The ERP's numbers, blind ("26601234"), read at most every 30 seconds. bank: the dates of outgoing bank lines by each
-     * number their reference names as a whole (its runs of letters and digits, up to four joined: "F-2026/118" is
-     * f2026118, a number inside an IBAN is none), oldest first.
+     * The ERP's numbers, blind ("26601234"), read at most every 30 seconds. bank: the outgoing bank lines (id and when
+     * booked) by each number their reference names as a whole (its runs of letters and digits, up to four joined:
+     * "F-2026/118" is f2026118, a number inside an IBAN is none), oldest first.
      */
-    private record ErpNumbers(Map<String, List<Record>> byNumber, Map<String, List<Instant>> bank, Map<Long, Record> documents) {
+    private record ErpNumbers(Map<String, List<Record>> byNumber, Map<String, List<BankLine>> bank, Map<Long, Record> documents) {
         static final ErpNumbers NONE = new ErpNumbers(Map.of(), Map.of(), Map.of());
 
         /**
@@ -416,15 +416,19 @@ public class MailBills {
             if (found == null && document != null) found = document;
             if (found != null) return new ChatSortDtos.BillErp(found.state(), found.key(), found.label(), found.on());
             if (number.length() >= 5 && mail.sentAt() != null) {
-                for (Instant booked : bank.getOrDefault(number, List.of())) {
-                    if (booked.isAfter(mail.sentAt())) {
-                        return new ChatSortDtos.BillErp("BANK", null, null, booked.atZone(InboxService.ZONE).toLocalDate());
+                for (BankLine line : bank.getOrDefault(number, List.of())) {
+                    if (line.booked().isAfter(mail.sentAt())) {
+                        /* Apps round (2026-12-18): the transaction itself, so "Op de bank" opens it (ERPDoor.line). */
+                        return new ChatSortDtos.BillErp("BANK", "line:" + line.id(), null, line.booked().atZone(InboxService.ZONE).toLocalDate());
                     }
                 }
             }
             return null;
         }
     }
+
+    /** An outgoing bank line: its id and when it was booked. */
+    private record BankLine(long id, Instant booked) {}
 
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]{3,}");
     private static final Set<String> LEGAL = Set.of("bv", "bvba", "nv", "vof", "cv", "srl", "sprl", "sa", "sas", "sarl", "ltd", "llc",
@@ -528,13 +532,14 @@ public class MailBills {
                 /* A label of another shape names no mail. */
             }
         }
-        Map<String, List<Instant>> bank = new HashMap<>();
-        for (Object[] line : (List<Object[]>) em.createNativeQuery("select reference, booked_at from bank_statement_line"
+        Map<String, List<BankLine>> bank = new HashMap<>();
+        for (Object[] line : (List<Object[]>) em.createNativeQuery("select reference, booked_at, id from bank_statement_line"
                         + " where reference is not null and amount_eur < 0 and booked_at >= :since order by booked_at")
                 .setParameter("since", Instant.now().minus(WINDOW.multipliedBy(2))).getResultList()) {
             Instant booked = instant(line[1]);
             if (booked == null) continue;
-            for (String number : numbersIn((String) line[0])) bank.computeIfAbsent(number, key -> new ArrayList<>()).add(booked);
+            BankLine found = new BankLine(number(line[2]), booked);
+            for (String number : numbersIn((String) line[0])) bank.computeIfAbsent(number, key -> new ArrayList<>()).add(found);
         }
         return new ErpNumbers(byNumber, bank, documents);
     }

@@ -82,7 +82,15 @@ public class BankPurchaseShareService {
         }
     }
 
-    public record ShareRequest(List<SharePart> parts) {}
+    /**
+     * {@code part}: the parts go on what is still open on the line, beside what it carries; less leaves a rest open.
+     * {@code expectedOpenEur}: what the screen showed as still to link. It tells a second equal part from a retry.
+     */
+    public record ShareRequest(List<SharePart> parts, Boolean part, BigDecimal expectedOpenEur) {
+        public ShareRequest(List<SharePart> parts) {
+            this(parts, null, null);
+        }
+    }
 
     /** What happened to a part: linked as it was (or with its day), grown to the part, carved out, or new. */
     public enum Outcome { LINKED, GREW, CARVED, CREATED }
@@ -147,16 +155,26 @@ public class BankPurchaseShareService {
                         "from PurchasePaymentEntity p where p.bankStatementLineId=:id order by p.id",
                         SourcingEntities.PurchasePaymentEntity.class)
                 .setParameter("id", line.id).getResultList();
-        if (!onLine.isEmpty()) return retried(line, parts, payments, onLine, day);
-
-        if (line.amountEur.signum() >= 0 || line.salesPaymentId != null || bank.describe(line).allocated
-                || hasCostLink(line.id)) {
-            throw new BusinessRuleException("Kies een vrije uitgaande banktransactie");
-        }
+        boolean inPart = Boolean.TRUE.equals(request.part());
         BigDecimal total = parts.stream().map(Part::amountEur).reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (!BankAmountMatch.matches(line.amountEur, total.negate())) {
-            throw new BusinessRuleException("Samen " + eur(total) + "; de transactie is " + eur(line.amountEur.negate())
-                    + ". De delen moeten samen de transactie maken (maximaal € 0,02 verschil).");
+        if (inPart) {
+            if (line.amountEur.signum() >= 0 || line.salesPaymentId != null) {
+                throw new BusinessRuleException("Kies een vrije uitgaande banktransactie");
+            }
+            ShareResult again = bank.openAsSeen(line, request.expectedOpenEur()) ? null : retriedPart(line, parts, payments, onLine, day);
+            if (again != null) return again;
+            bank.requireOpenAsSeen(line, request.expectedOpenEur());
+            if (!bank.fits(line, total.negate(), true)) throw bank.tooHigh("Het totaal van de delen", total, line);
+        } else {
+            if (!onLine.isEmpty()) return retried(line, parts, payments, onLine, day);
+            if (line.amountEur.signum() >= 0 || line.salesPaymentId != null || bank.describe(line).allocated
+                    || hasCostLink(line.id)) {
+                throw new BusinessRuleException("Kies een vrije uitgaande banktransactie");
+            }
+            if (!bank.fits(line, total.negate(), false)) {
+                throw new BusinessRuleException("Samen " + eur(total) + "; de transactie is " + eur(line.amountEur.negate())
+                        + ". De delen moeten samen de transactie maken (maximaal € 0,02 verschil).");
+            }
         }
         for (Part part : parts) {
             if (!part.existing()) continue;
@@ -191,7 +209,7 @@ public class BankPurchaseShareService {
         }
         List<Long> ids = new ArrayList<>();
         for (PartResult outcome : outcomes) ids.add(outcome.paymentId());
-        bank.linkExisting(line.id, new BankStatementService.OutgoingLinks(ids, null, null));
+        bank.linkExisting(line.id, new BankStatementService.OutgoingLinks(ids, null, null, null, null, inPart));
 
         record(line, parts, names);
         return new ShareResult(bank.describe(line), ids.stream().map(this::stored).toList(), List.of(outcomes));
@@ -255,6 +273,47 @@ public class BankPurchaseShareService {
         int next = 0;
         for (Part part : parts) {
             var payment = part.existing() ? payments.get(part.paymentId()) : others.get(next++);
+            rows.add(toDomain(payment));
+            outcomes.add(new PartResult(payment.id, payment.orderId, payment.amountEur,
+                    part.existing() ? Outcome.LINKED : Outcome.CREATED, null, null, null));
+        }
+        return new ShareResult(bank.describe(line), rows, outcomes);
+    }
+
+    /**
+     * The retry of a share with part on a line that may carry other things too: every open payment named is on it
+     * with its part on the line's day, and the new parts are found among the line's other payments in request order
+     * (ids ascending, read from the end: of two equal payments the last one is the request sent again). Null when none of it is there yet (a new request); refused when only some is.
+     */
+    private ShareResult retriedPart(BankStatementLineEntity line, List<Part> parts,
+                                    Map<Long, SourcingEntities.PurchasePaymentEntity> payments,
+                                    List<SourcingEntities.PurchasePaymentEntity> onLine, LocalDate day) {
+        List<Part> named = parts.stream().filter(Part::existing).toList();
+        long namedOn = named.stream().filter(part -> Objects.equals(payments.get(part.paymentId()).bankStatementLineId, line.id)).count();
+        if (namedOn == 0 && !named.isEmpty()) return null;
+        if (namedOn != named.size()) throw alreadyLinked();
+        for (Part part : named) {
+            var payment = payments.get(part.paymentId());
+            if (payment.amountEur.compareTo(part.amountEur()) != 0 || !day.equals(payment.paidOn)) throw alreadyLinked();
+        }
+        Set<Long> namedIds = new HashSet<>(named.stream().map(Part::paymentId).toList());
+        List<SourcingEntities.PurchasePaymentEntity> others = onLine.stream().filter(payment -> !namedIds.contains(payment.id)).toList();
+        /* By the part itself: two parts of one request may be equal. */
+        Map<Part, SourcingEntities.PurchasePaymentEntity> found = new java.util.IdentityHashMap<>();
+        int next = others.size() - 1;
+        for (Part part : parts.reversed()) {
+            if (part.existing()) continue;
+            while (next >= 0 && !sameNew(others.get(next), part, day)) next--;
+            if (next < 0) {
+                if (named.isEmpty()) return null;
+                throw alreadyLinked();
+            }
+            found.put(part, others.get(next--));
+        }
+        List<PurchasePayment> rows = new ArrayList<>();
+        List<PartResult> outcomes = new ArrayList<>();
+        for (Part part : parts) {
+            var payment = part.existing() ? payments.get(part.paymentId()) : found.get(part);
             rows.add(toDomain(payment));
             outcomes.add(new PartResult(payment.id, payment.orderId, payment.amountEur,
                     part.existing() ? Outcome.LINKED : Outcome.CREATED, null, null, null));

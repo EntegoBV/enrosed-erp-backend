@@ -55,8 +55,16 @@ public class BankPurchasePaymentService {
             this(amount, currency, label, payee, settles, instalmentDue, amountEur, null, null, null);
         }
     }
-    /** {@code purchaseOrderId}: the order of every part that names none; may be left out when every part names one. */
-    public record Request(Long purchaseOrderId, List<Payment> payments) {}
+    /**
+     * {@code purchaseOrderId}: the order of every part that names none; may be left out when every part names one.
+     * {@code part}: the payments go on what is still open on the line, beside what it carries; less leaves a rest open.
+     * {@code expectedOpenEur}: what the screen showed as still to link. It tells a second equal payment from a retry.
+     */
+    public record Request(Long purchaseOrderId, List<Payment> payments, Boolean part, BigDecimal expectedOpenEur) {
+        public Request(Long purchaseOrderId, List<Payment> payments) {
+            this(purchaseOrderId, payments, null, null);
+        }
+    }
     public record Result(BankStatementLineEntity line, List<PurchasePayment> payments) {}
 
     @Transactional
@@ -78,16 +86,25 @@ public class BankPurchasePaymentService {
                 throw new NotFoundException("Inkooporder", orderId);
             }
         }
-        if (hasCostLink(id)) throw alreadyLinked();
+        boolean inPart = Boolean.TRUE.equals(request.part());
         BigDecimal total = parts.stream().map(Payment::amountEur).reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (!BankAmountMatch.matches(line.amountEur, total.negate())) {
-            throw new BusinessRuleException("Het totaal van de betalingen mag maximaal € 0,02 van het bankbedrag verschillen");
-        }
         var day = line.bookedAt.atZone(ZoneId.of(line.timeZone)).toLocalDate();
         var existing = em.createQuery("from PurchasePaymentEntity p where p.bankStatementLineId=:id order by p.id",
                         SourcingEntities.PurchasePaymentEntity.class)
                 .setParameter("id", id).getResultList();
-        if (!existing.isEmpty()) {
+        if (inPart) {
+            /* A retry finds its own rows among the line's others: same order, euro, day, payee and words, ids ascending.
+               With the open amount still as the screen showed it nothing was booked since, so an equal row is another payment. */
+            var own = bank.openAsSeen(line, request.expectedOpenEur()) ? null : own(existing, parts, day);
+            if (own != null) return new Result(bank.describe(line), own.stream().map(BankPurchasePaymentService::toDomain).toList());
+            bank.requireOpenAsSeen(line, request.expectedOpenEur());
+            if (!bank.fits(line, total.negate(), true)) throw bank.tooHigh("Het totaal van de betalingen", total, line);
+        } else if (hasCostLink(id)) {
+            throw alreadyLinked();
+        } else if (!bank.fits(line, total.negate(), false)) {
+            throw new BusinessRuleException("Het totaal van de betalingen mag maximaal € 0,02 van het bankbedrag verschillen");
+        }
+        if (!inPart && !existing.isEmpty()) {
             // IDs are allocated in request order. A lost response can safely return those same IDs.
             if (existing.size() != parts.size()) throw alreadyLinked();
             for (int i = 0; i < parts.size(); i++) {
@@ -103,10 +120,28 @@ public class BankPurchasePaymentService {
                     part.label(), part.payee(), part.settles(), part.instalmentDue(), part.amountEur(),
                     part.invoiceId(), Boolean.TRUE.equals(part.inspectionViaSupplier())).id());
         }
-        var linked = bank.linkExisting(id, new BankStatementService.OutgoingLinks(ids, null, null));
+        var linked = bank.linkExisting(id, new BankStatementService.OutgoingLinks(ids, null, null, null, null, inPart));
         return new Result(linked, ids.stream()
                 .map(paymentId -> em.find(SourcingEntities.PurchasePaymentEntity.class, paymentId))
                 .map(BankPurchasePaymentService::toDomain).toList());
+    }
+
+    /**
+     * The rows of this request among what the line carries, in request order with ascending ids; null when absent.
+     * Read from the end: of two equal payments the last one is the request that is sent again.
+     */
+    private static List<SourcingEntities.PurchasePaymentEntity> own(List<SourcingEntities.PurchasePaymentEntity> onLine,
+                                                                    List<Payment> parts, java.time.LocalDate day) {
+        List<SourcingEntities.PurchasePaymentEntity> found = new ArrayList<>();
+        int next = onLine.size() - 1;
+        for (var part : parts.reversed()) {
+            while (next >= 0 && !(onLine.get(next).orderId == part.purchaseOrderId()
+                    && day.equals(onLine.get(next).paidOn) && sameMoney(onLine.get(next), part)
+                    && Objects.equals(onLine.get(next).label, part.label()))) next--;
+            if (next < 0) return null;
+            found.addFirst(onLine.get(next--));
+        }
+        return found;
     }
 
     private boolean hasCostLink(long id) {

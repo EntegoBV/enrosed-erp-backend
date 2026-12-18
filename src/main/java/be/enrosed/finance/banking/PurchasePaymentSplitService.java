@@ -82,7 +82,9 @@ public class PurchasePaymentSplitService {
         /** "Rest als inspectie via leverancier": the rest becomes the inspection on the same line. */
         INSPECTION,
         /** "Rest als transactiekosten": the rest becomes the container's transaction costs on the same line. */
-        FEE
+        FEE,
+        /** "Rest open laten": the payment keeps its euro and takes the line's day; the rest of the line stays open. */
+        REST
     }
 
     /**
@@ -98,18 +100,26 @@ public class PurchasePaymentSplitService {
      * @param feeEur            the bank's fee in this line ("Waarvan transactiekosten"): it becomes the container's
      *                          open "Transactiekosten" payment (Bijkomende kosten) or a new one, on the same line,
      *                          and the addressed payment takes the line without it; empty means none
+     * @param expectedOpenEur   what the screen showed as still to link on the line. A partly linked line needs it: a
+     *                          screen that does not know of the other parts would cut or revalue the payment unseen
      */
     public record PartRequest(Long bankStatementLineId, BigDecimal amount, Higher higher, List<Long> withPaymentIds,
-                              BigDecimal expectedAmountEur, BigDecimal feeEur) {
+                              BigDecimal expectedAmountEur, BigDecimal feeEur, BigDecimal expectedOpenEur) {
         /** A link without a choice: a whole match or a smaller line. */
         public PartRequest(Long bankStatementLineId, BigDecimal amount) {
-            this(bankStatementLineId, amount, null, null, null, null);
+            this(bankStatementLineId, amount, null, null, null, null, null);
+        }
+
+        /** Compatibility for callers written before a line could carry several parts. */
+        public PartRequest(Long bankStatementLineId, BigDecimal amount, Higher higher, List<Long> withPaymentIds,
+                           BigDecimal expectedAmountEur, BigDecimal feeEur) {
+            this(bankStatementLineId, amount, higher, withPaymentIds, expectedAmountEur, feeEur, null);
         }
 
         /** Compatibility for callers written before a line could carry transaction costs. */
         public PartRequest(Long bankStatementLineId, BigDecimal amount, Higher higher, List<Long> withPaymentIds,
                            BigDecimal expectedAmountEur) {
-            this(bankStatementLineId, amount, higher, withPaymentIds, expectedAmountEur, null);
+            this(bankStatementLineId, amount, higher, withPaymentIds, expectedAmountEur, null, null);
         }
     }
     /** {@code expectedAmountEur}: the goods payment's euro amount as the screen saw it. */
@@ -202,7 +212,8 @@ public class PurchasePaymentSplitService {
      * on the bank grows by this one with the owner's ADJUST ("Transactie
      * toevoegen"). A named fee comes off the line first and becomes the
      * container's transaction costs on it; FEE puts a larger line's rest
-     * there too.
+     * there too, REST leaves it open on the line. A partly linked line works
+     * the same on what is still open on it.
      */
     @Transactional
     public SplitResult linkPart(long paymentId, PartRequest request) {
@@ -214,13 +225,13 @@ public class PurchasePaymentSplitService {
         lockOrder(orderId);
         var payment = lockPayment(paymentId);
         requireNoOffset(paymentId);
-        if (Objects.equals(payment.bankStatementLineId, line.id)) return result(orderId, payment, List.of(line), null);
+        if (Objects.equals(payment.bankStatementLineId, line.id)) return onLineAlready(orderId, payment, line, request);
         /* On the bank already: the group's one open transfer takes the line; with none open the payment grows. */
         boolean grow = false;
         if (payment.bankStatementLineId != null) {
             long root = payment.groupId == null ? payment.id : payment.groupId;
             var onLine = groupMemberOn(root, line.id);
-            if (onLine != null) return result(orderId, onLine, List.of(line), null);
+            if (onLine != null) return onLineAlready(orderId, onLine, line, request);
             var open = em.createQuery("from PurchasePaymentEntity p where (p.groupId=:root or p.id=:root)"
                             + " and p.bankStatementLineId is null", SourcingEntities.PurchasePaymentEntity.class)
                     .setParameter("root", root).getResultList();
@@ -232,14 +243,18 @@ public class PurchasePaymentSplitService {
             }
         }
         if (!grow) requireNotOnBank(payment);
-        requireFree(line);
+        requireOpen(line);
+        if (line.allocated && request.expectedOpenEur() == null) requireFree(line);
+        bank.requireOpenAsSeen(line, request.expectedOpenEur());
+        /* A partly linked line: every rule below works on what is still open, and the link goes on as a part. */
+        boolean part = line.allocated || request.higher() == Higher.REST;
         long goodsId = payment.id;
         List<SourcingEntities.PurchasePaymentEntity> others = otherParts(orderId, goodsId, request.withPaymentIds());
         if (request.expectedAmountEur() != null
                 && payment.amountEur.compareTo(request.expectedAmountEur().setScale(2, RoundingMode.HALF_UP)) != 0) {
             throw new BusinessRuleException(CHANGED);
         }
-        BigDecimal lineEur = line.amountEur.negate();
+        BigDecimal lineEur = line.openEur.negate();
         BigDecimal fee = fee(request.feeEur(), lineEur);
         BigDecimal othersEur = others.stream().map(other -> other.amountEur).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal target = lineEur.subtract(othersEur).subtract(fee == null ? BigDecimal.ZERO : fee);
@@ -251,9 +266,9 @@ public class PurchasePaymentSplitService {
         LocalDate day = day(line);
         PurchasePayment before = toDomain(payment);
         List<Long> otherIds = others.stream().map(other -> other.id).toList();
-        if (grow) return grow(orderId, payment, line, request, target, day, otherIds, fee);
+        if (grow) return grow(orderId, payment, line, request, target, day, otherIds, fee, part);
         if (payment.currency != null && payment.currency != Currency.EUR) {
-            return linkForeign(orderId, payment, line, request, target, day, otherIds, before, fee);
+            return linkForeign(orderId, payment, line, request, target, day, otherIds, before, fee, part);
         }
         BigDecimal difference = target.subtract(payment.amountEur);
         boolean higher = difference.compareTo(BankAmountMatch.MAX_DIFFERENCE) > 0;
@@ -262,15 +277,22 @@ public class PurchasePaymentSplitService {
             /* The payment follows the transfer: its day and, the other parts and the fee kept, the rest of the line. */
             PurchasePayment after = follow(orderId, goodsId, day, target, LINKED_SUMMARY, line.id);
             for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
-            link(line, withFee(orderId, line.id, day, fee, concat(goodsId, otherIds)));
+            link(line, withFee(orderId, line.id, day, fee, concat(goodsId, otherIds)), part);
             return result(orderId, lockPayment(goodsId), List.of(line), sentences(followed(before, after), feeNotice(orderId, fee)));
+        }
+        if (higher && request.higher() == Higher.REST) {
+            /* "Rest open laten": the payment keeps its euro, the rest of the line waits for another payment or cost. */
+            PurchasePayment after = follow(orderId, goodsId, day, null, LINKED_SUMMARY, line.id);
+            for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
+            link(line, withFee(orderId, line.id, day, fee, concat(goodsId, otherIds)), true);
+            return result(orderId, lockPayment(goodsId), List.of(line), sentences(followed(before, after), feeNotice(orderId, fee), stillOpen(line)));
         }
         if (higher && request.higher() == Higher.FEE) {
             /* "Rest als transactiekosten": the payment keeps its amount, the rest is the bank's fee on the container. */
             PurchasePayment after = follow(orderId, goodsId, day, null, LINKED_SUMMARY, line.id);
             for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
             BigDecimal costs = fee == null ? difference : difference.add(fee);
-            link(line, withFee(orderId, line.id, day, costs, concat(goodsId, otherIds)));
+            link(line, withFee(orderId, line.id, day, costs, concat(goodsId, otherIds)), part);
             return result(orderId, lockPayment(goodsId), List.of(line), sentences(followed(before, after), feeNotice(orderId, costs)));
         }
         if (higher) {
@@ -285,7 +307,7 @@ public class PurchasePaymentSplitService {
             PurchasePayment inspection = purchases.addInspectionRest(orderId, goodsId, difference);
             List<Long> linked = new ArrayList<>(concat(goodsId, otherIds));
             linked.add(inspection.id());
-            link(line, withFee(orderId, line.id, day, fee, linked));
+            link(line, withFee(orderId, line.id, day, fee, linked), part);
             String rest = "Inspectie via leverancier " + eur(inspection.amountEur()) + " toegevoegd op dezelfde transactie.";
             return result(orderId, lockPayment(goodsId), List.of(line),
                     sentences(followed(before, after), rest, feeNotice(orderId, fee)));
@@ -297,8 +319,20 @@ public class PurchasePaymentSplitService {
                 new PurchaseOrderService.PaymentPart(target, target, day),
                 new PurchaseOrderService.PaymentPart(rest, rest, payment.paidOn)), CARVED_SUMMARY);
         for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
-        link(line, withFee(orderId, line.id, day, fee, concat(saved.getFirst().id(), otherIds)));
+        link(line, withFee(orderId, line.id, day, fee, concat(saved.getFirst().id(), otherIds)), part);
         return result(orderId, lockPayment(goodsId), List.of(line), sentences(carved(target, whole), feeNotice(orderId, fee)));
+    }
+
+    /**
+     * The payment is on this line: a retry answers it as it is. When the line still has open what the screen showed,
+     * nothing was booked since and this was meant for that rest, which the same payment cannot take a second time.
+     */
+    private SplitResult onLineAlready(long orderId, SourcingEntities.PurchasePaymentEntity payment, BankStatementLineEntity line,
+                                      PartRequest request) {
+        if (bank.openAsSeen(line, request.expectedOpenEur()) && line.openEur.signum() != 0) {
+            throw new BusinessRuleException("Deze betaling staat al op deze transactie; boek wat nog te koppelen is als een andere betaling of kost");
+        }
+        return result(orderId, payment, List.of(line), null);
     }
 
     /**
@@ -315,7 +349,8 @@ public class PurchasePaymentSplitService {
      */
     private SplitResult linkForeign(long orderId, SourcingEntities.PurchasePaymentEntity payment,
                                     BankStatementLineEntity line, PartRequest request, BigDecimal target,
-                                    LocalDate day, List<Long> otherIds, PurchasePayment before, BigDecimal fee) {
+                                    LocalDate day, List<Long> otherIds, PurchasePayment before, BigDecimal fee,
+                                    boolean part) {
         Currency currency = payment.currency;
         BigDecimal named = request.amount() == null ? null : cents(request.amount());
         if (named != null && named.signum() <= 0) throw new BusinessRuleException("Elk deel moet groter dan nul zijn");
@@ -324,6 +359,14 @@ public class PurchasePaymentSplitService {
                     + money(payment.amount, currency) + "); pas eerst het bedrag aan");
         }
         if (named == null || named.compareTo(payment.amount) == 0) {
+            if (request.higher() == Higher.REST) {
+                /* The payment keeps its euro and the line's day; the rest of the line stays open. */
+                PurchasePayment after = follow(orderId, payment.id, day, null, LINKED_SUMMARY, line.id);
+                for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
+                link(line, withFee(orderId, line.id, day, fee, concat(payment.id, otherIds)), true);
+                return result(orderId, lockPayment(payment.id), List.of(line),
+                        sentences(followed(before, after), feeNotice(orderId, fee), stillOpen(line)));
+            }
             if (request.higher() == Higher.INSPECTION) {
                 throw new BusinessRuleException("Een betaling in " + currency.name() + " neemt het eurobedrag van de transactie "
                         + "over: een verschil in euro is koers, geen inspectie. Splits de inspectie na het koppelen af.");
@@ -334,7 +377,7 @@ public class PurchasePaymentSplitService {
             }
             PurchasePayment after = follow(orderId, payment.id, day, target, LINKED_SUMMARY, line.id);
             for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
-            link(line, withFee(orderId, line.id, day, fee, concat(payment.id, otherIds)));
+            link(line, withFee(orderId, line.id, day, fee, concat(payment.id, otherIds)), part);
             return result(orderId, lockPayment(payment.id), List.of(line),
                     sentences(followed(before, after), feeNotice(orderId, fee)));
         }
@@ -349,7 +392,7 @@ public class PurchasePaymentSplitService {
                 new PurchaseOrderService.PaymentPart(rest, restEur, payment.paidOn)), CARVED_SUMMARY);
         purchases.followBankLine(orderId, saved.getFirst().id(), day, target, CARVED_SUMMARY);
         for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
-        link(line, withFee(orderId, line.id, day, fee, concat(saved.getFirst().id(), otherIds)));
+        link(line, withFee(orderId, line.id, day, fee, concat(saved.getFirst().id(), otherIds)), part);
         return result(orderId, lockPayment(goodsId), List.of(line),
                 sentences(carvedForeign(named, target, whole, currency), feeNotice(orderId, fee)));
     }
@@ -363,7 +406,8 @@ public class PurchasePaymentSplitService {
      * that choice it is refused, saying what the payment would become.
      */
     private SplitResult grow(long orderId, SourcingEntities.PurchasePaymentEntity payment, BankStatementLineEntity line,
-                             PartRequest request, BigDecimal target, LocalDate day, List<Long> otherIds, BigDecimal fee) {
+                             PartRequest request, BigDecimal target, LocalDate day, List<Long> otherIds, BigDecimal fee,
+                             boolean part) {
         long root = payment.groupId == null ? payment.id : payment.groupId;
         List<SourcingEntities.PurchasePaymentEntity> group = em.createQuery(
                         "from PurchasePaymentEntity p where p.groupId=:root or p.id=:root order by p.id",
@@ -388,7 +432,7 @@ public class PurchasePaymentSplitService {
         PurchasePayment added = purchases.addTransfer(orderId, payment.id,
                 new PurchaseOrderService.PaymentPart(amount, target, day), GROWN_SUMMARY);
         for (Long other : otherIds) follow(orderId, other, day, null, LINKED_SUMMARY, line.id);
-        link(line, withFee(orderId, line.id, day, fee, concat(added.id(), otherIds)));
+        link(line, withFee(orderId, line.id, day, fee, concat(added.id(), otherIds)), part);
         String notice = currency == Currency.EUR
                 ? "Transactie van " + eur(target) + " op " + DAY.format(day) + " toegevoegd; de betaling is nu "
                         + eur(totalEur.add(target)) + " (was " + eur(totalEur) + ")."
@@ -492,7 +536,18 @@ public class PurchasePaymentSplitService {
 
     /** The bank service's own link, with its direction, two-cent, offset and exclusive-set guards. */
     private void link(BankStatementLineEntity line, List<Long> paymentIds) {
-        bank.linkExisting(line.id, new BankStatementService.OutgoingLinks(paymentIds, null, null));
+        link(line, paymentIds, false);
+    }
+
+    /** With part the payments go on what is still open on the line, beside what it carries. */
+    private void link(BankStatementLineEntity line, List<Long> paymentIds, boolean part) {
+        bank.linkExisting(line.id, new BankStatementService.OutgoingLinks(paymentIds, null, null, null, null, part));
+    }
+
+    /** "Nog € 75,50 te koppelen op deze transactie."; null when the line is settled. */
+    private String stillOpen(BankStatementLineEntity line) {
+        BigDecimal open = bank.describe(line).openEur;
+        return open.signum() == 0 ? null : "Nog " + eur(open.abs()) + " te koppelen op deze transactie.";
     }
 
     private static List<Long> concat(Long first, List<Long> rest) {
@@ -788,6 +843,15 @@ public class PurchasePaymentSplitService {
     private static void requireNotOnBank(SourcingEntities.PurchasePaymentEntity payment) {
         if (payment.bankStatementLineId != null) {
             throw new BusinessRuleException("Deze betaling staat al op de bank; maak de koppeling eerst los");
+        }
+    }
+
+    /** An outgoing line with something still to link: free, or partly linked (described here: openEur). */
+    private void requireOpen(BankStatementLineEntity line) {
+        if (line.amountEur.signum() >= 0 || line.salesPaymentId != null || line.classification != null
+                || bank.describe(line).openEur.signum() == 0) {
+            throw new BusinessRuleException("Banktransactie van " + DAY.format(day(line)) + " ("
+                    + eur(line.amountEur.abs()) + ") is al gekoppeld of niet uitgaand; kies een vrije uitgaande banktransactie");
         }
     }
 

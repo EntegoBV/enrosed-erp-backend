@@ -75,7 +75,12 @@ public class BankLineUnlinkService {
     public record Plan(long lineId, BigDecimal amountEur, LocalDate day, String counterparty, String reference,
                        List<Row> rows, boolean keepParts, boolean partsKeepable, String expected, boolean done) {}
 
-    public record Request(Boolean keepParts, String expected) {}
+    /** {@code only}: just those parts of the line (keys as BankStatementService#parts); the rest stays on it. */
+    public record Request(Boolean keepParts, String expected, String only) {
+        public Request(Boolean keepParts, String expected) {
+            this(keepParts, expected, null);
+        }
+    }
 
     @Inject EntityManager em;
     @Inject BankStatementService bank;
@@ -84,19 +89,27 @@ public class BankLineUnlinkService {
 
     @Transactional
     public Plan plan(long lineId, boolean keepParts) {
-        return build(line(lineId, false), keepParts, false);
+        return plan(lineId, keepParts, null);
+    }
+
+    /** The plan of just the parts named in {@code only}, with the rules of the whole line; null or blank: the whole line. */
+    @Transactional
+    public Plan plan(long lineId, boolean keepParts, String only) {
+        BankStatementLineEntity row = line(lineId, false);
+        return build(row, keepParts, false, bank.parts(lineId, only));
     }
 
     @Transactional
     public Plan unlink(long lineId, Request request) {
         BankStatementLineEntity row = line(lineId, true);
         boolean keep = request != null && Boolean.TRUE.equals(request.keepParts());
-        Plan plan = build(row, keep, false);
+        String only = request == null ? null : request.only();
+        Plan plan = build(row, keep, false, bank.parts(lineId, only));
         if (plan.rows().isEmpty()) throw new BusinessRuleException("Deze banktransactie is aan niets gekoppeld");
         if (request != null && request.expected() != null && !request.expected().equals(plan.expected())) {
             throw new BusinessRuleException(CHANGED);
         }
-        bank.unlinkExisting(lineId);
+        bank.unlinkExisting(lineId, only);
         /* A merge keeps the lower id: a later merge into the row that went follows it to the one that stayed. */
         Map<Long, Long> merged = new HashMap<>();
         for (Row item : plan.rows()) {
@@ -133,11 +146,11 @@ public class BankLineUnlinkService {
         return row;
     }
 
-    private Plan build(BankStatementLineEntity row, boolean keepParts, boolean done) {
+    private Plan build(BankStatementLineEntity row, boolean keepParts, boolean done, BankStatementService.Parts only) {
         List<Row> rows = new ArrayList<>();
         List<String> keys = new ArrayList<>();
-        boolean keepable = purchaseRows(row.id, keepParts, rows, keys);
-        costRows(row.id, rows, keys);
+        boolean keepable = purchaseRows(row.id, keepParts, rows, keys, only);
+        costRows(row.id, rows, keys, only);
         return build(row, keepParts, done, rows, keepable, fingerprint(keys));
     }
 
@@ -158,7 +171,8 @@ public class BankLineUnlinkService {
      * The purchase payments on the line, per order and by id, each with what happens to it. Returns whether a part
      * leaves (or, with keepParts, would have left) its payment: the choice the screen offers.
      */
-    private boolean purchaseRows(long lineId, boolean keepParts, List<Row> rows, List<String> keys) {
+    private boolean purchaseRows(long lineId, boolean keepParts, List<Row> rows, List<String> keys,
+                                 BankStatementService.Parts only) {
         List<Long> orderIds = em.createQuery("select distinct p.orderId from PurchasePaymentEntity p "
                 + "where p.bankStatementLineId=:id order by p.orderId", Long.class).setParameter("id", lineId).getResultList();
         if (orderIds.isEmpty()) return false;
@@ -166,15 +180,19 @@ public class BankLineUnlinkService {
         boolean keepable = false;
         for (Long orderId : orderIds) {
             List<PurchasePayment> all = purchases.payments(orderId);
-            List<PurchasePayment> onLine = all.stream().filter(payment -> Objects.equals(payment.bankStatementLineId(), lineId))
+            /* The payments that come off; with only, the others on the line stay there like any other transfer. */
+            List<PurchasePayment> onLine = all.stream().filter(payment -> Objects.equals(payment.bankStatementLineId(), lineId)
+                            && (only == null || only.purchases().contains(payment.id())))
                     .sorted(Comparator.comparing(PurchasePayment::id)).toList();
+            if (onLine.isEmpty()) continue;
+            Set<Long> leavingIds = new HashSet<>(onLine.stream().map(PurchasePayment::id).toList());
             /* What leaves each payment in parts, so its total after the unlink adds up over several rows. */
             Map<Long, BigDecimal> leaving = new HashMap<>();
             Map<Long, Action> actions = new HashMap<>();
             Map<Long, Long> into = new HashMap<>();
             for (PurchasePayment payment : onLine) {
                 List<PurchasePayment> group = groupOf(all, payment);
-                List<PurchasePayment> others = group.stream().filter(member -> !Objects.equals(member.bankStatementLineId(), lineId)).toList();
+                List<PurchasePayment> others = group.stream().filter(member -> !leavingIds.contains(member.id())).toList();
                 PurchasePayment open = others.stream().filter(member -> member.bankStatementLineId() == null
                         && member.currency() == payment.currency()).min(Comparator.comparing(PurchasePayment::id)).orElse(null);
                 PurchasePayment first = group.stream().min(Comparator.comparing(PurchasePayment::id)).orElseThrow();
@@ -227,16 +245,17 @@ public class BankLineUnlinkService {
     }
 
     /** The cost payments on the line (and a cost linked without payment rows); the bank's difference cost goes. */
-    private void costRows(long lineId, List<Row> rows, List<String> keys) {
+    private void costRows(long lineId, List<Row> rows, List<String> keys, BankStatementService.Parts only) {
         Set<Long> withRows = new HashSet<>();
         for (CostPaymentEntity payment : em.createQuery("from CostPaymentEntity p where p.bankStatementLineId=:id order by p.id",
                 CostPaymentEntity.class).setParameter("id", lineId).getResultList()) {
+            withRows.add(payment.companyCostId);
+            if (only != null && !only.costPayments().contains(payment.id)) continue;
             CompanyCostEntity cost = em.find(CompanyCostEntity.class, payment.companyCostId);
             long count = em.createQuery("select count(p) from CostPaymentEntity p where p.companyCostId=:cost", Long.class)
                     .setParameter("cost", payment.companyCostId).getSingleResult();
             boolean difference = cost != null && count == 1 && BankStatementService.DIFFERENCE_NOTE.equals(payment.note)
                     && differenceCost(cost.description);
-            withRows.add(payment.companyCostId);
             rows.add(new Row("COST", payment.id, null, null, null, null, cost == null ? null : cost.description,
                     payment.amountEur, payment.amountEur, Currency.EUR, difference ? Action.DELETED : Action.STAYS, 1,
                     null, null, null, payment.companyCostId, false, difference));
@@ -244,7 +263,7 @@ public class BankLineUnlinkService {
         }
         for (CompanyCostEntity cost : em.createQuery("from CompanyCostEntity c where c.bankStatementLineId=:id order by c.id",
                 CompanyCostEntity.class).setParameter("id", lineId).getResultList()) {
-            if (withRows.contains(cost.id)) continue;
+            if (withRows.contains(cost.id) || only != null && !only.costs().contains(cost.id)) continue;
             BigDecimal amount = cost.amountInclEur == null ? cost.amountExclEur : cost.amountInclEur;
             rows.add(new Row("COST", cost.id, null, null, null, null, cost.description, amount, amount, Currency.EUR,
                     Action.STAYS, 1, null, null, null, cost.id, false, false));

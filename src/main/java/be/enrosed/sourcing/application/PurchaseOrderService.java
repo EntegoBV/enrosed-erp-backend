@@ -1274,8 +1274,17 @@ public class PurchaseOrderService {
                 be.enrosed.shared.DocumentFormat.cents(amount));
     }
 
+    /** What purchase_order.notes holds. */
+    private static final int NOTES_LENGTH = 2000;
+
+    /**
+     * Adds an automatic line to a container's notes. One that no longer fits stays out (2026-12-17): the payments list and
+     * the activity log have it, and full notes refused every next payment with a server error.
+     */
     static String appendNote(String notes, String line) {
-        return notes == null || notes.isBlank() ? line : notes.stripTrailing() + "\n" + line;
+        if (notes == null || notes.isBlank()) return line;
+        String joined = notes.stripTrailing() + "\n" + line;
+        return joined.length() <= NOTES_LENGTH ? joined : notes;
     }
 
     /* ---- documents ----------------------------------------------------------- */
@@ -2069,7 +2078,9 @@ public class PurchaseOrderService {
         if (found < 0) return appendNote(notes, after);
         kept.subList(found, found + expected.length).clear();
         kept.addAll(found, java.util.Arrays.asList(after.split("\\R", -1)));
-        return String.join("\n", kept);
+        String joined = String.join("\n", kept);
+        /* A longer line that no longer fits: the old one goes, it no longer says what happened. */
+        return joined.length() <= NOTES_LENGTH ? joined : removeNoteLine(notes, before);
     }
 
     private static int indexOfEntry(List<String> lines, String[] expected) {

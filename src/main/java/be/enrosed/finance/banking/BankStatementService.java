@@ -65,19 +65,32 @@ public class BankStatementService {
     /**
      * {@code followBank}: the one cost payment takes the line's day, amount and account before the two-cent check.
      * {@code keepDifferenceAs} (BANKKOSTEN or KOERSVERSCHIL): the purchase payments keep their amounts and the bank's
-     * surplus becomes a paid company cost on the same line.
+     * surplus becomes a paid company cost on the same line. {@code expectedOpenEur}: see {@link #requireOpenAsSeen}.
      */
     public record OutgoingLinks(List<Long> purchasePaymentIds,Long companyCostId,Long costPaymentId,Boolean followBank,
-                                String keepDifferenceAs) {
+                                String keepDifferenceAs,Boolean part,BigDecimal expectedOpenEur) {
         public OutgoingLinks(List<Long> purchasePaymentIds,Long companyCostId,Long costPaymentId) {
-            this(purchasePaymentIds,companyCostId,costPaymentId,null,null);
+            this(purchasePaymentIds,companyCostId,costPaymentId,null,null,null,null);
+        }
+        public OutgoingLinks(List<Long> purchasePaymentIds,Long companyCostId,Long costPaymentId,Boolean followBank,String keepDifferenceAs) {
+            this(purchasePaymentIds,companyCostId,costPaymentId,followBank,keepDifferenceAs,null,null);
+        }
+        public OutgoingLinks(List<Long> purchasePaymentIds,Long companyCostId,Long costPaymentId,Boolean followBank,String keepDifferenceAs,Boolean part) {
+            this(purchasePaymentIds,companyCostId,costPaymentId,followBank,keepDifferenceAs,part,null);
         }
     }
     static final String DIFFERENCE_NOTE="Verschil bij bankkoppeling";
     private static final java.time.format.DateTimeFormatter DAY=java.time.format.DateTimeFormatter.ofPattern("dd/MM/yyyy");
-    public record CostAllocation(long companyCostId,boolean confirmNewPayment) {
-        public CostAllocation(long companyCostId) {this(companyCostId,false);}
+    private static final BigDecimal NOTHING=new BigDecimal("0.00");
+    /** {@code part}: the cost may take part of the line (or the rest of a partly linked line); the rest stays open. */
+    public record CostAllocation(long companyCostId,boolean confirmNewPayment,Boolean part) {
+        public CostAllocation(long companyCostId) {this(companyCostId,false,null);}
+        public CostAllocation(long companyCostId,boolean confirmNewPayment) {this(companyCostId,confirmNewPayment,null);}
     }
+    /** One transfer for several costs (credit notes lower the sum): each cost is paid its own open amount. */
+    public record CostPayments(List<Long> companyCostIds,boolean confirmNewPayment,Boolean part) {}
+    /** Parts of a line by their keys: p purchase payment, c cost payment, k cost without payment rows. */
+    public record Parts(Set<Long> purchases,Set<Long> costPayments,Set<Long> costs) {}
     public record ExternalRequest(String sourceId,String account,BigDecimal amountEur,Instant bookedAt,String timeZone,
                                   String reference,String counterparty,Instant sourceUpdatedAt,Boolean sourceReconciled) {}
     public enum ImportOutcome { CREATED, UPDATED, UNCHANGED, CONFLICT }
@@ -92,8 +105,9 @@ public class BankStatementService {
 
     /**
      * The lines booked from a day on (00:00 Brussels), plus every older line that is still "te koppelen": the
-     * Kasprognose needs recent movements and every open line. "Open" is the described allocation (a classified
-     * line is not open), which is transient, so the filter runs here and never in SQL. Same order as {@link #list()}.
+     * Kasprognose needs recent movements and every open line. "Open" is the described openEur (a classified or partly
+     * linked line with nothing left is not open), which is transient, so the filter runs here and never in SQL. Same
+     * order as {@link #list()}.
      */
     public List<BankStatementLineEntity> list(String from) {
         if(from==null||from.isBlank())return list();
@@ -101,7 +115,71 @@ public class BankStatementService {
         try { day=LocalDate.parse(from.strip()); }
         catch(java.time.format.DateTimeParseException invalid) { throw new BusinessRuleException("Ongeldige datum voor from (JJJJ-MM-DD)"); }
         Instant start=day.atStartOfDay(ZoneId.of("Europe/Brussels")).toInstant();
-        return list().stream().filter(row->!row.bookedAt.isBefore(start)||!row.allocated).toList();
+        return list().stream().filter(row->!row.bookedAt.isBefore(start)||row.openEur.signum()!=0).toList();
+    }
+
+    /*
+     * The one rule of a line in parts. What is open is described on the line (openEur, see describe); whether an
+     * amount goes on it is fits; what a cost pays from it is payable. Every link path asks these, none computes its own.
+     */
+
+    /**
+     * Whether a signed amount (as the bank sees it) may go on the line. Without part: it is the line within two cents,
+     * the rule of today (the line must be free, the callers check that as before). With part: it goes on what is still
+     * open, the same direction and at most two cents more; less leaves a rest open.
+     */
+    public boolean fits(BankStatementLineEntity row,BigDecimal signed,boolean part) {
+        if(!part)return BankAmountMatch.matches(row.amountEur,signed);
+        BigDecimal open=describe(row).openEur;
+        return signed!=null&&open.signum()!=0&&signed.signum()==open.signum()
+                &&signed.abs().subtract(open.abs()).compareTo(BankAmountMatch.MAX_DIFFERENCE)<=0;
+    }
+
+    /**
+     * What a cost with this open amount pays from the line's open part: its own open amount when the two are within two
+     * cents or the line has more, else what the line still has (the smaller of the two).
+     */
+    public static BigDecimal payable(BigDecimal lineOpen,BigDecimal costOpen) {
+        if(BankAmountMatch.matches(lineOpen,costOpen.negate()))return costOpen;
+        return lineOpen.abs().compareTo(costOpen.abs())>0?costOpen:lineOpen.negate();
+    }
+
+    /**
+     * Whether nothing was linked since the screen was read: {@code expected} (expectedOpenEur, without sign) is what it
+     * showed as still to link, and that is what is open now. Then a request is new, also when the line carries an equal
+     * payment already; a lost answer sent again always finds another open amount. Nothing sent: unknown, so false.
+     */
+    public boolean openAsSeen(BankStatementLineEntity row,BigDecimal expected) {
+        return expected!=null&&describe(row).openEur.abs().compareTo(expected.abs())==0;
+    }
+
+    /** The refusal when the open part changed since the screen was read (another tab, the phone beside the desk). */
+    public void requireOpenAsSeen(BankStatementLineEntity row,BigDecimal expected) {
+        if(expected!=null&&!openAsSeen(row,expected))
+            throw new BusinessRuleException("Deze banktransactie is intussen gewijzigd: er is nog "+eur(describe(row).openEur.abs())+" te koppelen. Kijk ze na en probeer opnieuw");
+    }
+
+    /** The refusal of an amount that does not fit on the open part: "<what> (€ x) is hoger dan wat ... (€ y)". */
+    public BusinessRuleException tooHigh(String what,BigDecimal amount,BankStatementLineEntity row) {
+        BigDecimal open=describe(row).openEur;
+        if(open.signum()==0)return new BusinessRuleException("Deze banktransactie is al volledig gekoppeld");
+        return new BusinessRuleException(what+" ("+eur(amount.abs())+") is hoger dan wat op deze transactie nog te koppelen is ("+eur(open.abs())+")");
+    }
+
+    /** Whether the cost hangs on the line: one of its payments, or the cost itself from before the payment rows. */
+    public boolean costOnLine(long costId,long lineId) {
+        return em.createQuery("select count(p) from CostPaymentEntity p where p.companyCostId=:cost and p.bankStatementLineId=:line",Long.class)
+                .setParameter("cost",costId).setParameter("line",lineId).getSingleResult()>0
+                ||em.createQuery("select count(c) from CompanyCostEntity c where c.id=:cost and c.bankStatementLineId=:line",Long.class)
+                .setParameter("cost",costId).setParameter("line",lineId).getSingleResult()>0;
+    }
+
+    /** The activity of a part: "Deel gekoppeld: kost 'X' € 1.210,00 · nog € 75,50 te koppelen" or "· volledig gekoppeld". */
+    private void auditPart(BankStatementLineEntity row,String what,BigDecimal amount) {
+        BigDecimal open=describe(row).openEur;
+        // Only the names give way: the amount and what is left are the point of the line.
+        audit(row,"Deel gekoppeld: "+shortened(what,380)+" "+eur(amount.abs())+" · "
+                +(open.signum()==0?"volledig gekoppeld":"nog "+eur(open.abs())+" te koppelen"));
     }
 
     /** The Dutch name of a "Boeken als" classification; null for none. */
@@ -172,8 +250,9 @@ public class BankStatementService {
         var ids=request.purchasePaymentIds()==null?List.<Long>of():request.purchasePaymentIds();
         if(ids.stream().anyMatch(Objects::isNull)||new HashSet<>(ids).size()!=ids.size())throw new BusinessRuleException("Kies elke betaling maar één keer");
         boolean follow=Boolean.TRUE.equals(request.followBank());
+        boolean part=Boolean.TRUE.equals(request.part());
         if(follow&&(!ids.isEmpty()||request.companyCostId()==null&&request.costPaymentId()==null))throw followPerCostPayment();
-        if(request.keepDifferenceAs()!=null)return linkWithDifference(row,request,ids);
+        if(request.keepDifferenceAs()!=null)return linkWithDifference(row,request,ids,part);
         List<SourcingEntities.PurchasePaymentEntity> purchases=new ArrayList<>();
         BigDecimal total=BigDecimal.ZERO;
         // Payment corrections hold the parent order lock; take the same lock before reading amounts.
@@ -215,7 +294,9 @@ public class BankStatementService {
         if(costPayment!=null) {
             if(costPayment.bankStatementLineId!=null&&!costPayment.bankStatementLineId.equals(id))throw new BusinessRuleException("Deze betaling is al aan een andere banktransactie gekoppeld");
             // The payment follows before its amount joins the total, so the two-cent check reads the followed amount.
-            if(follow&&costPayment.bankStatementLineId==null)costPayment=followCost(row,cost,costPayment);
+            // On a partly linked line it follows the open part, not the whole transaction.
+            if(follow&&costPayment.bankStatementLineId==null)
+                costPayment=followCost(row,cost,costPayment,part?describe(row).openEur.negate():row.amountEur.negate());
             // Historical free-text bank labels need not equal an imported IBAN. The selected movement is authoritative.
             total=total.add(costPayment.amountEur);
         }
@@ -226,7 +307,8 @@ public class BankStatementService {
                 throw new BusinessRuleException("De richting van de kostbetaling of terugbetaling komt niet overeen met de banktransactie");
         }
         if(purchases.isEmpty()&&cost==null)throw new BusinessRuleException("Kies minstens één betaling");
-        if(!BankAmountMatch.matches(row.amountEur,total.negate()))throw new BusinessRuleException("Het totaal van de betalingen mag maximaal € 0,02 van het bankbedrag verschillen");
+        if(part)return linkPart(row,purchases,cost,costPayment,total,request.expectedOpenEur());
+        if(!fits(row,total.negate(),false))throw new BusinessRuleException("Het totaal van de betalingen mag maximaal € 0,02 van het bankbedrag verschillen");
         Set<Long> linkedPurchases=new HashSet<>(em.createQuery("select p.id from PurchasePaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList());
         Set<Long> linkedPayments=new HashSet<>(em.createQuery("select p.id from CostPaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList());
         Set<Long> linkedCosts=new HashSet<>(em.createQuery("select c.id from CompanyCostEntity c where c.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList());
@@ -239,10 +321,40 @@ public class BankStatementService {
                 ||!linkedCosts.equals(selectedCost==null?Set.of():Set.of(selectedCost))))
             throw new BusinessRuleException("Deze banktransactie is al aan een andere betaling gekoppeld");
         for(var payment:purchases)payment.bankStatementLineId=id;
-        if(costPayment!=null) { costPayment.bankStatementLineId=id;costPayment.account=row.account; }
-        if(cost!=null&&(costPayment==null||costPayments(cost.id).size()==1))cost.bankStatementLineId=id;
+        attachCost(row,cost,costPayment);
         row.allocatedAt=Instant.now();em.flush();audit(row,"Banktransactie gekoppeld aan bestaande inkoop- of kostbetaling · toegewezen "+total.negate()+" · verschil "+row.amountEur.add(total));
         return describe(row);
+    }
+
+    /**
+     * A link with part: the payments go on what is still open on the line, beside what it carries already. When every
+     * one of them is on the line already it is a retry and answers the line; some on it and some not is refused.
+     */
+    private BankStatementLineEntity linkPart(BankStatementLineEntity row,List<SourcingEntities.PurchasePaymentEntity> purchases,
+                                             CompanyCostEntity cost,CostPaymentEntity costPayment,BigDecimal total,BigDecimal expectedOpenEur) {
+        long id=row.id;
+        List<Boolean> on=new ArrayList<>();
+        for(var payment:purchases)on.add(Objects.equals(payment.bankStatementLineId,id));
+        if(costPayment!=null)on.add(Objects.equals(costPayment.bankStatementLineId,id));
+        else if(cost!=null)on.add(Objects.equals(cost.bankStatementLineId,id));
+        if(!on.contains(false))return describe(row);
+        if(on.contains(true))throw new BusinessRuleException("Deze banktransactie is al aan een andere betaling gekoppeld");
+        requireOpenAsSeen(row,expectedOpenEur);
+        if(!fits(row,total.negate(),true))throw tooHigh("Het totaal van de betalingen",total,row);
+        for(var payment:purchases)payment.bankStatementLineId=id;
+        attachCost(row,cost,costPayment);
+        row.allocatedAt=Instant.now();em.flush();
+        List<String> what=new ArrayList<>();
+        if(!purchases.isEmpty())what.add("inkoopbetaling");
+        if(cost!=null)what.add("kost '"+cost.description+"'");
+        auditPart(row,String.join(" en ",what),total);
+        return describe(row);
+    }
+
+    /** The cost payment goes on the line with the line's account; the cost-level link too when it is the cost's only payment. */
+    private void attachCost(BankStatementLineEntity row,CompanyCostEntity cost,CostPaymentEntity costPayment) {
+        if(costPayment!=null) { costPayment.bankStatementLineId=row.id;costPayment.account=row.account; }
+        if(cost!=null&&(costPayment==null||costPayments(cost.id).size()==1))cost.bankStatementLineId=row.id;
     }
 
     private static BusinessRuleException followPerCostPayment() {
@@ -250,13 +362,12 @@ public class BankStatementService {
     }
 
     /**
-     * "Betaling volgt de bank" for a cost payment: it takes the line's local day, amount and account through the
-     * cost's own payment update (totals and "Betaald op" follow), under the locks the link already holds. A cost
-     * would never be paid more than its cash total plus two cents.
+     * "Betaling volgt de bank" for a cost payment: it takes the line's local day, amount (the open part on a partly
+     * linked line) and account through the cost's own payment update (totals and "Betaald op" follow), under the
+     * locks the link already holds. A cost would never be paid more than its cash total plus two cents.
      */
-    private CostPaymentEntity followCost(BankStatementLineEntity row,CompanyCostEntity cost,CostPaymentEntity payment) {
+    private CostPaymentEntity followCost(BankStatementLineEntity row,CompanyCostEntity cost,CostPaymentEntity payment,BigDecimal amount) {
         LocalDate day=localDay(row);
-        BigDecimal amount=row.amountEur.negate();
         if(day.equals(payment.paidOn)&&amount.compareTo(payment.amountEur)==0&&Objects.equals(row.account,payment.account))return payment;
         BigDecimal cash=cost.toDomain().totalInclEur();
         if(cash.signum()==0||amount.signum()!=cash.signum())
@@ -280,7 +391,7 @@ public class BankStatementService {
      * the purchase payments in this transaction. A retry of a link that already carries exactly those payments and
      * one such difference answers the line and creates nothing.
      */
-    private BankStatementLineEntity linkWithDifference(BankStatementLineEntity row,OutgoingLinks request,List<Long> ids) {
+    private BankStatementLineEntity linkWithDifference(BankStatementLineEntity row,OutgoingLinks request,List<Long> ids,boolean part) {
         String keep=request.keepDifferenceAs().strip();
         if(ids.isEmpty()||request.companyCostId()!=null||request.costPaymentId()!=null)
             throw new BusinessRuleException("Een verschil boeken kan alleen bij inkoopbetalingen");
@@ -300,16 +411,23 @@ public class BankStatementService {
             var order=em.find(SourcingEntities.PurchaseOrderEntity.class,payment.orderId);
             if(order!=null&&order.number!=null)orderNumbers.add(order.number);
         }
-        BigDecimal difference=row.amountEur.negate().subtract(total);
         Set<Long> linkedPurchases=new HashSet<>(em.createQuery("select p.id from PurchasePaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList());
         var linkedCosts=em.createQuery("from CostPaymentEntity p where p.bankStatementLineId=:id",CostPaymentEntity.class).setParameter("id",id).getResultList();
-        if(linkedPurchases.equals(new HashSet<>(ids))&&linkedCosts.size()==1&&DIFFERENCE_NOTE.equals(linkedCosts.getFirst().note)
+        if(part) {
+            /* On the open part: a retry finds its payments and a difference on the line, and the line settled. */
+            if(linkedPurchases.containsAll(ids)&&linkedCosts.stream().anyMatch(cost->DIFFERENCE_NOTE.equals(cost.note))
+                    &&describe(row).openEur.signum()==0)return describe(row);
+            if(ids.stream().anyMatch(linkedPurchases::contains))throw new BusinessRuleException("Deze banktransactie is al aan een andere betaling gekoppeld");
+            requireOpenAsSeen(row,request.expectedOpenEur());
+        }
+        BigDecimal difference=(part?describe(row).openEur:row.amountEur).negate().subtract(total);
+        if(!part&&linkedPurchases.equals(new HashSet<>(ids))&&linkedCosts.size()==1&&DIFFERENCE_NOTE.equals(linkedCosts.getFirst().note)
                 &&linkedCosts.getFirst().amountEur.subtract(difference).abs().compareTo(BankAmountMatch.MAX_DIFFERENCE)<=0)return describe(row);
         if(row.amountEur.signum()>=0)throw new BusinessRuleException("De richting van de inkoopbetaling komt niet overeen met de banktransactie");
         if(difference.compareTo(BankAmountMatch.MAX_DIFFERENCE.negate())<0)
             throw new BusinessRuleException("De bank betaalde minder dan de betaling; laat de betaling de bank volgen");
         if(difference.compareTo(BankAmountMatch.MAX_DIFFERENCE)<=0)throw new BusinessRuleException("Er is geen verschil om te boeken; koppel gewoon");
-        if(!linkedPurchases.isEmpty()||!linkedCosts.isEmpty()||describe(row).allocated)
+        if(!part&&(!linkedPurchases.isEmpty()||!linkedCosts.isEmpty()||describe(row).allocated))
             throw new BusinessRuleException("Deze banktransactie is al aan een andere betaling gekoppeld");
         boolean bankFees=keep.equals("BANKKOSTEN");
         String counterparty=row.counterparty==null||row.counterparty.isBlank()?null:row.counterparty.strip();
@@ -323,7 +441,7 @@ public class BankStatementService {
                 DIFFERENCE_NOTE,null,null)).payments();
         long costPaymentId=payments.stream().filter(payment->payment.bankStatementLineId()==null)
                 .map(be.enrosed.finance.domain.CostPayment::id).max(Long::compare).orElseThrow();
-        var linked=linkExisting(id,new OutgoingLinks(ids,cost.id(),costPaymentId));
+        var linked=linkExisting(id,new OutgoingLinks(ids,cost.id(),costPaymentId,null,null,part));
         audit(row,"Verschil "+eur(difference)+" geboekt als "+(bankFees?"Bankkosten":"Koersverschil"));
         return linked;
     }
@@ -336,14 +454,81 @@ public class BankStatementService {
     }
 
     @Transactional
-    public void unlinkExisting(long id) {
+    public void unlinkExisting(long id) {unlinkExisting(id,null);}
+
+    /**
+     * "Losmaken": everything the line carries, or with {@code only} (keys as {@link #parts}) just those parts; the rest
+     * stays on the line. The payments and costs stay. allocatedAt goes only when the line is free again.
+     */
+    @Transactional
+    public void unlinkExisting(long id,String only) {
         var row=get(id,true);
         requireUnclassified(row);
         if(row.salesPaymentId!=null)throw new BusinessRuleException("Maak de factuurkoppeling ongedaan via de factuur");
-        unlink(id);row.allocatedAt=null;em.flush();audit(row,"Bankkoppeling losgemaakt; betaalregistraties behouden");
+        Parts parts=parts(id,only);
+        BigDecimal over=carriedOver(describe(row));
+        unlink(id,parts);em.flush();
+        // A credit note lowers what the others make together: without it they would be more than the line.
+        if(carriedOver(describe(row)).compareTo(over.max(BankAmountMatch.MAX_DIFFERENCE))>0)
+            throw new BusinessRuleException("Zonder dit deel is de rest hoger dan de transactie; maak de hele koppeling los");
+        if(!row.allocated)row.allocatedAt=null;
+        em.flush();
+        audit(row,parts==null||row.allocatedAt==null?"Bankkoppeling losgemaakt; betaalregistraties behouden"
+                :"Deel losgemaakt; betaalregistraties behouden · nog "+eur(row.openEur.abs())+" te koppelen");
     }
 
-    /** A selected bank movement creates exactly one cost payment, including retries after a lost response. */
+    /**
+     * After a payment of a credit note went: it lowered what the others on the line make together, so without it they may
+     * be more than the line. Then the whole link comes off first.
+     */
+    public void requireWithinLine(long id) {
+        em.flush();
+        var row=em.find(BankStatementLineEntity.class,id);
+        if(row!=null&&carriedOver(describe(row)).compareTo(BankAmountMatch.MAX_DIFFERENCE)>0)
+            throw new BusinessRuleException("Deze creditnota is op een banktransactie met een factuur verrekend; maak daar eerst de koppeling los");
+    }
+
+    /** How much more than its own amount the line carries; nothing when it carries less. */
+    private static BigDecimal carriedOver(BankStatementLineEntity row) {
+        return row.allocatedAmountEur==null?BigDecimal.ZERO:row.allocatedAmountEur.abs().subtract(row.amountEur.abs()).max(BigDecimal.ZERO);
+    }
+
+    /**
+     * The parts named by keys such as "c12,p34,k5" (c cost payment, k cost without payment rows, p purchase payment),
+     * each on this line; null for none named (the whole line).
+     */
+    public Parts parts(long lineId,String only) {
+        if(only==null||only.isBlank())return null;
+        Set<Long> purchases=new TreeSet<>(),payments=new TreeSet<>(),costIds=new TreeSet<>();
+        for(String key:only.split(",")) {
+            String clean=key.strip();
+            long value;
+            try { value=Long.parseLong(clean.substring(1)); }
+            catch(RuntimeException invalid) { throw new BusinessRuleException("Kies een deel van deze banktransactie"); }
+            switch(clean.charAt(0)) {
+                case 'p' -> purchases.add(value);
+                case 'c' -> payments.add(value);
+                case 'k' -> costIds.add(value);
+                default -> throw new BusinessRuleException("Kies een deel van deze banktransactie");
+            }
+        }
+        boolean on=(purchases.isEmpty()||em.createQuery("select count(p) from PurchasePaymentEntity p where p.id in :ids and p.bankStatementLineId=:line",Long.class)
+                        .setParameter("ids",purchases).setParameter("line",lineId).getSingleResult()==purchases.size())
+                &&(payments.isEmpty()||em.createQuery("select count(p) from CostPaymentEntity p where p.id in :ids and p.bankStatementLineId=:line",Long.class)
+                        .setParameter("ids",payments).setParameter("line",lineId).getSingleResult()==payments.size())
+                &&(costIds.isEmpty()||em.createQuery("select count(c) from CompanyCostEntity c where c.id in :ids and c.bankStatementLineId=:line",Long.class)
+                        .setParameter("ids",costIds).setParameter("line",lineId).getSingleResult()==costIds.size());
+        if(!on)throw new BusinessRuleException("Dit deel staat niet meer op deze banktransactie; vernieuw het overzicht");
+        return new Parts(purchases,payments,costIds);
+    }
+
+    /**
+     * A selected bank movement creates exactly one cost payment, including retries after a lost response. With part
+     * it pays the smaller of what is open on the line and on the cost, on a free or a partly linked line. The same cost
+     * on this line is a retry when the line or the cost has nothing left (one of the two always has not after a link);
+     * with something left on both the cost was raised since, and the rest is paid. Without part every rule of today: a
+     * free line, at most the cost's open amount.
+     */
     @Transactional
     public BankStatementLineEntity recordCostPayment(long id,CostAllocation request) {
         var row=get(id,true);
@@ -353,29 +538,104 @@ public class BankStatementService {
         var cost=em.find(CompanyCostEntity.class,request.companyCostId(),LockModeType.PESSIMISTIC_WRITE);
         if(cost==null)throw new BusinessRuleException("Kost niet gevonden");
         requireNotTicaOffset(cost.id);
-        if(describe(row).allocated) {
+        boolean part=Boolean.TRUE.equals(request.part());
+        if(part) {
+            if(row.salesPaymentId!=null)throw new BusinessRuleException("Deze banktransactie is al gekoppeld aan een andere betaling");
+            if(costOnLine(cost.id,id)&&(describe(row).openEur.signum()==0||costs.view(cost.toDomain()).openEur().signum()==0))return describe(row);
+        } else if(describe(row).allocated) {
             var linked=em.createQuery("from CostPaymentEntity p where p.bankStatementLineId=:id",CostPaymentEntity.class).setParameter("id",id).getResultList();
             if(row.salesPaymentId==null&&linked.size()==1&&Objects.equals(linked.getFirst().companyCostId,cost.id)
                     &&em.createQuery("select count(p) from PurchasePaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getSingleResult()==0
                     &&BankAmountMatch.matches(row.amountEur,linked.getFirst().amountEur.negate()))return row;
             throw new BusinessRuleException("Deze banktransactie is al gekoppeld aan een andere betaling");
         }
+        BigDecimal line=part?describe(row).openEur:row.amountEur;
+        if(line.signum()==0)throw new BusinessRuleException("Deze banktransactie is al volledig gekoppeld");
         var existing=costPayments(cost.id);
         Set<Long> before=new HashSet<>(existing.stream().map(payment->payment.id).toList());
         BigDecimal remaining=costs.view(cost.toDomain()).openEur();
         if(remaining.signum()==0)throw new BusinessRuleException("Deze kost is al volledig betaald; koppel de bestaande betaling");
-        if(remaining.signum()!=-row.amountEur.signum())throw new BusinessRuleException("De richting van de betaling komt niet overeen met de kost of creditnota");
-        if(row.amountEur.abs().subtract(remaining.abs()).compareTo(BankAmountMatch.MAX_DIFFERENCE)>0)
+        if(remaining.signum()!=-line.signum())throw new BusinessRuleException("De richting van de betaling komt niet overeen met de kost of creditnota");
+        if(!part&&row.amountEur.abs().subtract(remaining.abs()).compareTo(BankAmountMatch.MAX_DIFFERENCE)>0)
             throw new BusinessRuleException("Het bankbedrag is groter dan het openstaande kostbedrag; maximaal € 0,02 verschil is toegestaan");
-        if(!request.confirmNewPayment()&&existing.stream().anyMatch(payment->BankAmountMatch.matches(row.amountEur,payment.amountEur.negate())
+        BigDecimal paymentAmount=payable(line,remaining);
+        BigDecimal paying=part?paymentAmount.negate():row.amountEur;
+        if(!request.confirmNewPayment()&&existing.stream().anyMatch(payment->BankAmountMatch.matches(paying,payment.amountEur.negate())
                 &&potentiallyUnmatched(payment)))
             throw new BusinessRuleException("Er bestaat al een passende betaling op deze kost. Koppel die bestaande betaling, of bevestig expliciet dat dit een nieuwe betaling is");
-        BigDecimal paymentAmount=BankAmountMatch.matches(row.amountEur,remaining.negate())?remaining:row.amountEur.negate();
-        String note=row.reference==null?null:row.reference.substring(0,Math.min(300,row.reference.length()));
         var result=costs.addPayment(cost.id,new be.enrosed.finance.domain.CostPayment(null,cost.id,
-                row.bookedAt.atZone(ZoneId.of(row.timeZone)).toLocalDate(),paymentAmount,row.account,null,note,null,null));
+                localDay(row),paymentAmount,row.account,null,note(row),null,null));
         var added=result.payments().stream().filter(payment->!before.contains(payment.id())).findFirst().orElseThrow();
-        return linkExisting(id,new OutgoingLinks(null,cost.id,added.id()));
+        return linkExisting(id,new OutgoingLinks(null,cost.id,added.id(),null,null,part));
+    }
+
+    /**
+     * "Kosten koppelen": one transfer for several costs, in one transaction. Every cost gets a payment of its own open
+     * amount (a credit note's lowers the sum); together they make the line, or with part the open part or less. A cost
+     * that is paid but not on the bank (the set was taken off before) goes on with that one payment.
+     * Locks: the line, then the costs by ascending id. All of them paid and on the line is a retry; some is refused.
+     */
+    @Transactional
+    public BankStatementLineEntity recordCostPayments(long id,CostPayments request) {
+        var ids=request==null||request.companyCostIds()==null?List.<Long>of():request.companyCostIds();
+        if(ids.isEmpty()||ids.size()>20)throw new BusinessRuleException("Kies één tot twintig kosten");
+        if(ids.stream().anyMatch(cost->cost==null||cost<=0)||new HashSet<>(ids).size()!=ids.size())throw new BusinessRuleException("Kies elke kost maar één keer");
+        var row=get(id,true);
+        requireUnclassified(row);
+        if(row.amountEur.signum()==0||row.salesPaymentId!=null)throw new BusinessRuleException("Kies een vrije banktransactie");
+        boolean part=Boolean.TRUE.equals(request.part());
+        List<CompanyCostEntity> locked=new ArrayList<>();
+        for(Long costId:ids.stream().sorted().toList()) {
+            var cost=em.find(CompanyCostEntity.class,costId,LockModeType.PESSIMISTIC_WRITE);
+            if(cost==null)throw new BusinessRuleException("Kost niet gevonden");
+            requireNotTicaOffset(cost.id);
+            locked.add(cost);
+        }
+        Map<Long,BigDecimal> open=new HashMap<>();
+        for(var cost:locked)open.put(cost.id,costs.view(cost.toDomain()).openEur());
+        var on=locked.stream().filter(cost->open.get(cost.id).signum()==0&&costOnLine(cost.id,id)).toList();
+        if(on.size()==locked.size())return describe(row);
+        if(!on.isEmpty())throw new BusinessRuleException("'"+on.getFirst().description+"' staat al op deze banktransactie; kies alleen kosten die er nog niet op staan");
+        if(!part&&describe(row).allocated)throw new BusinessRuleException("Deze banktransactie is al gekoppeld aan een andere betaling");
+        Map<Long,CostPaymentEntity> noted=new HashMap<>();
+        BigDecimal total=BigDecimal.ZERO;
+        for(var cost:locked) {
+            if(open.get(cost.id).signum()==0) {
+                var loose=costPayments(cost.id).stream().filter(payment->payment.bankStatementLineId==null).toList();
+                if(loose.size()!=1)throw new BusinessRuleException("'"+cost.description+"' is al volledig betaald");
+                noted.put(cost.id,loose.getFirst());open.put(cost.id,loose.getFirst().amountEur);
+            }
+            total=total.add(open.get(cost.id));
+        }
+        if(total.signum()!=-row.amountEur.signum())throw new BusinessRuleException("De richting van de betaling komt niet overeen met de kost of creditnota");
+        if(!fits(row,total.negate(),part)) {
+            if(part)throw tooHigh("Het totaal van de kosten",total,row);
+            throw new BusinessRuleException("Samen "+eur(total.abs())+"; de transactie is "+eur(row.amountEur.abs())
+                    +". De kosten moeten samen de transactie maken (maximaal € 0,02 verschil).");
+        }
+        if(!request.confirmNewPayment())for(var cost:locked) {
+            if(noted.containsKey(cost.id))continue;
+            BigDecimal remaining=open.get(cost.id);
+            if(costPayments(cost.id).stream().anyMatch(payment->BankAmountMatch.matches(remaining,payment.amountEur)&&potentiallyUnmatched(payment)))
+                throw new BusinessRuleException("Er bestaat al een passende betaling op '"+cost.description+"'. Koppel die bestaande betaling, of bevestig expliciet dat dit een nieuwe betaling is");
+        }
+        List<String> names=new ArrayList<>();
+        for(var cost:locked) {
+            names.add("'"+cost.description+"'");
+            if(noted.containsKey(cost.id)) { attachCost(row,cost,em.find(CostPaymentEntity.class,noted.get(cost.id).id,LockModeType.PESSIMISTIC_WRITE));continue; }
+            Set<Long> before=new HashSet<>(costPayments(cost.id).stream().map(payment->payment.id).toList());
+            var result=costs.addPayment(cost.id,new be.enrosed.finance.domain.CostPayment(null,cost.id,localDay(row),open.get(cost.id),row.account,null,note(row),null,null));
+            long added=result.payments().stream().filter(payment->!before.contains(payment.id())).findFirst().orElseThrow().id();
+            attachCost(row,cost,em.find(CostPaymentEntity.class,added,LockModeType.PESSIMISTIC_WRITE));
+        }
+        row.allocatedAt=Instant.now();em.flush();
+        if(part)auditPart(row,"kosten "+String.join(", ",names),total);
+        else audit(row,"Banktransactie gekoppeld aan kosten "+shortened(String.join(", ",names),360)+" · toegewezen "+total+" · verschil "+row.amountEur.add(total));
+        return describe(row);
+    }
+
+    private static String note(BankStatementLineEntity row) {
+        return row.reference==null?null:row.reference.substring(0,Math.min(300,row.reference.length()));
     }
 
     /** A historical manual movement is not proof that the same payment reached an imported bank account. */
@@ -421,6 +681,7 @@ public class BankStatementService {
             row.allocatedAmountEur="TICA_SETTLEMENT".equals(row.classification) && row.ticaSettlementAmountEur != null
                     ? row.ticaSettlementAmountEur : row.amountEur;
             row.allocationDifferenceEur=row.amountEur.subtract(row.allocatedAmountEur);
+            row.openEur=NOTHING;
             return;
         }
         boolean purchase=amounts.purchases.containsKey(row.id),cost=amounts.costs.containsKey(row.id);
@@ -429,8 +690,20 @@ public class BankStatementService {
         row.allocatedAmountEur=!row.allocated?null:row.salesPaymentId!=null?amounts.sales.get(row.id)
                 :amounts.purchases.getOrDefault(row.id,BigDecimal.ZERO).add(amounts.costs.getOrDefault(row.id,BigDecimal.ZERO)).negate();
         row.allocationDifferenceEur=row.allocatedAmountEur==null?null:row.amountEur.subtract(row.allocatedAmountEur);
+        row.openEur=open(row);
     }
-    BankStatementLineEntity describe(BankStatementLineEntity row) {
+    /**
+     * What is still to link, signed as the line: all of a free line; nothing on a sales receipt; else the line less
+     * what it carries, and nothing when that is within two cents or has the other sign (it carries too much: never open).
+     */
+    private static BigDecimal open(BankStatementLineEntity row) {
+        if(row.salesPaymentId!=null||row.ticaSettlementId!=null)return NOTHING;
+        if(!row.allocated)return row.amountEur;
+        BigDecimal rest=row.amountEur.subtract(row.allocatedAmountEur);
+        return rest.abs().compareTo(BankAmountMatch.MAX_DIFFERENCE)<=0||rest.signum()!=row.amountEur.signum()?NOTHING:rest;
+    }
+    /** Fills what the line carries and what is still to link (openEur) from its links as they are now. */
+    public BankStatementLineEntity describe(BankStatementLineEntity row) {
         describe(row,allocationAmounts(row.id));return row;
     }
 
@@ -579,10 +852,9 @@ public class BankStatementService {
         requireUnclassified(row);
         if(row.source!=null)throw new BusinessRuleException("Een opgehaalde banktransactie kan niet worden verwijderd; je kunt alleen de koppeling losmaken");
         if(row.salesPaymentId!=null)throw new BusinessRuleException("Maak eerst de factuurkoppeling ongedaan");
-        unlink(row.id);
-        /* The line goes, so its cost-registration receipt guards nothing any more; the cost stays. */
-        var receipt=em.find(BankCostRegistrationEntity.class,row.id);
-        if(receipt!=null)em.remove(receipt);
+        unlink(row.id,null);
+        /* The line goes, so its cost-registration receipts guard nothing any more; the costs stay. */
+        em.createQuery("delete from BankCostRegistrationEntity r where r.bankStatementLineId=:id").setParameter("id",row.id).executeUpdate();
         audit(row,"Bankbeweging ingetrokken: "+row.bookedAt+" · "+row.amountEur+" · "+row.reference);
         em.remove(row);
     }
@@ -652,19 +924,29 @@ public class BankStatementService {
         if(ticaSettlements!=null&&ticaSettlements.isResolvable())ticaSettlements.get().requireEditableCost(costId);
     }
     /**
-     * What the line carried is open again once it goes; done on the managed rows so the session sees it at once.
+     * What the line carried (or just the parts named) is open again once it goes; done on the managed rows so the
+     * session sees it at once. A cost keeps its own link to the line while another payment of it stays there.
      * A cost-registration receipt stays: while the cost it created exists, a new registration of the line would count
      * that expense twice (BankCostRegistrationService says so).
      */
-    private void unlink(long id) {
-        var purchaseIds=em.createQuery("select p.id from PurchasePaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList();
-        var costIds=new TreeSet<>(em.createQuery("select p.companyCostId from CostPaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList());
-        costIds.addAll(em.createQuery("select c.id from CompanyCostEntity c where c.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList());
-        lockOutgoingParents(purchaseIds,null,null);
+    private void unlink(long id,Parts only) {
+        var purchases=em.createQuery("from PurchasePaymentEntity p where p.bankStatementLineId=:id",SourcingEntities.PurchasePaymentEntity.class).setParameter("id",id).getResultList()
+                .stream().filter(payment->only==null||only.purchases().contains(payment.id)).toList();
+        var payments=em.createQuery("from CostPaymentEntity p where p.bankStatementLineId=:id",CostPaymentEntity.class).setParameter("id",id).getResultList()
+                .stream().filter(payment->only==null||only.costPayments().contains(payment.id)).toList();
+        Set<Long> costIds=new TreeSet<>(payments.stream().map(payment->payment.companyCostId).toList());
+        if(only==null)costIds.addAll(em.createQuery("select c.id from CompanyCostEntity c where c.bankStatementLineId=:id",Long.class).setParameter("id",id).getResultList());
+        else costIds.addAll(only.costs());
+        lockOutgoingParents(purchases.stream().map(payment->payment.id).toList(),null,null);
         for(Long costId:costIds)em.find(CompanyCostEntity.class,costId,LockModeType.PESSIMISTIC_WRITE);
-        for(var payment:em.createQuery("from PurchasePaymentEntity p where p.bankStatementLineId=:id",SourcingEntities.PurchasePaymentEntity.class).setParameter("id",id).getResultList())payment.bankStatementLineId=null;
-        for(var cost:em.createQuery("from CompanyCostEntity c where c.bankStatementLineId=:id",CompanyCostEntity.class).setParameter("id",id).getResultList())cost.bankStatementLineId=null;
-        for(var payment:em.createQuery("from CostPaymentEntity p where p.bankStatementLineId=:id",CostPaymentEntity.class).setParameter("id",id).getResultList())payment.bankStatementLineId=null;
+        for(var payment:purchases)payment.bankStatementLineId=null;
+        for(var payment:payments)payment.bankStatementLineId=null;
+        for(Long costId:costIds) {
+            var cost=em.find(CompanyCostEntity.class,costId);
+            if(cost!=null&&Objects.equals(cost.bankStatementLineId,id)&&(only==null||only.costs().contains(costId)
+                    ||em.createQuery("select count(p) from CostPaymentEntity p where p.companyCostId=:cost and p.bankStatementLineId=:id",Long.class)
+                            .setParameter("cost",costId).setParameter("id",id).getSingleResult()==0))cost.bankStatementLineId=null;
+        }
     }
     /** The list learns an outgoing counterparty once the line is in; a failure of the list never undoes the line. */
     private void learnParty(String counterparty) {

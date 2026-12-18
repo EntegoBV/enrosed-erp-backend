@@ -62,7 +62,12 @@ public class OdooCostImportStore {
      * in the same transaction. Automation passes false: the entity's rule (a removed local cost never makes its source new
      * again) holds for every automatic path, not for an explicit user action (FIX2, 2026-10-26).
      */
-    public LocalPlan plan(long lineId,OdooDocumentService.PurchaseSnapshot snapshot,Long selectedCostId,boolean again) {
+    public LocalPlan plan(long lineId,OdooDocumentService.PurchaseSnapshot snapshot,Long selectedCostId,boolean again) {return plan(lineId,snapshot,selectedCostId,again,false);}
+    /**
+     * {@code part}: one transfer for several invoices. The document goes on what is still open on the line, beside what it
+     * carries; less leaves a rest open. Without it the line must be free and no more than the document, as before.
+     */
+    public LocalPlan plan(long lineId,OdooDocumentService.PurchaseSnapshot snapshot,Long selectedCostId,boolean again,boolean part) {
         if(OdooTicaCreditnoteImportService.isTicaCreditnote(snapshot)
                 ||em.createQuery("select count(s) from TicaSettlement s where s.sourceKey=:key",Long.class)
                     .setParameter("key",OdooTicaCreditnoteImportService.sourceKey(snapshot.namespace(),snapshot.document().id())).getSingleResult()>0)
@@ -72,6 +77,8 @@ public class OdooCostImportStore {
                 +BankStatementService.classificationLabel(line.classification)+"; maak dat eerst ongedaan",null);
         requireBankSource(line,snapshot.namespace());
         if(line.amountEur.signum()!=-snapshot.totalEur().signum())return new LocalPlan(null,List.of(),null,"De richting van deze banktransactie past niet bij de factuur of creditnota",null);
+        BigDecimal open=part?bank.describe(line).openEur:line.amountEur;
+        boolean taken=part?open.signum()==0:hasExpenseLink(lineId);
         var registration=find(snapshot.namespace(),snapshot.document().id());
         Long costId=registration==null||again&&costRemoved(registration)?null:registration.companyCostId;
         var candidates=costId==null?candidates(snapshot,lineId):List.<Candidate>of();
@@ -81,11 +88,10 @@ public class OdooCostImportStore {
         }
         if(costId==null) {
             if(line.salesPaymentId!=null)return new LocalPlan(null,candidates,null,"Deze banktransactie is al aan een verkoopfactuur gekoppeld",null);
-            if(hasExpenseLink(lineId))return new LocalPlan(null,candidates,null,candidates.isEmpty()?"Deze banktransactie is al gekoppeld aan een andere betaling":null,"Kies de bestaande gekoppelde kost; alleen brongegevens en documenten worden toegevoegd");
-            if(line.amountEur.abs().subtract(snapshot.totalEur().abs()).compareTo(BankAmountMatch.MAX_DIFFERENCE)>0)
+            if(taken)return new LocalPlan(null,candidates,null,candidates.isEmpty()?part?"Deze banktransactie is al volledig gekoppeld":"Deze banktransactie is al gekoppeld aan een andere betaling":null,"Kies de bestaande gekoppelde kost; alleen brongegevens en documenten worden toegevoegd");
+            if(!part&&line.amountEur.abs().subtract(snapshot.totalEur().abs()).compareTo(BankAmountMatch.MAX_DIFFERENCE)>0)
                 return new LocalPlan(null,candidates,null,"Het bankbedrag is groter dan het factuurbedrag",null);
-            var amount=BankAmountMatch.matches(line.amountEur,snapshot.totalEur().negate())?snapshot.totalEur():line.amountEur.negate();
-            return new LocalPlan(null,candidates,amount,null,candidates.isEmpty()?"Ontvangen document als nieuwe kost registreren":"Kies de bestaande kost; er wordt geen tweede kost aangemaakt");
+            return new LocalPlan(null,candidates,BankStatementService.payable(open,snapshot.totalEur()),null,candidates.isEmpty()?"Ontvangen document als nieuwe kost registreren":"Kies de bestaande kost; er wordt geen tweede kost aangemaakt");
         }
         var cost=em.find(CompanyCostEntity.class,costId);
         if(cost==null)return new LocalPlan(costId,candidates,null,"Deze bronfactuur is eerder geregistreerd, maar de lokale kost is verwijderd",null);
@@ -99,13 +105,13 @@ public class OdooCostImportStore {
         var rows=payments(costId);
         var linked=rows.stream().filter(payment->Objects.equals(payment.bankStatementLineId,lineId)).toList();
         if(!linked.isEmpty()) {
-            if(linked.size()!=1||hasOtherExpenseLink(lineId,costId,linked.getFirst().id))return new LocalPlan(costId,candidates,null,"Deze banktransactie bevat meerdere betalingen; controleer de bestaande koppeling",null);
-            if(!BankAmountMatch.matches(line.amountEur,linked.getFirst().amountEur.negate()))
+            if(linked.size()!=1||!part&&hasOtherExpenseLink(lineId,costId,linked.getFirst().id))return new LocalPlan(costId,candidates,null,"Deze banktransactie bevat meerdere betalingen; controleer de bestaande koppeling",null);
+            if(!part&&!BankAmountMatch.matches(line.amountEur,linked.getFirst().amountEur.negate()))
                 return new LocalPlan(costId,candidates,null,"De bestaande betaling wijkt meer dan € 0,02 af van deze banktransactie; controleer eerst de koppeling",null);
             return new LocalPlan(costId,candidates,linked.getFirst().amountEur,null,"Bronfactuur en documenten aan bestaande kost toevoegen; betaling behouden");
         }
-        if(hasExpenseLink(lineId))return new LocalPlan(costId,candidates,null,"Deze banktransactie is aan een andere kost of inkoopbetaling gekoppeld",null);
-        var matching=rows.stream().filter(payment->BankAmountMatch.matches(line.amountEur,payment.amountEur.negate())).toList();
+        if(taken)return new LocalPlan(costId,candidates,null,part?"Deze banktransactie is al volledig gekoppeld":"Deze banktransactie is aan een andere kost of inkoopbetaling gekoppeld",null);
+        var matching=matching(line,rows,part);
         if(matching.size()>1)return new LocalPlan(costId,candidates,null,"Meerdere bestaande betalingen passen; koppel eerst de juiste betaling via de kost",null);
         if(matching.size()==1) {
             var payment=matching.getFirst();
@@ -119,10 +125,15 @@ public class OdooCostImportStore {
         }
         var view=costs.view(cost.toDomain());
         if(view.openEur().signum()==0)return new LocalPlan(costId,candidates,null,"Deze kost is al volledig betaald; controleer de bestaande betalingen",null);
-        if(line.amountEur.abs().subtract(view.openEur().abs()).compareTo(BankAmountMatch.MAX_DIFFERENCE)>0)
+        if(!part&&line.amountEur.abs().subtract(view.openEur().abs()).compareTo(BankAmountMatch.MAX_DIFFERENCE)>0)
             return new LocalPlan(costId,candidates,null,"Het bankbedrag is groter dan het openstaande bedrag van de bestaande kost",null);
-        var amount=BankAmountMatch.matches(line.amountEur,view.openEur().negate())?view.openEur():line.amountEur.negate();
-        return new LocalPlan(costId,candidates,amount,null,"Betaling toevoegen aan de bestaande kost");
+        return new LocalPlan(costId,candidates,BankStatementService.payable(open,view.openEur()),null,"Betaling toevoegen aan de bestaande kost");
+    }
+
+    /** The cost's payments this line may be: of the line's amount, or with part the loose ones that fit on its open part. */
+    private List<CostPaymentEntity> matching(BankStatementLineEntity line,List<CostPaymentEntity> rows,boolean part) {
+        return rows.stream().filter(payment->part?payment.bankStatementLineId==null&&bank.fits(line,payment.amountEur.negate(),true)
+                :BankAmountMatch.matches(line.amountEur,payment.amountEur.negate())).toList();
     }
 
     public List<Candidate> candidates(OdooDocumentService.PurchaseSnapshot snapshot,long lineId) {
@@ -130,7 +141,11 @@ public class OdooCostImportStore {
         LocalDate date=LocalDate.parse(snapshot.document().date());
         var bankLine=line(lineId);LocalDate bankDate=bankLine.bookedAt.atZone(ZoneId.of(bankLine.timeZone)).toLocalDate();
         List<Candidate> result=new ArrayList<>();
+        // A cost that is another received document already can never be this one: two equal invoices of one sender stay two costs.
+        Set<Long> others=new HashSet<>(em.createQuery("select i.companyCostId from OdooCostImportEntity i where i.companyCostId is not null and i.id<>:id",Long.class)
+                .setParameter("id",snapshot.namespace()+":"+snapshot.document().id()).getResultList());
         for(var cost:em.createQuery("from CompanyCostEntity order by date desc,id desc",CompanyCostEntity.class).getResultList()) {
+            if(others.contains(cost.id))continue;
             if(cost.toDomain().totalInclEur().signum()!=snapshot.totalEur().signum())continue;
             String localRef=normalized(cost.reference),localParty=partyKey(cost.party);
             boolean sameReference=localRef.length()>=4&&(localRef.equals(reference)||localRef.equals(name));
@@ -149,11 +164,11 @@ public class OdooCostImportStore {
     }
 
     /** Returns a completed same-bank retry without another provider download or payment. */
-    public Result completedRetry(String namespace,long lineId,long moveId,String requestedHash) {
+    public Result completedRetry(String namespace,long lineId,long moveId,String requestedHash,boolean part) {
         var row=find(namespace,moveId);
         if(row==null||row.companyCostId==null||!Objects.equals(row.snapshotHash,requestedHash))return null;
         if(costRemoved(row))return null; // its cost was deleted: what follows is a new booking, never a finished one
-        var source=snapshot(row);var plan=plan(lineId,source,row.companyCostId);
+        var source=snapshot(row);var plan=plan(lineId,source,row.companyCostId,false,part);
         if(plan.unavailableReason()!=null)return null;
         boolean linked=payments(row.companyCostId).stream().anyMatch(payment->Objects.equals(payment.bankStatementLineId,lineId));
         if(!linked)return null;
@@ -163,11 +178,15 @@ public class OdooCostImportStore {
     /** Automation's registration (Linc): see {@link #plan(long,OdooDocumentService.PurchaseSnapshot,Long)}. */
     @Transactional
     public Result register(long lineId,OdooDocumentService.PurchaseSnapshot snapshot,String requestedHash,Long selectedCostId,String category,List<Downloaded> files) {
-        return register(lineId,snapshot,requestedHash,selectedCostId,category,files,false);
+        return register(lineId,snapshot,requestedHash,selectedCostId,category,files,false,false,null);
     }
-    /** {@code again}: the user's own registration, see {@link #plan(long,OdooDocumentService.PurchaseSnapshot,Long,boolean)}. */
+    /**
+     * {@code again}: the user's own registration; {@code part}: on what is still open on the line (both: see plan).
+     * {@code expectedOpenEur}: what the screen showed as still to link, so a line that changed meanwhile is refused.
+     */
     @Transactional
-    public Result register(long lineId,OdooDocumentService.PurchaseSnapshot snapshot,String requestedHash,Long selectedCostId,String category,List<Downloaded> files,boolean again) {
+    public Result register(long lineId,OdooDocumentService.PurchaseSnapshot snapshot,String requestedHash,Long selectedCostId,String category,List<Downloaded> files,
+                           boolean again,boolean part,BigDecimal expectedOpenEur) {
         if(OdooTicaCreditnoteImportService.isTicaCreditnote(snapshot))
             throw new BusinessRuleException("Deze TICA-creditnota is een verkoopafrekening. Verwerk ze via TICA-afrekeningen, niet als kost.");
         if(!Objects.equals(snapshot.hash(),requestedHash))throw new OdooFailure("PURCHASE_PREVIEW_CHANGED");
@@ -196,7 +215,7 @@ public class OdooCostImportStore {
             if(payments(target).stream().anyMatch(payment->payment.bankStatementLineId!=null&&!bankIds.contains(payment.bankStatementLineId)))
                 throw new BusinessRuleException("Een betaling is intussen gekoppeld; vernieuw het factuurvoorbeeld");
         }
-        LocalPlan plan=plan(lineId,snapshot,target,again);
+        LocalPlan plan=plan(lineId,snapshot,target,again,part);
         if(plan.unavailableReason()!=null)throw new BusinessRuleException(plan.unavailableReason());
         if(plan.companyCostId()==null&&!plan.existingCandidates().isEmpty())throw new BusinessRuleException("Deze factuur lijkt al als kost geregistreerd; kies de bestaande kost");
         if(target!=null) {
@@ -208,15 +227,16 @@ public class OdooCostImportStore {
         List<CostPaymentEntity> payments=payments(costId);
         var already=payments.stream().filter(payment->Objects.equals(payment.bankStatementLineId,lineId)).findFirst().orElse(null);
         if(already==null) {
-            var matches=payments.stream().filter(payment->BankAmountMatch.matches(line.amountEur,payment.amountEur.negate())).toList();
+            bank.requireOpenAsSeen(line,expectedOpenEur);
+            var matches=matching(line,payments,part);
             if(matches.size()==1) {
                 var payment=matches.getFirst();
                 if(payment.bankStatementLineId!=null) {
                     bank.requireExclusiveCostLink(payment.bankStatementLineId,costId,payment.id);
                     bank.unlinkExisting(payment.bankStatementLineId);
                 }
-                bank.linkExisting(lineId,new BankStatementService.OutgoingLinks(null,costId,payment.id));
-            } else bank.recordCostPayment(lineId,new BankStatementService.CostAllocation(costId));
+                bank.linkExisting(lineId,new BankStatementService.OutgoingLinks(null,costId,payment.id,null,null,part));
+            } else bank.recordCostPayment(lineId,new BankStatementService.CostAllocation(costId,false,part));
         }
         if(!registered) {
             binding.companyCostId=costId;binding.snapshotHash=snapshot.hash();binding.snapshotJson=encode(snapshot);binding.registeredAt=Instant.now();
@@ -249,8 +269,12 @@ public class OdooCostImportStore {
     }
     private Result result(long lineId,OdooCostImportEntity binding,boolean registered,BigDecimal amount) {
         var line=bank.list().stream().filter(value->value.id==lineId).findFirst().orElseThrow();
-        return new Result(line,binding.companyCostId,registered,snapshot(binding).totalEur(),amount,line.amountEur.add(amount),savedDocuments(binding).size());
+        // With a rest still to link there is no difference yet; a settled line says the cents its parts are off.
+        BigDecimal difference=line.openEur.signum()!=0||line.allocationDifferenceEur==null?BigDecimal.ZERO:line.allocationDifferenceEur;
+        return new Result(line,binding.companyCostId,registered,snapshot(binding).totalEur(),amount,difference,savedDocuments(binding).size());
     }
+    /** Whether this cost has a payment on the line already (no cost yet: no). */
+    boolean onLine(Long costId,long lineId) {return costId!=null&&payments(costId).stream().anyMatch(payment->Objects.equals(payment.bankStatementLineId,lineId));}
     private List<CostPaymentEntity> payments(long costId) {return em.createQuery("from CostPaymentEntity p where p.companyCostId=:id order by p.id",CostPaymentEntity.class).setParameter("id",costId).getResultList();}
     private boolean hasExpenseLink(long id) {return em.createQuery("select count(p) from CostPaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getSingleResult()>0
             ||em.createQuery("select count(p) from PurchasePaymentEntity p where p.bankStatementLineId=:id",Long.class).setParameter("id",id).getSingleResult()>0

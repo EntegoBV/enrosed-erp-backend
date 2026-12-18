@@ -20,6 +20,7 @@ import jakarta.transaction.Transactional;
 import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.DELETE;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.PATCH;
 import jakarta.ws.rs.POST;
 import jakarta.ws.rs.PUT;
 import jakarta.ws.rs.Path;
@@ -69,15 +70,26 @@ public class PlannerResource {
         }
     }
 
+    /**
+     * mailId (apps round 2026-12-18): the mail the point came from. In: absent or null keeps what a PUT finds (none
+     * on a POST), 0 takes it off, an id must be a mail this person may see. Out: the id as kept, else null.
+     */
     public record PlannerItem(Long id, PlannerItemEntity.Kind kind, String title,
                               LocalDate onDate, String atTime, String note, boolean done,
-                              Boolean pinned, Long parentId, List<Attachment> attachments) {
+                              Boolean pinned, Long parentId, List<Attachment> attachments, Long mailId) {
         static PlannerItem from(PlannerItemEntity entity, List<Attachment> attachments) {
             return new PlannerItem(entity.id, entity.kind, entity.title,
                     entity.onDate, entity.atTime, entity.note, entity.done, entity.pinned,
-                    entity.parentId, attachments);
+                    entity.parentId, attachments, entity.mailId);
         }
     }
+
+    /** PATCH body: only whether the point is done (the widget's tick and the home agenda's). */
+    public record DoneChange(Boolean done) {}
+
+    /* The mail check lives with the mail: whether this person may see that mail (InboxChats.ofMail, 404 when not). */
+    @Inject
+    Instance<be.enrosed.inbox.InboxChats> mails;
 
     private static List<Attachment> attachmentsOf(Long itemId) {
         return PlannerAttachmentEntity.<PlannerAttachmentEntity>list("itemId = ?1 order by addedAt", itemId)
@@ -106,6 +118,7 @@ public class PlannerResource {
     public Response create(PlannerItem request) {
         PlannerItemEntity entity = new PlannerItemEntity();
         apply(entity, request);
+        entity.mailId = mailOf(request, null);
         entity.createdAt = Instant.now();
         entity.persist();
         recordActivity(ActivityLogService.ACTION_CREATED, entity, "Agendapunt aangemaakt");
@@ -125,6 +138,7 @@ public class PlannerResource {
         PlannerItem before = PlannerItem.from(entity, List.of());
         boolean wasDone = entity.done;
         apply(entity, request);
+        entity.mailId = mailOf(request, entity.mailId);
         List<ActivityChangeDto> changes = plannerChanges(before, entity);
         if (wasDone != entity.done) {
             recordActivity(ActivityLogService.ACTION_STATUS_CHANGED, entity,
@@ -133,6 +147,43 @@ public class PlannerResource {
             recordActivity(ActivityLogService.ACTION_UPDATED, entity, "Agendapunt bijgewerkt", changes);
         }
         return PlannerItem.from(entity, attachmentsOf(entity.id));
+    }
+
+    /**
+     * Ticks a point done or open again and nothing else (apps round 2026-12-18: the widget and the home agenda tick
+     * without sending the whole point back). The activity line is the one a PUT writes for the same change.
+     */
+    @PATCH
+    @Path("/{id}")
+    @Transactional
+    public PlannerItem done(@PathParam("id") long id, DoneChange change) {
+        if (change == null || change.done() == null) throw new BusinessRuleException("Geef op of het punt klaar is");
+        PlannerItemEntity entity = PlannerItemEntity.findById(id);
+        if (entity == null) throw new NotFoundException("Agendapunt", id);
+        if (entity.done != change.done()) {
+            PlannerItem before = PlannerItem.from(entity, List.of());
+            entity.done = change.done();
+            recordActivity(ActivityLogService.ACTION_STATUS_CHANGED, entity,
+                    entity.done ? "Agendapunt afgerond" : "Agendapunt heropend", plannerChanges(before, entity));
+        }
+        return PlannerItem.from(entity, attachmentsOf(entity.id));
+    }
+
+    /**
+     * The mail a request asks for: kept when absent or the same (a colleague who may not see that mail can still tick and
+     * change the point), none for 0, else a mail this person may see.
+     */
+    private Long mailOf(PlannerItem request, Long kept) {
+        Long wanted = request == null ? null : request.mailId();
+        if (wanted == null || wanted.equals(kept)) return kept;
+        if (wanted == 0) return null;
+        if (wanted < 0 || mails == null || !mails.isResolvable()) throw new BusinessRuleException("Deze mail bestaat niet");
+        try {
+            mails.get().ofMail(wanted);
+        } catch (be.enrosed.shared.NotFoundException hidden) {
+            throw new BusinessRuleException("Deze mail bestaat niet");
+        }
+        return wanted;
     }
 
     @DELETE
@@ -267,6 +318,7 @@ public class PlannerResource {
                 .add("done", "Afgerond", before.done(), after.done)
                 .add("pinned", "Vastgezet", before.pinned(), after.pinned)
                 .add("parentId", "Bovenliggend agendapunt", before.parentId(), after.parentId)
+                .add("mailId", "Mail", before.mailId(), after.mailId)
                 .privateValue("note", "Notitie", before.note(), after.note)
                 .build();
     }

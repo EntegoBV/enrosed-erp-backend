@@ -44,6 +44,7 @@ public class InboxResource {
     private final ObjectMapper json;
     /* Round 9 (be-fast): thumbnails of attachments. */
     private final MailThumbs thumbs;
+    @jakarta.inject.Inject DocumentMails documentMails;
 
     public InboxResource(InboxService inbox, InboxChats chats, InboxMoments moments, ObjectMapper json, MailThumbs thumbs) {
         this.inbox = inbox;
@@ -87,6 +88,23 @@ public class InboxResource {
     @Path("/threads/{id}/chat")
     public Response chat(@PathParam("id") long id) {
         return noStore(chats.ofThread(id));
+    }
+
+    /** Apps round (2026-12-18): the chat a mail stands in; 404 when the mail is not the caller's to see. */
+    @GET
+    @Path("/mails/{id}/chat")
+    public Response chatOfMail(@PathParam("id") long id) {
+        return noStore(chats.ofMail(id));
+    }
+
+    /**
+     * Apps round (2026-12-18): the mails of one ERP document (SALES, PURCHASE or COST and its id), newest first, at most
+     * 20, exact matches only (DocumentMails); 404 for a document that does not exist.
+     */
+    @GET
+    @Path("/documents/{type}/{id}/mails")
+    public Response documentMails(@PathParam("type") String type, @PathParam("id") long id) {
+        return noStore(documentMails.of(type, id));
     }
 
     @POST

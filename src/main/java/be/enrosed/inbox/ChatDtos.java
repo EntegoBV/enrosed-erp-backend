@@ -104,6 +104,9 @@ public final class ChatDtos {
     /** The chat a conversation belongs to, with that conversation's newest mail (null for one without mail). */
     public record ChatOfThread(String key, Long messageId) {}
 
+    /** Apps round (2026-12-18): the chat a mail stands in, the mail itself and its conversation. */
+    public record ChatOfMail(String key, long messageId, long threadId) {}
+
     public record ChatAutoTranslate(boolean autoTranslate) {}
 
     /* ---- inputs ---- */

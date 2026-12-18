@@ -130,13 +130,15 @@ public class MailInvoiceSearch {
      * mailId and chatKey: the same mail in the ERP's mail app (/mail?chat=…&m=…) when it is stored there, else null;
      * gmailUrl: the mail in Gmail itself (Gmail mailboxes only). kind FILE (with its document), TEXT (the mail itself is
      * the receipt: one file, partId "mail"), LINK (the invoice is behind a link, no file). reasons: at most 3, in Dutch.
+     * total (2026-12-17): the total to pay its file (or a text mail) prints, euro, null when not read or not labelled;
+     * number: the one number in that file's name, else null. The web adds up invoices of one sender that are one payment.
      */
     public record Hit(long mailboxId, String messageId, String fromName, String fromEmail, String subject, Instant sentAt,
                       List<FileHit> files, Long mailId, String chatKey, String gmailUrl, String kind, List<String> reasons,
-                      boolean certain) {
+                      boolean certain, BigDecimal total, String number) {
         Hit withPlace(Long mail, String chat, String gmail) {
             return new Hit(mailboxId, messageId, fromName, fromEmail, subject, sentAt, files, mail, chat, gmail, kind,
-                    reasons, certain);
+                    reasons, certain, total, number);
         }
     }
 
@@ -881,8 +883,18 @@ public class MailInvoiceSearch {
                     .thenComparing(file -> !"application/pdf".equals(file.mimeType())));
             if (files.size() > MAX_FILES_PER_HIT) files = new ArrayList<>(files.subList(0, MAX_FILES_PER_HIT));
         }
+        /* The file it offers first, else the first offered one that was read: its labelled total and the number in its name. */
+        MailInvoiceRank.File source = scored.file();
+        if (source == null && MailInvoiceRank.FILE.equals(scored.kind())) {
+            for (MailInvoiceRank.File file : mail.offered()) if (file.facts != null && file.facts.total() != null) { source = file; break; }
+        }
+        Long totalCents = source != null && source.facts != null ? source.facts.total()
+                : MailInvoiceRank.TEXT.equals(scored.kind()) ? MailInvoiceFacts.total((subject == null ? "" : subject + "\n") + (mail.body == null ? "" : mail.body)) : null;
+        /* "Invoice_26603990.pdf" names INVOICE26603990 and 26603990: the one plain number. */
+        List<String> named = source == null ? List.of() : source.nameNumbers().stream().filter(one -> one.chars().allMatch(Character::isDigit)).toList();
         return new Hit(mail.mailboxId, mail.remoteId, mail.fromName, mail.fromEmail, subject, mail.sentAt, List.copyOf(files),
-                mail.id, null, null, scored.kind(), scored.reasons(), scored.certain());
+                mail.id, null, null, scored.kind(), scored.reasons(), scored.certain(),
+                totalCents == null || totalCents <= 0 ? null : BigDecimal.valueOf(totalCents, 2), named.size() == 1 ? named.get(0) : null);
     }
 
     private static String mailFileName(String subject) {

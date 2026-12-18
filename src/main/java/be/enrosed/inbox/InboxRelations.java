@@ -350,7 +350,27 @@ public class InboxRelations {
                 extra == null ? null : extra.since(), extra == null ? null : extra.language(), blankToNull(contact),
                 List.copyOf(emails), phone, website, vat, address, extra == null ? null : extra.countryCode(), remarks,
                 money == null ? null : money.figures(), threads, open, lastIn, lastOut, touches(type, id, Instant.MAX),
-                tasks.openOfParty(type, id, me), List.copyOf(people), webLogin, money == null ? null : money.buying(), tagsOf(type, id));
+                tasks.openOfParty(type, id, me), List.copyOf(people), webLogin, money == null ? null : money.buying(), tagsOf(type, id),
+                InboxDirectory.SUPPLIER.equals(type) ? openPurchases(id) : List.of());
+    }
+
+    /**
+     * Apps round (2026-12-18): a supplier's open purchase orders (ordered or on the way), the next arrival first, at most
+     * five; no amounts. The nickname is shown on his own card (it is never sent to Claude, see InboxErpBrief).
+     */
+    @SuppressWarnings("unchecked")
+    private List<CrmDtos.OpenPurchase> openPurchases(long supplierId) {
+        List<CrmDtos.OpenPurchase> found = new ArrayList<>();
+        for (Object[] row : (List<Object[]>) em.createNativeQuery("select id, number, alias, status, expectedarrival from purchase_order"
+                        + " where supplierid = :id and deleted_at is null and archived_at is null and status in ('BESTELD', 'ONDERWEG')"
+                        + " order by expectedarrival asc nulls last, id desc")
+                .setParameter("id", supplierId).setMaxResults(5).getResultList()) {
+            String number = (String) row[1];
+            String alias = blankToNull((String) row[2]);
+            found.add(new CrmDtos.OpenPurchase(((Number) row[0]).longValue(), number, alias != null ? alias : number,
+                    (String) row[3], MailBills.date(row[4])));
+        }
+        return List.copyOf(found);
     }
 
     /* ---------------------------------------------------------------- files */
@@ -577,7 +597,8 @@ public class InboxRelations {
             }
         }
         if (documents.isEmpty()) {
-            return new Money(new Figures(0, money(BigDecimal.ZERO), money(BigDecimal.ZERO), 0, money(BigDecimal.ZERO), 0, null, null, null),
+            return new Money(new Figures(0, money(BigDecimal.ZERO), money(BigDecimal.ZERO), 0, money(BigDecimal.ZERO), 0, null, null, null,
+                    0, money(BigDecimal.ZERO)),
                     new Buying(0, null, null, null, false, List.of()));
         }
         Map<Long, PricedOrder> pricedById = new HashMap<>();
@@ -607,6 +628,9 @@ public class InboxRelations {
         BigDecimal invoiced = BigDecimal.ZERO;
         int unpaid = 0;
         BigDecimal unpaidTotal = BigDecimal.ZERO;
+        int overdue = 0;
+        BigDecimal overdueTotal = BigDecimal.ZERO;
+        LocalDate today = LocalDate.now(InboxService.ZONE);
         SalesOrder newest = null;
         for (SalesOrder document : documents) {
             PricedOrder priced = pricedById.get(document.id());
@@ -639,10 +663,13 @@ public class InboxRelations {
                 if (open.compareTo(new BigDecimal("0.005")) > 0) {
                     unpaid++;
                     unpaidTotal = unpaidTotal.add(open);
+                    if (document.invoiceDueDate() != null && document.invoiceDueDate().isBefore(today)) {
+                        overdue++;
+                        overdueTotal = overdueTotal.add(open);
+                    }
                 }
             }
         }
-        LocalDate today = LocalDate.now(InboxService.ZONE);
         Cadence cadence = cadence(invoiceDays, today);
         /* A sales partner settles, it does not order: no "time to call" on its card (the rule of InboxFollowUps.reorders). */
         boolean partner = !em.createNativeQuery("select 1 from customer where id = :id and partner is true").setParameter("id", customerId).getResultList().isEmpty();
@@ -650,7 +677,8 @@ public class InboxRelations {
                 .limit(3).map(entry -> new Bought(entry.getKey(), entry.getValue())).toList();
         LocalDate lastInvoice = invoiceDays.stream().filter(java.util.Objects::nonNull).max(LocalDate::compareTo).orElse(null);
         return new Money(new Figures(openQuotes, money(openQuotesTotal), money(invoiced), unpaid, money(unpaidTotal), documents.size(),
-                newest == null ? null : newest.orderDate(), newest == null ? null : newest.number(), newest == null ? null : newest.id()),
+                newest == null ? null : newest.orderDate(), newest == null ? null : newest.number(), newest == null ? null : newest.id(),
+                overdue, money(overdueTotal)),
                 new Buying((int) invoiceDays.stream().filter(java.util.Objects::nonNull).count(), lastInvoice, cadence.everyDays(), cadence.daysSince(), cadence.due() && !partner, top));
     }
 

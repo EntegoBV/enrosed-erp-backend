@@ -3020,6 +3020,24 @@ public class InboxChats {
     }
 
     /**
+     * Apps round (2026-12-18): the chat one mail stands in, for a link that carries only the mail's id (MailDoor.mail,
+     * a planner point's mail). 404, without saying why, for a mail that does not exist or lies in a mailbox this person
+     * may not see.
+     */
+    @Transactional
+    public ChatDtos.ChatOfMail ofMail(long messageId) {
+        InboxMessageEntity mail = InboxMessageEntity.findById(messageId);
+        if (mail == null) throw new NotFoundException("Mail", messageId);
+        InboxThreadEntity thread;
+        try {
+            thread = inbox.visibleThread(mail.threadId, inbox.me());
+        } catch (NotFoundException hidden) {
+            throw new NotFoundException("Mail", messageId);
+        }
+        return new ChatDtos.ChatOfMail(Key.of(thread).text(), mail.id, thread.id);
+    }
+
+    /**
      * Round 9, legs (be-contract.md 7, GET /threads/{id}/whole): every mail of the Gmail conversation this conversation
      * belongs to, across its chats (one row per correspondent when it was filed so), oldest first, as shells, each with
      * the key and the name of the chat it stands in; in the mailboxes the caller sees (all rows of one Gmail conversation

@@ -48,4 +48,9 @@ public class BankStatementLineEntity {
     @Transient public BigDecimal allocatedAmountEur;
     /** Actual bank amount minus the signed allocation; null while unallocated. */
     @Transient public BigDecimal allocationDifferenceEur;
+    /**
+     * What is still to link, signed as amountEur: the amount on a free line, 0 on a classified, TICA or sales-receipt
+     * line and when what it carries is within two cents of it (or more); see BankStatementService.describe.
+     */
+    @Transient public BigDecimal openEur;
 }

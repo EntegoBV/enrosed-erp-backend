@@ -51,6 +51,8 @@ public class InboxCrmResource {
     private final InboxPipeline pipeline;
     private final InboxAi ai;
     private final InboxAnalysis analysis;
+    /* Apps round (2026-12-18). */
+    @jakarta.inject.Inject PaymentReminders reminders;
 
     public InboxCrmResource(InboxRelations relations, InboxNotes notes, InboxTasks tasks, InboxFollowUps followUps,
                             InboxTemplates templates, InboxPush push, InboxPipeline pipeline, InboxAi ai,
@@ -275,6 +277,16 @@ public class InboxCrmResource {
     public Response removeNote(@PathParam("id") long id) {
         notes.delete(id);
         return Response.noContent().build();
+    }
+
+    /**
+     * Apps round (2026-12-18): a payment reminder for one overdue sales invoice, in the customer's language, ready for
+     * the writer; nothing is sent. 409 with one Dutch sentence when there is nothing to remind (PaymentReminders).
+     */
+    @GET
+    @Path("/reminders/{salesOrderId}")
+    public Response reminder(@PathParam("salesOrderId") long salesOrderId) {
+        return InboxResource.noStore(reminders.of(salesOrderId));
     }
 
     /* ---- tasks and proposals ---- */

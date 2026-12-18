@@ -75,12 +75,12 @@ public class CompanyCostService {
     @Inject
     Instance<CurrentActor> actor;
 
-    @Inject
-    Instance<be.enrosed.finance.banking.BankStatementService> banking;
     @Inject Instance<be.enrosed.finance.odoo.OdooCostImportStore> imported;
     @Inject Instance<be.enrosed.tica.TicaSettlementGuard> ticaSettlements;
     /** Leveranciers, to refuse a link to a supplier that is gone; absent in the unit tests. */
     @Inject Instance<be.enrosed.sourcing.application.SupplierService> suppliers;
+    /** The bank, only to check what a transaction still carries once a credit note goes. */
+    @Inject Instance<be.enrosed.finance.banking.BankStatementService> bank;
 
     public CompanyCostService(CompanyCosts costs, CostPayments payments) {
         this.costs = costs;
@@ -360,13 +360,12 @@ public class CompanyCostService {
         return view(derived);
     }
 
-    /** A standalone banked payment may be removed; a shared transfer must first be explicitly unlinked. */
+    /** A banked payment may be removed, also from a transfer it shares: the rest of that line is simply open again. */
     @Transactional
     public CostView deletePayment(long costId, long paymentId) {
         requireNotTicaCost(costId);
         CompanyCost cost = costs.findByIdForUpdate(costId).orElseThrow(() -> new NotFoundException("Kost", costId));
         CostPayment removed = paymentOf(costId, paymentId);
-        requireExclusiveBankLink(removed.bankStatementLineId(), costId, paymentId);
         payments.deleteById(paymentId);
         List<CostPayment> remaining = payments.findByCost(costId);
         // An explicit deletion is not a historical cost without payment rows: reopen it when the last row goes.
@@ -377,30 +376,31 @@ public class CompanyCostService {
             bankLine = null;
         }
         CompanyCost derived = paymentState(cost, paidOn, bankLine);
+        requireRestWithinLine(List.of(removed));
         recordActivity(ActivityLogService.ACTION_UPDATED, derived, "Betaling verwijderd");
         return view(derived);
+    }
+
+    /** A credit note's payment lowers what a shared transaction carries: without it the rest may be too much for it. */
+    private void requireRestWithinLine(List<CostPayment> gone) {
+        if (bank == null || !bank.isResolvable()) return;
+        for (CostPayment payment : gone) {
+            if (payment.onTheBank() && payment.amountEur().signum() < 0) bank.get().requireWithinLine(payment.bankStatementLineId());
+        }
     }
 
     @Transactional
     public void delete(long id) {
         requireNotTicaCost(id);
         CompanyCost cost = costs.findByIdForUpdate(id).orElseThrow(() -> new NotFoundException("Kost", id));
-        var bankIds = new java.util.HashSet<Long>();
-        if (cost.bankStatementLineId() != null) bankIds.add(cost.bankStatementLineId());
-        payments.findByCost(id).stream().map(CostPayment::bankStatementLineId)
-                .filter(java.util.Objects::nonNull).forEach(bankIds::add);
-        for (Long bankId : bankIds) requireExclusiveBankLink(bankId, id, null);
-        /* The payments go first (no foreign key holds them); the invoice stays in the library, only its link to this cost goes. */
+        /* Also on a transfer it shares: what it took of the line is open again. The payments go first (no foreign key
+           holds them); the invoice stays in the library, only its link to this cost goes. */
+        List<CostPayment> gone = payments.findByCost(id);
         payments.deleteByCost(id);
         if (media != null && media.isResolvable()) media.get().unlinkTarget(be.enrosed.media.MediaTargetType.COMPANY_COST, id);
         costs.deleteById(id);
+        requireRestWithinLine(gone);
         recordActivity(ActivityLogService.ACTION_DELETED, cost, "Kost verwijderd");
-    }
-
-    private void requireExclusiveBankLink(Long bankId, long costId, Long paymentId) {
-        if (bankId != null && banking != null && banking.isResolvable()) {
-            banking.get().requireExclusiveCostLink(bankId, costId, paymentId);
-        }
     }
 
     /** "Betaald op" as the payments imply it; a cost from before the rows keeps its date until it gets rows. */
@@ -649,6 +649,9 @@ public class CompanyCostService {
         return actor.get().current().displayName();
     }
 
+    /** What says something about one document only, never about the next of that name: a receipt without an invoice, and import VAT (the forwarder's freight is none). */
+    private static final java.util.Set<VatRegime> NO_HABIT = java.util.EnumSet.of(VatRegime.NO_INVOICE, VatRegime.IMPORT_VAT_PAID);
+
     /**
      * The list learns the name after the cost is in, in its own transaction:
      * a failure of the list never undoes the booking. The channel is a
@@ -661,16 +664,32 @@ public class CompanyCostService {
         try {
             parties.get().learn(cost.party(), cost.category(), cost.vatPct(),
                     CostPartyService.FAIR_CATEGORY.equals(cost.category()) ? cost.salesChannel() : null,
-                    cost.supplierCountry(), cost.vatRegimeConfirmed() ? cost.vatRegime() : null);
+                    cost.supplierCountry(), cost.vatRegimeConfirmed() && !NO_HABIT.contains(cost.vatRegime()) && !besideImportVat(cost) ? cost.vatRegime() : null);
         } catch (RuntimeException failure) {
             LOG.debug("De lijst Aan wie leerde de kost niet: " + failure.getMessage(), failure);
         }
+    }
+
+    /**
+     * The rest of a customs invoice, booked beside its import VAT, is out of the VAT return for that invoice only: taught
+     * to the carrier it would open the next one the same way, and its import VAT would never be claimed back.
+     */
+    private boolean besideImportVat(CompanyCost cost) {
+        if (cost.vatRegime() != VatRegime.OUT_OF_SCOPE || cost.date() == null || cost.reference() == null || cost.reference().isBlank()) return false;
+        return costs.findBetween(cost.date(), cost.date()).stream().anyMatch(other -> other.vatRegime() == VatRegime.IMPORT_VAT_PAID
+                && other.reference() != null && other.reference().strip().equalsIgnoreCase(cost.reference().strip())
+                && other.party() != null && cost.party() != null && other.party().strip().equalsIgnoreCase(cost.party().strip()));
+    }
+
+    /** The log's label takes 255 characters and a description 300: a long one gives way, never the booking. */
+    private static String labelled(String description) {
+        return description == null || description.length() <= 200 ? description : description.substring(0, 199).strip() + "…";
     }
 
     private void recordActivity(String action, CompanyCost cost, String summary) {
         if (activity == null || !activity.isResolvable()) return;
         activity.get().record(action, ACTIVITY_ENTITY,
                 cost.id() == null ? null : cost.id().toString(),
-                cost.description() + " · € " + cost.amountExclEur().toPlainString(), summary);
+                labelled(cost.description()) + " · € " + cost.amountExclEur().toPlainString(), summary);
     }
 }

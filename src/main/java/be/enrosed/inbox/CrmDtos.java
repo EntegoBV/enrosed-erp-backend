@@ -197,9 +197,16 @@ public final class CrmDtos {
      * the last twelve months (excl. VAT, credit notes taken off), invoices not fully paid (count and what is still
      * open incl. VAT), and the newest document.
      */
+    /**
+     * Apps round (2026-12-18): overdueCount and overdueTotal are the unpaid invoices whose due date lies before today,
+     * a part of unpaidCount and unpaidTotal (open amount incl. VAT).
+     */
     public record Figures(int openQuotes, BigDecimal openQuotesTotal, BigDecimal invoicedYear, int unpaidCount,
                           BigDecimal unpaidTotal, int documents, LocalDate lastDocumentOn, String lastDocumentNumber,
-                          Long lastDocumentId) {}
+                          Long lastDocumentId, int overdueCount, BigDecimal overdueTotal) {}
+
+    /** A supplier's open purchase order on its card: no amounts. name: its nickname, else its number. */
+    public record OpenPurchase(long id, String number, String name, String status, LocalDate arrivesOn) {}
 
     /** A contact moment ticked on the customer in the ERP (Gemaild, Gebeld ...). */
     public record Touch(String kind, String label, Instant at, String by) {}
@@ -208,7 +215,8 @@ public final class CrmDtos {
                                String language, String contact, List<String> emails, String phone, String website,
                                String vatNumber, String address, String countryCode, String remarks, Figures figures,
                                int threads, int openThreads, Instant lastInAt, Instant lastOutAt, List<Touch> touches,
-                               List<Task> tasks, List<Person> people, WebLogin webLogin, Buying insight, List<String> tags) {}
+                               List<Task> tasks, List<Person> people, WebLogin webLogin, Buying insight, List<String> tags,
+                               List<OpenPurchase> openPurchases) {}
 
     /** One thing that happened with a party; kind names which field is filled: THREAD, MOMENT, NOTE, TASK or TOUCH. */
     public record TimelineItem(String key, String kind, Instant at, InboxDtos.ThreadRow thread, InboxDtos.Moment moment,
