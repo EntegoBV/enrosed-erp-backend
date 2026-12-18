@@ -181,7 +181,8 @@ public class PublicCatalogResource {
                         base + "api/v1/public/catalog/families/" + encode(family.publicHandle)
                                 + "/images/" + encode(image.sourceKey) + "/large"))
                 .toList();
-        return PublicCatalogDto.product(product, category, language, publicName(product, language), images);
+        return PublicCatalogDto.product(product, category, language, publicName(product, language), images,
+                WebsiteStockDto.forChannel(row, channel));
     }
 
     private boolean isPublished(Product product, CatalogChannel channel) {

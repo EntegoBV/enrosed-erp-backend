@@ -9,6 +9,7 @@ import be.enrosed.shared.Currency;
 import jakarta.persistence.*;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -101,8 +102,17 @@ public class ProductEntity {
     /** False means that zero stock is only a persistence placeholder, not an observed value. */
     public boolean inventoryKnown = true;
 
-    /** Historical import availability retained for provenance; public projections use ERP inventory only. */
+    /** Historical import availability retained for provenance only. */
     public Boolean publicAvailability;
+
+    /** Optional website notice. The date is an estimate, never a stock receipt. */
+    @org.hibernate.annotations.ColumnDefault("false")
+    @Column(name = "website_out_of_stock", nullable = false)
+    public boolean websiteOutOfStock;
+    @Column(name = "website_restock_from")
+    public LocalDate websiteRestockFrom;
+    @Column(name = "website_restock_until")
+    public LocalDate websiteRestockUntil;
 
     /** Optional stable grouping key shared by related stock-bearing SKUs. */
     public String familyKey;

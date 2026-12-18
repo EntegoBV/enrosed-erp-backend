@@ -45,6 +45,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.*;
 
 /** Administrator CRUD for family-level website/order-app master data. */
@@ -191,6 +193,78 @@ public class ProductFamilyResource {
             ProductFamilyDto family,
             boolean rebuildQueued,
             String notice) {}
+
+    public record WebsiteStockRequest(
+            List<Long> productIds,
+            Boolean outOfStock,
+            LocalDate expectedFrom,
+            LocalDate expectedUntil) {
+        private WebsiteStockDto validatedNotice() {
+            if (outOfStock == null || productIds == null || productIds.isEmpty()
+                    || productIds.stream().anyMatch(id -> id == null || id <= 0)
+                    || new HashSet<>(productIds).size() != productIds.size()) {
+                throw new BusinessRuleException("Kies een voorraadmelding en minstens één variant.");
+            }
+            if (!outOfStock && (expectedFrom != null || expectedUntil != null)) {
+                throw new BusinessRuleException("Verwijder de verwachte datum bij automatische voorraad.");
+            }
+            if (expectedFrom != null && expectedFrom.isBefore(LocalDate.now(ZoneId.of("Europe/Brussels")))) {
+                throw new BusinessRuleException("Kies vandaag of een latere datum.");
+            }
+            if (expectedUntil != null && (expectedFrom == null || expectedUntil.isBefore(expectedFrom))) {
+                throw new BusinessRuleException("Kies eerst een begindatum en daarna een geldige einddatum.");
+            }
+            return outOfStock ? new WebsiteStockDto(expectedFrom,
+                    Objects.equals(expectedFrom, expectedUntil) ? null : expectedUntil) : null;
+        }
+    }
+
+    /** A narrow command so concurrent edits to the product form cannot change a website notice. */
+    @PUT @Path("/{id}/website-stock") @Transactional
+    public WebsiteVisibilityResult setWebsiteStock(
+            @PathParam("id") long id, WebsiteStockRequest request) {
+        if (request == null) throw new BusinessRuleException("Kies een voorraadmelding.");
+        WebsiteStockDto target = request.validatedNotice();
+        lockFamily(id);
+        ProductFamilyEntity family = family(id);
+        Set<Long> selected = new HashSet<>(request.productIds());
+        List<ProductEntity> members = products.list("familyId", id).stream()
+                .filter(row -> selected.contains(row.id)).toList();
+        if (members.size() != selected.size()) {
+            throw new BusinessRuleException("Een variant hoort niet meer bij deze reeks. Laad de reeks opnieuw.");
+        }
+        familyWrites.lockProducts(selected);
+        ActivityChangeSet changes = ActivityChangeSet.create();
+        for (ProductEntity member : members) {
+            WebsiteStockDto before = WebsiteStockDto.from(member);
+            if (Objects.equals(before, target)) continue;
+            changes.add("websiteStock." + member.id, "Websitevoorraad " + member.sku,
+                    stockLabel(before), stockLabel(target));
+            member.websiteOutOfStock = target != null;
+            member.websiteRestockFrom = target == null ? null : target.expectedFrom();
+            member.websiteRestockUntil = target == null ? null : target.expectedUntil();
+        }
+        var delta = changes.build();
+        if (delta.isEmpty()) return new WebsiteVisibilityResult(dto(family), false, null);
+        products.flush();
+        if (activity != null && activity.isResolvable()) {
+            activity.get().record(ActivityLogService.ACTION_STATUS_CHANGED,
+                    ActivityLogService.ENTITY_PRODUCT_FAMILY, String.valueOf(id), family.name,
+                    "Voorraadmelding op de website gewijzigd", delta);
+        }
+        boolean published = family.active && family.websiteStatus == PublicationState.PUBLISHED;
+        boolean queued = published && queueWebsite();
+        return new WebsiteVisibilityResult(dto(family), queued, !published
+                ? "Opgeslagen. De melding verschijnt zodra de reeks op de website staat."
+                : queued ? null : "Opgeslagen. Websitepublicatie wacht op openstaande publicatiepunten.");
+    }
+
+    private static String stockLabel(WebsiteStockDto notice) {
+        if (notice == null) return "Automatische voorraad";
+        if (notice.expectedFrom() == null) return "Tijdelijk uit voorraad";
+        return "Uit voorraad, verwacht " + notice.expectedFrom()
+                + (notice.expectedUntil() == null ? "" : " t/m " + notice.expectedUntil());
+    }
 
     /** One exact stock-bearing member in a guarded draft-identity finalization. */
     public record VariantIdentityRequest(

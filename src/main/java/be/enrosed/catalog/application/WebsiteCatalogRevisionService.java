@@ -204,6 +204,11 @@ public class WebsiteCatalogRevisionService {
         }
         add(out, product.canonicalBarcode); add(out, product.active);
         add(out, product.inventoryKnown); add(out, product.stockQuantity); add(out, product.variantPosition);
+        if (product.websiteOutOfStock) {
+            add(out, "websiteOutOfStock");
+            add(out, product.websiteRestockFrom);
+            add(out, product.websiteRestockUntil);
+        }
         for (Language language : Language.values()) {
             var publicName = publicProductNames.resolve(product, language);
             add(out, "publicName"); add(out, language);

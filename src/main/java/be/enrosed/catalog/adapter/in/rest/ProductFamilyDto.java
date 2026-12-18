@@ -187,7 +187,8 @@ public record ProductFamilyDto(
                            String mediumUrl, long originalSizeBytes, long smallSizeBytes) {}
     public record MemberDto(Long productId, String canonicalVariantKey, String sku,
                             String name, String colour, String size, String colourHex,
-                            int position, boolean active, boolean hasPublicWebsiteImage) {}
+                            int position, boolean active, boolean hasPublicWebsiteImage,
+                            WebsiteStockDto websiteStock) {}
     public record ExternalIdentifierDto(String source, String identifierType, String value) {}
     public record PriceObservationDto(
             Long id, String ownerType, String ownerKey, Long productId,
@@ -313,7 +314,8 @@ public record ProductFamilyDto(
                         item.colour, item.variantSize, item.colourHex,
                         item.variantPosition, item.active,
                         item.active && !item.demo && publicPhotos.primary(
-                                family, item, orderedMembers, CatalogChannel.WEBSITE) != null)).toList(),
+                                family, item, orderedMembers, CatalogChannel.WEBSITE) != null,
+                        WebsiteStockDto.from(item))).toList(),
                 issues, variantCount, family.catalogueOverviewPhotoId, family.catalogueDetailPhotoId,
                 be.enrosed.catalog.application.CataloguePhotoChoices.available(family, orderedMembers, json)
                         .stream().map(choice -> new CataloguePhotoOptionDto(choice.id(), choice.productId(),

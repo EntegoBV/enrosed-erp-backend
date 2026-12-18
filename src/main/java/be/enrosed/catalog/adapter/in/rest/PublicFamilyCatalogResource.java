@@ -303,7 +303,8 @@ public class PublicFamilyCatalogResource {
                 product.fixedSalesPriceEur, product.landedCostEur, product.markupPct);
         PublicFamilyCatalogDto.PublicPriceDto publicPrice = amount.signum() > 0
                 ? new PublicFamilyCatalogDto.PublicPriceDto(amount, "EUR", null) : null;
-        String availability = product.inventoryKnown
+        WebsiteStockDto websiteStock = WebsiteStockDto.forChannel(product, channel);
+        String availability = websiteStock != null ? "OUT_OF_STOCK" : product.inventoryKnown
                 ? product.stockQuantity > 0 ? "IN_STOCK" : "OUT_OF_STOCK"
                 : "UNKNOWN";
         /* The variant's own colour text, else the colour dictionary for a standard colour
@@ -335,7 +336,8 @@ public class PublicFamilyCatalogResource {
                         ? product.packagingPiecesPerUnit : null,
                 UnitDto.of(product.packagingUnitKey, language),
                 packaging.orderStep().name(),
-                be.enrosed.catalog.domain.OrderSteps.publicUnitsPerStep(packaging, product.carton()));
+                be.enrosed.catalog.domain.OrderSteps.publicUnitsPerStep(packaging, product.carton()),
+                websiteStock);
     }
 
     private PublicFamilyCatalogDto.ImageDto image(

@@ -18,7 +18,7 @@ final class PublicCatalogPriceVisibility {
                         product.id(), product.sku(), product.familyKey(), product.publicHandle(),
                         product.name(), product.description(), product.colour(), product.category(),
                         product.dimensions(), product.carton(), null, product.availability(),
-                        product.photos())).toList());
+                        product.photos(), product.websiteStock())).toList());
     }
 
     private static PublicFamilyCatalogDto.FamilyDto withoutPrices(PublicFamilyCatalogDto.FamilyDto family) {
@@ -31,7 +31,7 @@ final class PublicCatalogPriceVisibility {
                         variant.colorHex(), variant.name(), variant.position(), variant.availability(),
                         variant.primaryImageId(), null, variant.textSources(), variant.salesUnit(),
                         variant.piecesPerDisplay(), variant.unit(), variant.orderStep(),
-                        variant.unitsPerOrderStep())).toList(),
+                        variant.unitsPerOrderStep(), variant.websiteStock())).toList(),
                 family.textSources(), family.quoteImageId());
     }
 }

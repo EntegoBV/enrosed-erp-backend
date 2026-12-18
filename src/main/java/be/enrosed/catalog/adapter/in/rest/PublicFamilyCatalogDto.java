@@ -141,14 +141,16 @@ public record PublicFamilyCatalogDto(
             /** "Verkocht per": CARTON, PACKAGE or UNIT, never null. Not a price, so never hidden. */
             String orderStep,
             /** Sales units one order step moves; null for a carton step whose carton content is unknown. */
-            Integer unitsPerOrderStep
+            Integer unitsPerOrderStep,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            WebsiteStockDto websiteStock
     ) {
         public VariantDto(Long id, String sku, String barcode, String color, String size, String colorHex,
                           String name, int position, String availability, Long primaryImageId,
                           PublicPriceDto publicPrice, Map<String, Language> textSources,
                           String salesUnit, Integer piecesPerDisplay) {
             this(id, sku, barcode, color, size, colorHex, name, position, availability,
-                    primaryImageId, publicPrice, textSources, salesUnit, piecesPerDisplay, null, "CARTON", null);
+                    primaryImageId, publicPrice, textSources, salesUnit, piecesPerDisplay, null, "CARTON", null, null);
         }
 
         public VariantDto(Long id, String sku, String barcode, String color, String size, String colorHex,

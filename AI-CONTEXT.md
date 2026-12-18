@@ -72,6 +72,18 @@ hidden at a double-tap.
   - A credit price typed as the invoiced piece price rounded up (3,43 for 3.4205) means that exact
     price (`SalesOrderService.exactCreditPrice`, at creation and on every concept save).
 
+## Website stock notices (2026-12-18)
+
+The staff-only `PUT /api/product-families/{id}/website-stock` changes the selected
+member IDs together under the family and product locks. The whole-series action
+sends every current member. A later addition starts on automatic availability.
+These notices never change inventory, order eligibility or channel visibility.
+In the admin member and public WEBSITE variant projections, `websiteStock` absent
+or null follows inventory, an object with no dates means temporarily unavailable,
+and `expectedFrom` with optional `expectedUntil` are inclusive calendar dates.
+The website shows estimates and requires a staff reset for actual availability.
+Every change uses the ordinary catalogue revision and website rebuild queue.
+
 ## Architecture
 
 Quarkus 3.38 on Java 25

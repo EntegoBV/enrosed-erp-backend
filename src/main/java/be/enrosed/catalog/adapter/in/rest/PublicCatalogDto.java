@@ -42,7 +42,9 @@ public record PublicCatalogDto(
             CartonDto carton,
             BigDecimal salesPriceEur,
             Availability availability,
-            List<PhotoDto> photos
+            List<PhotoDto> photos,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            WebsiteStockDto websiteStock
     ) {}
 
     public record CategoryDto(
@@ -87,13 +89,13 @@ public record PublicCatalogDto(
                         base + "api/v1/public/catalog/products/" + product.id()
                                 + "/photos/" + photo.id()))
                 .toList();
-        return product(product, category, language, publicName, photos);
+        return product(product, category, language, publicName, photos, null);
     }
 
     /** The adapter supplies the same authorized ERP image projection as the family catalogue. */
     public static PublicProductDto product(
             Product product, Category category, Language language, String publicName,
-            List<PhotoDto> photos) {
+            List<PhotoDto> photos, WebsiteStockDto websiteStock) {
         Dimensions size = product.dimensions() == null ? Dimensions.empty() : product.dimensions();
         Carton carton = product.carton() == null ? Carton.empty() : product.carton();
         Dimensions box = carton.dimensions() == null ? Dimensions.empty() : carton.dimensions();
@@ -109,9 +111,10 @@ public record PublicCatalogDto(
                 new DimensionsDto(size.lengthCm(), size.widthCm(), size.heightCm()),
                 new CartonDto(box.lengthCm(), box.widthCm(), box.heightCm(), carton.piecesPerCarton()),
                 salesPrice != null && salesPrice.signum() > 0 ? salesPrice : null,
-                !product.inventoryKnown() ? Availability.UNKNOWN
+                websiteStock != null ? Availability.OUT_OF_STOCK
+                        : !product.inventoryKnown() ? Availability.UNKNOWN
                         : product.stockQuantity() > 0
                             ? Availability.IN_STOCK : Availability.OUT_OF_STOCK,
-                photos);
+                photos, websiteStock);
     }
 }
