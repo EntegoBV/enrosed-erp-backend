@@ -21,8 +21,12 @@ public final class ChatFastDtos {
      * ChatRow (be-contract.md 5.5, 8.2, 8.5). changedAt: the newest change to the chat's mails or marks (the newest
      * updated_at of its conversations and of its own row in inbox_chat); pinned: Vastmaken, for the whole team;
      * scopeRule: what someone chose for the sender of an address chat ("people" or "notifications"), else null.
+     * lastInboundAt (2026-12-18): the newest mail from the other side among the conversations of the list the row stands
+     * in; the start of time (1970-01-01T00:00:00Z) when they never wrote there, so it is never missing on a row with
+     * mail (missing or null: an older server, or a chat without mail). What an app sends back as seenAt with
+     * Afgehandeld (ChatDtos.ChatArchiveInput).
      */
-    public record RowFast(Instant changedAt, boolean pinned, String scopeRule) {}
+    public record RowFast(Instant changedAt, boolean pinned, String scopeRule, Instant lastInboundAt) {}
 
     /** Summary: the figures of the chips and the Meldingen row (be-contract.md 5.4). */
     public record SummaryFast(ChatCounts counts) {}

@@ -6622,3 +6622,38 @@ filed, booked, linked or sent before his own tap. The contract for the apps and 
   stand) and `work/kosten-ai/run/checks/rcfix` (cases.py, a case per review finding; s1.py and s1-kill.sh with the
   production JVM flags, start-prod.sh), `work/kosten-ai/run/checks/rcfix2` (after the verification: v1.py and the
   crafted files, v2.sh spent shares, v3.py container invoice numbers, v4.py the web copy that is the original).
+
+## Own notices in Mail: hello@ to hello@ comes in, our own addresses link nobody (notices, 2026-12-18)
+
+Emre did not see the ERP's own notice mails ("Offerte ENR-2026-0047 afgewezen", "Nieuwe websitebestelling ...") in Mail,
+neither among the chats nor under Meldingen. The ERP sends them as hello@ to hello@ (SMTP or Brevo, never the outbox), so
+Gmail gives them SENT and INBOX: they were stored as ours (OUT, never unread, no inbound time), and the domain enrosed.com
+linked every one of them to a test customer whose address is emre@enrosed.com. Four changes:
+- `InboxDirectory`: an address of ours (mailbox, alias, anything at `INBOX_OWN_DOMAINS`) and an own domain never lead to a
+  relation: they are left out of the address map, the company-domain map and the remembered domains. Search and
+  `addressesOf` still list them. `reachedByOwn(party)`: one of our own addresses or domains stands on that party (the
+  test customer); only such a party can have been linked through us.
+- `ThreadStore.ownNotice`: From ours, every To, Cc and Reply-To ours, at least one To or Cc, label INBOX (with or without
+  SENT): direction IN, automated, unread as Gmail says. Its conversation has nobody outside: INTERNAL, in Meldingen in the
+  chat `e-hello@enrosed.com`, counted there, and it brings that chat back from Afgehandeld. Not for a mail of the outbox
+  (Message-ID `<r9.…>`, an item with that Gmail id, or the send's own store): it stays OUT so SendStore finds it. A copy
+  of a mail to a customer (a customer among the recipients) stays OUT in the customer's chat. No push from Mail:
+  `InboxPush` rings only CONVERSATION; the ERP's own push (SalesActivityPushNotifier, WebsiteQuotePushNotifier) stays the
+  one banner.
+- `applyParty`: a conversation whose every address is ours and that came in (an own notice: `lastInboundAt` set) is
+  linked to nobody, not even by a document number in its subject. One of ours that only went out (a colleague mail
+  sent from hello@ to emre@, an ERP notice Gmail no longer has in the inbox) is looked up as before: by the document its
+  subject names. Links by hand (MANUAL) and by the automatic reading (AI) stay as always.
+- `InboxOwnNotices`: the one-time re-judge at start (async, marker `own_notices_rejudged_v1` in inbox_setting; the
+  instance that ran it runs it once more 10 minutes later for what the old instance stored during the deploy). Per
+  mailbox first a look without any lock (projections, our own addresses read once): (b) own notices stored as OUT, (a)
+  rows linked through our own addresses only (`ThreadStore.linkedThroughOwn`: ADDRESS or DOMAIN to a party
+  `reachedByOwn`, and no outside address of the row gives that party). Every other link stays exactly as it is, also a
+  stale one (a shared company domain, a removed address). Then batches of 50 rows, each a short transaction holding the
+  mailbox row: the notices become IN + automated (unread kept) and the rows are judged again from their stored mails
+  (`ThreadStore.rejudge`: aggregates, party only for (a) rows and own-notice rows, kind, insights; state kept; a leg:
+  refile). A sync waits one batch at most. Nothing deleted; safe to run again (delete the marker and restart). Logged
+  with counts only.
+Proof on the stand (checks/onfix, full.sh; second pass checks/onfix2): old jar caabba8e stores the mails, the fixed jar
+re-judges them; same data without the re-judge answers every endpoint byte for byte the same; a second re-judge changes
+nothing; a stale real link (o12, a shared company domain) stays; a big mailbox does not hold a sync up.

@@ -21,6 +21,16 @@ public final class MailWritingCheck {
         }
         var same = InboxAi.ownRewrite(new AiRewriteTextInput("a".repeat(6000), "SAME", null, null));
         check(same.system().contains("original language") && same.user().contains("a".repeat(6000)));
+        /* Claude panel round: a wish may change the language; without one it stays. */
+        var wished = InboxAi.ownRewrite(new AiRewriteTextInput("Dag Cedric", "SAME", "IMPROVE", "in het Frans"));
+        check(wished.system().contains("unless the wish asks for another language") && !wished.system().contains("original language"));
+        check(InboxAi.ownRewrite(new AiRewriteTextInput("Dag Cedric", "SAME", "IMPROVE", null)).system().contains("native speaker"));
+        /* TEXT keeps the text's language on a task on text; with REPLY or TRANSLATE it is MAIL; a shown code is dropped. */
+        check(InboxAi.Ask.of(new CrmDtos.AiDraftInput(null, "IMPROVE", "text", "fr", null, null, null, null, "Dag")).language().equals("TEXT"));
+        check(InboxAi.Ask.of(new CrmDtos.AiDraftInput(null, "IMPROVE", "TEXT", "fr", null, null, null, null, "Dag")).code() == null);
+        check(InboxAi.Ask.of(new CrmDtos.AiDraftInput(null, "REPLY", "TEXT", null, null, null, null, null, null)).language().equals("MAIL"));
+        check(InboxAi.Ask.of(new CrmDtos.AiDraftInput(null, "TRANSLATE", "TEXT", null, null, null, null, null, "Dag")).language().equals("MAIL"));
+        check(InboxAi.Ask.of(new CrmDtos.AiDraftInput(null, "SHORTER", "MAIL", "fr", null, null, null, null, "Dag")).code().equals("fr"));
         refused(null);
         refused(new AiRewriteTextInput(" ", "nl", "IMPROVE", null));
         refused(new AiRewriteTextInput("a".repeat(6001), "nl", "IMPROVE", null));

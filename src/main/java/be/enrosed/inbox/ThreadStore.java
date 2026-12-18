@@ -81,6 +81,41 @@ public class ThreadStore {
         }
     }
 
+    /**
+     * Notices 2026-12-18 (Emre: "waarom zie ik deze mail niet op de mail app?"): a mail of ours to ourselves only that
+     * sits in the inbox is one of the ERP's own notices ("Offerte ENR-2026-0047 afgewezen", "Nieuwe websitebestelling
+     * ..."): the ERP sends them as hello@ to hello@ through the mailbox itself, so Gmail gives them SENT and INBOX. Such a
+     * mail comes in: direction IN, automatic, unread as Gmail says, in Meldingen. The rule: its From is ours, every To,
+     * Cc and Reply-To is ours, it has at least one To or Cc, and it carries Gmail's INBOX label (with or without SENT).
+     * A copy of a mail we sent to someone outside (a customer among the recipients) is no notice: it stays ours (OUT).
+     */
+    static boolean ownNotice(String fromEmail, List<RemoteMail.Address> to, List<RemoteMail.Address> cc,
+                             List<RemoteMail.Address> replyTo, boolean inInbox, Own own) {
+        if (!inInbox || fromEmail == null || fromEmail.isBlank() || !own.contains(fromEmail.strip())) return false;
+        boolean anyRecipient = false;
+        for (List<RemoteMail.Address> list : List.of(to, cc)) {
+            for (RemoteMail.Address address : list) {
+                if (address.email() == null || address.email().isBlank()) continue;
+                if (!own.contains(address.email().strip())) return false;
+                anyRecipient = true;
+            }
+        }
+        for (RemoteMail.Address address : replyTo) {
+            if (address.email() != null && !address.email().isBlank() && !own.contains(address.email().strip())) return false;
+        }
+        return anyRecipient;
+    }
+
+    /**
+     * A mail the Mail app's outbox sent (its Message-ID "<r9.…>", or an outbox item that knows its Gmail id): what we
+     * wrote ourselves, also to a colleague, stays ours (OUT), so SendStore finds it again and no item is ever sent twice.
+     */
+    static boolean outboxMail(long mailboxId, String remoteId, String rfcMessageId) {
+        if (rfcMessageId != null && rfcMessageId.strip().startsWith("<r9.")) return true;
+        if (remoteId == null) return false;
+        return InboxOutboxEntity.count("mailboxId = ?1 and sentRemoteId = ?2", mailboxId, remoteId) > 0;
+    }
+
     public Own own() {
         Set<String> addresses = new HashSet<>();
         for (InboxMailboxEntity mailbox : InboxMailboxEntity.<InboxMailboxEntity>listAll()) {
@@ -255,7 +290,7 @@ public class ThreadStore {
         for (RemoteMail.Message message : kept) {
             InboxMessageEntity row = existing.get(message.remoteId());
             if (row == null) {
-                row = newMessage(mailbox, thread.id, message, own, now);
+                row = newMessage(mailbox, thread.id, message, own, now, origin);
                 row.persist();
                 added.add(row);
             } else {
@@ -872,7 +907,7 @@ public class ThreadStore {
     }
 
     private InboxMessageEntity newMessage(InboxMailboxEntity mailbox, Long threadId, RemoteMail.Message message,
-                                          Own own, Instant now) {
+                                          Own own, Instant now, Origin origin) {
         InboxMessageEntity row = new InboxMessageEntity();
         row.threadId = threadId;
         row.mailboxId = mailbox.id;
@@ -882,19 +917,24 @@ public class ThreadStore {
         RemoteMail.Address from = MailAddresses.first(message.header("From"));
         row.fromEmail = from == null ? "" : cut(from.email(), 254);
         row.fromName = from == null ? null : cut(from.name(), 200);
-        row.toJson = MailAddresses.toJson(json, MailAddresses.parse(message.header("To")));
-        row.ccJson = MailAddresses.toJson(json, MailAddresses.parse(message.header("Cc")));
+        List<RemoteMail.Address> to = MailAddresses.parse(message.header("To"));
+        List<RemoteMail.Address> cc = MailAddresses.parse(message.header("Cc"));
+        row.toJson = MailAddresses.toJson(json, to);
+        row.ccJson = MailAddresses.toJson(json, cc);
         List<RemoteMail.Address> replyTo = MailAddresses.parse(message.header("Reply-To"));
         row.replyToJson = replyTo.isEmpty() ? null : MailAddresses.toJson(json, replyTo);
         row.subject = cut(MailAddresses.decode(message.header("Subject")), 500);
         row.sentAt = message.sentAt() == null ? now : message.sentAt();
         row.labels = labels(message.labels());
         row.unread = has(message.labels(), "UNREAD");
-        boolean out = has(message.labels(), "SENT") || own.contains(row.fromEmail);
+        /* Notices 2026-12-18: our own notice to ourselves comes in (ownNotice), unless the Mail app's outbox sent it. */
+        boolean notice = origin != Origin.SEND && ownNotice(row.fromEmail, to, cc, replyTo, has(message.labels(), "INBOX"), own)
+                && !outboxMail(mailbox.id, row.remoteId, row.rfcMessageId);
+        boolean out = !notice && (has(message.labels(), "SENT") || own.contains(row.fromEmail));
         row.direction = out ? InboxMessageEntity.OUT : InboxMessageEntity.IN;
         /* A rule someone set for this sender ("Naar Meldingen", "Dit is een persoon") goes before our own judgement. */
-        Boolean rule = out ? null : senderRule(row.fromEmail);
-        row.automated = !out && (rule != null ? rule : automated(message, row.fromEmail));
+        Boolean rule = out || notice ? null : senderRule(row.fromEmail);
+        row.automated = notice || (!out && (rule != null ? rule : automated(message, row.fromEmail)));
         /* Version 4: Gmail makes its first words from the part as the part declares it, broken letters included. */
         row.snippet = cut(oneLine(MailCharset.repair(MailHtml.unescape(message.snippet()))), 400);
         row.hasAttachments = message.likelyAttachments();
@@ -1146,6 +1186,11 @@ public class ThreadStore {
      * Gmail conversation): the counterpart and every participant, as always.
      */
     void applyParty(InboxThreadEntity thread, List<String> peers) {
+        applyParty(thread, peers, null);
+    }
+
+    /** own: our own addresses when the caller has them (InboxOwnNotices), else read when needed. */
+    void applyParty(InboxThreadEntity thread, List<String> peers, Own own) {
         if (InboxThreadEntity.LINK_MANUAL.equals(thread.linkSource)) return;
         /* A link the automatic reading made stays for as long as that party exists; a person changes it by hand. */
         if (InboxThreadEntity.LINK_AI.equals(thread.linkSource) && thread.partyId != null
@@ -1172,6 +1217,17 @@ public class ThreadStore {
                 if (match != null) break;
             }
         }
+        /* Notices 2026-12-18: the directory never answers for one of our own addresses or domains (InboxDirectory). A
+           conversation whose every address is ours and that has come in (an own notice, ownNotice: the ERP's notice to
+           ourselves) is with nobody: no relation, not even by a document number in its subject; it stands in Meldingen as
+           our own. One of ours that never came in (only sent, from one of us to another) is looked up as before: by a
+           document its subject names. */
+        if (match == null && !order.isEmpty() && thread.lastInboundAt != null && onlyOwn(order, own == null ? own() : own)) {
+            thread.partyType = null;
+            thread.partyId = null;
+            thread.linkSource = null;
+            return;
+        }
         if (match == null) {
             /* Nobody we know by address: a sales document named in the subject still says whose mail it is. */
             Long customer = documentCustomer(thread.subject);
@@ -1189,6 +1245,82 @@ public class ThreadStore {
             thread.partyId = match.party().id();
             thread.linkSource = match.source();
         }
+    }
+
+    private static boolean onlyOwn(List<String> addresses, Own own) {
+        for (String address : addresses) if (!own.contains(address.strip())) return false;
+        return true;
+    }
+
+    /**
+     * Notices 2026-12-18: whether a link to a relation holds by an address outside us: one of its addresses
+     * (counterpart, and its participants, or for a part of a conversation its peers) that is not ours gives that same
+     * relation by the directory, by address or by company domain. A link made by an address or domain that no longer
+     * leads anywhere (our own, which the directory no longer answers for) does not hold.
+     */
+    boolean linkHolds(String partyType, long partyId, List<String> addresses, Own own) {
+        InboxDirectory.PartyKey party = new InboxDirectory.PartyKey(partyType, partyId);
+        for (String address : addresses) {
+            if (own.contains(address.strip())) continue;
+            InboxDirectory.Match byAddress = directory.lookup(address);
+            if (byAddress != null && byAddress.party().equals(party)) return true;
+            InboxDirectory.Match byDomain = directory.lookupDomain(address);
+            if (byDomain != null && byDomain.party().equals(party)) return true;
+        }
+        return false;
+    }
+
+    /** What applyParty looks a row up by: its counterpart, then its participants (a part of a conversation: its peers). */
+    List<String> addressesOf(long threadId, boolean leg, String counterpart, String participants) {
+        List<String> order = new ArrayList<>();
+        if (counterpart != null && !counterpart.isBlank()) order.add(counterpart);
+        if (leg) order.addAll(peersOf(threadId));
+        else if (participants != null) for (String participant : participants.strip().split(" ")) if (!participant.isBlank()) order.add(participant);
+        return order;
+    }
+
+    /**
+     * Notices 2026-12-18 (InboxOwnNotices): whether a row was linked through one of our own addresses or domains only, the
+     * one link the fix takes away: linked by ADDRESS or DOMAIN to a party one of our own addresses stood on
+     * (InboxDirectory.reachedByOwn: the test customer with emre@enrosed.com), and no address of the row outside us gives
+     * that party (linkHolds). Every other link (a real customer's address, a company domain, a document, by hand, by the
+     * automatic reading; also one the directory no longer backs for another reason) is not this fix's to change.
+     */
+    boolean linkedThroughOwn(String partyType, Long partyId, String linkSource, List<String> addresses, Own own) {
+        if (partyId == null || partyType == null) return false;
+        if (!InboxThreadEntity.LINK_ADDRESS.equals(linkSource) && !InboxThreadEntity.LINK_DOMAIN.equals(linkSource)) return false;
+        if (!directory.reachedByOwn(new InboxDirectory.PartyKey(partyType, partyId))) return false;
+        return !linkHolds(partyType, partyId, addresses, own);
+    }
+
+    /** What rejudge did to one row. */
+    public record Rejudged(boolean changed, boolean relinked) {}
+
+    /**
+     * Notices 2026-12-18 (InboxOwnNotices): one stored row judged again from its stored mails, as store() judges a row
+     * (aggregate, kind, insights; the work state stays). Its party is looked up again (applyParty, which keeps a link made
+     * by hand or by the automatic reading) only where the fix changes it: a row whose every address is ours and that came
+     * in (an own notice: with nobody), or a row linked through our own addresses only (linkedThroughOwn). Every other
+     * link stays exactly as it is. A part of a conversation (leg) is not judged here (the caller files its conversation
+     * again). In the caller's transaction; updated_at moves when the row changed.
+     */
+    public Rejudged rejudge(InboxThreadEntity thread, Instant now, Own own) {
+        List<InboxMessageEntity> all = InboxMessageEntity.list("threadId = ?1 order by sentAt, id", thread.id);
+        if (all.isEmpty()) return new Rejudged(false, false);
+        String before = fingerprint(thread);
+        String party = thread.partyType + ":" + thread.partyId + ":" + thread.linkSource;
+        aggregate(thread, all, own);
+        List<String> addresses = addressesOf(thread.id, thread.leg != null, thread.counterpartEmail, thread.participants);
+        boolean ownNotices = !addresses.isEmpty() && thread.lastInboundAt != null && onlyOwn(addresses, own);
+        if (ownNotices || linkedThroughOwn(thread.partyType, thread.partyId, thread.linkSource, addresses, own)) {
+            applyParty(thread, thread.leg == null ? null : peersOf(thread.id), own);
+        }
+        thread.kind = kind(thread, all);
+        applyInsights(thread, all, now);
+        boolean relinked = !party.equals(thread.partyType + ":" + thread.partyId + ":" + thread.linkSource);
+        boolean changed = !Objects.equals(before, fingerprint(thread));
+        if (changed) thread.updatedAt = now;
+        return new Rejudged(changed, relinked);
     }
 
     /** The customer of the first sales document a subject names ("Re: Offerte ENR-2026-0002 van Enrosed"), or null. */

@@ -158,6 +158,15 @@ public class InboxChats {
     private static final String LINKED = "(t.party_id is not null and t.party_type is not null)";
     static final String KEY_SQL = "case when " + LINKED + " then lower(t.party_type) || '-' || cast(t.party_id as varchar)"
             + " when t.counterpart_email = '' then 'e-" + Key.NO_ADDRESS + "' else 'e-' || lower(t.counterpart_email) end";
+    /**
+     * Notices fix (2026-12-18): a conversation (alias t) that is only a copy we sent to the mailbox's own address, such
+     * as an outbox mail to ourselves (it stays OUT). In that address's chat, the ERP's own notices to itself, it is no
+     * news: the row's newest conversation and its moment are the newest other one (grouped()); a chat of copies only
+     * keeps its newest copy.
+     */
+    private static final String OWN_COPY = "case when t.kind = '" + InboxThreadEntity.INTERNAL + "' and t.last_direction = '"
+            + InboxMessageEntity.OUT + "' and exists (select 1 from inbox_mailbox b where b.id = t.mailbox_id"
+            + " and lower(b.email) = lower(t.counterpart_email)) then 1 else 0 end";
     /** Afgehandeld: someone said so (c) and the other side wrote nothing newer than the mark since (g). */
     private static final String ARCHIVED = "(c.archived_at is not null and (g.in_at is null or g.in_at <= c.archived_at))";
     /** HQL: conversations with people first, then the newest first. */
@@ -400,7 +409,10 @@ public class InboxChats {
                 params.put("kmail", key.email());
             }
         }
-        return "select x.chat_k as chat_k, max(x.last_message_at) as last_at,"
+        /* Notices fix: only the Meldingen hold INTERNAL conversations; the people's lists do without the look. */
+        String copy = kinds.contains(InboxThreadEntity.INTERNAL) ? OWN_COPY : "0";
+        return "select x.chat_k as chat_k,"
+                + " coalesce(max(case when x.copy_n = 0 then x.last_message_at end), max(x.last_message_at)) as last_at,"
                 + " max(case when x.rank_n = 1 then x.id end) as newest_id, count(*) as thread_n, sum(x.unread_n) as unread_n,"
                 + " max(case when x.starred = true then 1 else 0 end) as star_n,"
                 + " min(case when x.state = 'WAITING' then x.follow_up_on end) as remind_on,"
@@ -408,8 +420,8 @@ public class InboxChats {
                 + " max(x.last_inbound_at) as in_at, max(x.hit_n) as hit_n, max(x.updated_at) as changed_at"
                 + " from (select t.id as id, t.last_message_at as last_message_at, t.last_inbound_at as last_inbound_at,"
                 + " t.starred as starred, t.state as state, t.follow_up_on as follow_up_on, t.updated_at as updated_at, "
-                + KEY_SQL + " as chat_k, "
-                + (newest ? "row_number() over (partition by " + KEY_SQL + " order by t.last_message_at desc, t.id desc)" : "0")
+                + KEY_SQL + " as chat_k, " + copy + " as copy_n, "
+                + (newest ? "row_number() over (partition by " + KEY_SQL + " order by " + copy + ", t.last_message_at desc, t.id desc)" : "0")
                 + " as rank_n, case when t.unread = true then (select count(*) from inbox_message m where m.thread_id = t.id"
                 + " and m.unread = true and m.direction = 'IN') else 0 end as unread_n, "
                 + (search == null ? "0" : "case when " + search + " then 1 else 0 end") + " as hit_n"
@@ -732,7 +744,7 @@ public class InboxChats {
                 newest.assignee == null ? null : names.displayNameFor(newest.assignee), language, newest.urgent,
                 topic(newest), scope, preview.text(), initials(name), hue(name), preview.kind(), pending,
                 new ChatFastDtos.RowFast(agg.changedAt() == null ? newest.updatedAt : agg.changedAt(), agg.pinnedAt() != null,
-                        scopeRule), sort);
+                        scopeRule, agg.lastInboundAt() == null ? Instant.EPOCH : agg.lastInboundAt()), sort);
     }
 
     /** ChatRow.scopeRule: what someone chose for the sender of an address chat; null for a relation's chat. */
@@ -824,7 +836,7 @@ public class InboxChats {
     private ChatRow emptyRow(Key key, List<Long> boxes, Instant at) {
         Instant now = at == null ? Instant.now() : at;
         InboxChatEntity kept = InboxChatEntity.findById(key.text());
-        ChatFastDtos.RowFast fast = new ChatFastDtos.RowFast(now, kept != null && kept.pinnedAt != null, scopeRule(key.text()));
+        ChatFastDtos.RowFast fast = new ChatFastDtos.RowFast(now, kept != null && kept.pinnedAt != null, scopeRule(key.text()), null);
         if (!key.party()) {
             String name = key.email().isEmpty() ? "(onbekend)" : key.email();
             OutboxDtos.RowSend pending = pending(boxes, List.of(key.text())).get(key.text());
@@ -2187,7 +2199,14 @@ public class InboxChats {
         String me = inbox.me();
         Key key = Key.parse(input.key());
         if (input.read()) {
-            inbox.echoRead(tx(() -> inbox.markRead(threads(key, boxIds(me), "t.unread = true", Map.of(), null))));
+            inbox.echoRead(tx(() -> {
+                if (!Boolean.TRUE.equals(input.handled())) return inbox.markRead(threads(key, boxIds(me), "t.unread = true", Map.of(), null));
+                /* The read of Afgehandeld, sent a few seconds after the click: a mail that came in since stays unread. */
+                InboxChatEntity chat = InboxChatEntity.findById(key.text());
+                if (chat == null || chat.archivedAt == null) return List.of();
+                return inbox.markRead(threads(key, boxIds(me), "t.unread = true and (t.lastInboundAt is null or t.lastInboundAt <= :mark)",
+                        Map.of("mark", chat.archivedAt), null));
+            }));
         } else {
             Long target = tx(() -> {
                 List<Long> boxes = boxIds(me);
@@ -2220,11 +2239,11 @@ public class InboxChats {
         if (input == null || input.archived() == null) throw new BadRequestException("Geef aan of de chat afgehandeld is.");
         String me = inbox.me();
         Key key = Key.parse(input.key());
-        List<ChatUndo> undo = txOnce(() -> input.archived() ? archive(key, me) : restore(key, input.restore(), me));
+        List<ChatUndo> undo = txOnce(() -> input.archived() ? archive(key, me, input.seenAt()) : restore(key, input.restore(), me));
         return new ChatArchived(tx(() -> row(key, boxIds(me))), undo);
     }
 
-    private List<ChatUndo> archive(Key key, String me) {
+    private List<ChatUndo> archive(Key key, String me, Instant seen) {
         List<Long> boxes = boxIds(me);
         if (shape(key, boxes).threads() == 0) throw new NotFoundException("Deze chat bestaat niet (meer).");
         Instant now = Instant.now();
@@ -2235,8 +2254,24 @@ public class InboxChats {
         Object[] newest = bind(em.createQuery("select max(t.lastInboundAt), max(t.lastMessageAt) from InboxThreadEntity t where "
                 + of(key), Object[].class), key, boxes).getSingleResult();
         Instant mark = newest[0] != null ? (Instant) newest[0] : (Instant) newest[1];
+        /* What he saw (seenAt, the newest mail from the other side his screen showed; the start of time when it showed
+           none): the mark is never later. A mail from them the sync brought in just before the click, not on his
+           screen yet, is newer than the mark, so the chat is back at once; its conversation keeps its state (it waits
+           on us), so the undo and the read of Afgehandeld leave it alone. Our own mails never count as seen from them:
+           a mail of theirs dated before our reply but synced after the screen showed that reply is still unseen.
+           A mark that already stands is never moved back: the chat has one mark for both lists, and what an earlier
+           Afgehandeld covered (Meldingen handled before the people chat) stays handled. */
+        boolean unseen = false;
+        if (seen != null && newest[0] != null) {
+            InboxChatEntity before = InboxChatEntity.findById(key.text());
+            Instant cut = seen.isBefore(mark) ? seen : mark;
+            if (before != null && before.archivedAt != null && before.archivedAt.isAfter(cut)) cut = before.archivedAt;
+            unseen = cut.isBefore(mark);
+            mark = cut;
+        }
+        String open = unseen ? "t.state <> 'DONE' and (t.lastInboundAt is null or t.lastInboundAt <= :mark)" : "t.state <> 'DONE'";
         List<ChatUndo> undo = new ArrayList<>();
-        for (InboxThreadEntity thread : threads(key, boxes, "t.state <> 'DONE'", Map.of(), null)) {
+        for (InboxThreadEntity thread : threads(key, boxes, open, unseen ? Map.of("mark", mark) : Map.of(), null)) {
             undo.add(new ChatUndo(thread.id, thread.state, thread.followUpOn));
             InboxService.applyState(thread, InboxThreadEntity.DONE, null, me);
         }

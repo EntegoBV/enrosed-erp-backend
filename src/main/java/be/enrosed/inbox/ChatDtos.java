@@ -111,9 +111,23 @@ public final class ChatDtos {
 
     /* ---- inputs ---- */
 
-    public record ChatReadInput(String key, Boolean read) {}
+    /**
+     * handled (optional): the read that goes with Afgehandeld. It covers only what was handled: nothing when the chat
+     * is no longer Afgehandeld, and no conversation in which the other side wrote after the mark (that mail came in
+     * after the click and nobody has seen it yet).
+     */
+    public record ChatReadInput(String key, Boolean read, Boolean handled) {}
 
-    public record ChatArchiveInput(String key, Boolean archived, List<ChatUndo> restore) {}
+    /**
+     * seenAt (optional, with archived true): the newest mail FROM THE OTHER SIDE the app showed of this chat when he
+     * chose Afgehandeld (the row's lastInboundAt as it came, or in an open chat the newest of that and its incoming mails
+     * on screen); the start of time (1970-01-01T00:00:00Z) when the screen showed none. Our own mails are never part of
+     * it. The mark is then never later than that: a mail from the other side that is newer (synced a moment before the
+     * click, not on his screen yet) brings the chat back at once, its conversation is not set done and the read of
+     * Afgehandeld never reads it. A mark that already stands is never moved back by it. Without it the mark is what the
+     * server holds, as before.
+     */
+    public record ChatArchiveInput(String key, Boolean archived, List<ChatUndo> restore, Instant seenAt) {}
 
     public record ChatStarInput(String key, Boolean starred) {}
 

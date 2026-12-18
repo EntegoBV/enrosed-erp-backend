@@ -19,6 +19,7 @@ import org.jboss.resteasy.reactive.server.core.CurrentRequestManager;
 import org.jboss.resteasy.reactive.server.spi.ServerHttpResponse;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static be.enrosed.inbox.CrmDtos.DismissInput;
 import static be.enrosed.inbox.CrmDtos.Note;
@@ -41,6 +42,8 @@ import static be.enrosed.inbox.CrmDtos.TemplateInput;
 public class InboxCrmResource {
     /** A streamed answer: one JSON object per line (ChatApi.stream in the frontend). */
     private static final String JSON_LINES = "application/x-ndjson";
+    /** R6: how often a screen that is being written to is checked for having left. */
+    private static final long WATCH_MS = 250;
 
     private final InboxRelations relations;
     private final InboxNotes notes;
@@ -140,7 +143,13 @@ public class InboxCrmResource {
     @Path("/threads/{id}/ai/draft/stream")
     @Produces(JSON_LINES)
     public Response draftStream(@PathParam("id") long id, CrmDtos.AiDraftInput input) {
-        return lines(ai.draftStreamed(id, input));
+        /* Claude panel round (R6): Stop closes the connection; from then on nothing is held for this screen, also while
+           Claude still thinks (before lines() below hangs its own close handler). */
+        InboxAi.Leave leave = new InboxAi.Leave();
+        ServerHttpResponse response = CurrentRequestManager.get().serverResponse();
+        response.addCloseHandler(leave::leave);
+        if (response.closed()) leave.leave();
+        return lines(ai.draftStreamed(id, input, leave), leave::leave);
     }
 
     /** UX round (be-contract.md 13.1, capability "ai-options"): what the Claude sheet offers for this conversation. */
@@ -217,13 +226,50 @@ public class InboxCrmResource {
      * The answer was opened before this point, so every refusal up to the model's first words left as an ordinary
      * error. From here each line goes out as it is written; nothing on the way may hold it back or keep it. A screen
      * that left while Claude was still thinking never gets its body written, so the close of the connection lets
-     * the answer (and the strong route's one-at-a-time) go instead.
+     * the answer (and the strong route's one-at-a-time) go instead; one that leaves while the lines are written
+     * closes the answer they read (R6), so the writing ends at once.
      */
     private static Response lines(InboxAi.Lines lines) {
+        return lines(lines, () -> { });
+    }
+
+    /**
+     * R6 (second pass): the close handlers above only hold until the first line goes out. Quarkus' output stream then
+     * puts its own handler on the connection's close (VertxOutputStream, response.closeHandler at the first write), so
+     * neither leave nor abandon would run again, and writes to a closed connection do not fail either. While the lines
+     * are written a small virtual thread therefore looks every WATCH_MS whether the connection closed, and lets go the
+     * same way: the busy mark at once, the answer from Claude closed, so the writing ends and no more tokens come.
+     */
+    private static Response lines(InboxAi.Lines lines, Runnable leave) {
         ServerHttpResponse response = CurrentRequestManager.get().serverResponse();
-        response.addCloseHandler(lines::abandon);
-        if (response.closed()) lines.abandon();
-        StreamingOutput body = lines::write;
+        AtomicBoolean gone = new AtomicBoolean();
+        Runnable away = () -> {
+            if (!gone.compareAndSet(false, true)) return;
+            leave.run();
+            lines.abandon();
+        };
+        response.addCloseHandler(away);
+        if (response.closed()) away.run();
+        StreamingOutput body = out -> {
+            Thread watch = Thread.ofVirtual().name("inbox-ai-watch").start(() -> {
+                try {
+                    while (!gone.get()) {
+                        Thread.sleep(WATCH_MS);
+                        if (response.closed()) {
+                            away.run();
+                            return;
+                        }
+                    }
+                } catch (InterruptedException written) {
+                    /* the lines ended first */
+                }
+            });
+            try {
+                lines.write(out);
+            } finally {
+                watch.interrupt();
+            }
+        };
         return Response.ok(body).type(JSON_LINES)
                 .header("Cache-Control", "no-store, no-transform")
                 .header("X-Accel-Buffering", "no")

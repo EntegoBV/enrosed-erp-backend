@@ -121,7 +121,8 @@ public final class CrmDtos {
     /**
      * The input of POST /threads/{id}/ai/draft. hint alone is the draft of before the UX round, word for word. UX round
      * (2026-12-10, be-contract.md 13.2), every field optional: task REPLY|IMPROVE|SHORTER|FORMAL|FRIENDLY|TRANSLATE
-     * (REPLY; an unknown word is REPLY); language MAIL|CUSTOMER|OTHER (MAIL); languageCode two letters from
+     * (REPLY; an unknown word is REPLY); language MAIL|CUSTOMER|OTHER|TEXT (MAIL; TEXT, capability "ai-own-language":
+     * the language of the text itself, on IMPROVE, SHORTER, FORMAL and FRIENDLY only, else MAIL); languageCode two letters from
      * AiOptions.languages, required with OTHER; formal (true): u / vous / Sie, false the informal form; useHistory,
      * useErp, useNotes (true): the conversation, the ERP facts, the internal notes in the question; text (at most 20,000
      * characters): the writer's own text, required for every task except REPLY.

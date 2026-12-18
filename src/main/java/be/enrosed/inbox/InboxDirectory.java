@@ -74,18 +74,25 @@ public class InboxDirectory {
 
     private record Snapshot(long loadedAt, Map<PartyKey, Party> parties, List<Party> ordered,
                             Map<String, PartyKey> byAddress, Map<String, PartyKey> byDomain, String fingerprint,
-                            Map<PartyKey, Extra> extras, List<Norm> norms, Map<PartyKey, List<String>> addresses) {}
+                            Map<PartyKey, Extra> extras, List<Norm> norms, Map<PartyKey, List<String>> addresses,
+                            Set<PartyKey> ownReached) {}
 
     private final EntityManager em;
     private final TransactionSynchronizationRegistry transactions;
+    /* Notices 2026-12-18: our own addresses and domains (ThreadStore.own()) never point to a relation. */
+    private final InboxConfig config;
+    private final com.fasterxml.jackson.databind.ObjectMapper json;
     private final Object lock = new Object();
     private volatile Snapshot snapshot;
     /** Counts the times the snapshot was dropped or replaced: a read that began before the last one keeps nothing. */
     private volatile long changes;
 
-    public InboxDirectory(EntityManager em, TransactionSynchronizationRegistry transactions) {
+    public InboxDirectory(EntityManager em, TransactionSynchronizationRegistry transactions, InboxConfig config,
+                          com.fasterxml.jackson.databind.ObjectMapper json) {
         this.em = em;
         this.transactions = transactions;
+        this.config = config;
+        this.json = json;
     }
 
     /**
@@ -153,6 +160,16 @@ public class InboxDirectory {
      */
     public List<String> addressesOf(PartyKey key) {
         return key == null ? List.of() : current().addresses().getOrDefault(key, List.of());
+    }
+
+    /**
+     * Notices 2026-12-18: whether one of our own addresses or domains (a mailbox, its aliases, anything at an own
+     * domain) stands on this party, in its record, a website login, a remembered address or a remembered domain: before
+     * the fix such an address led to it (the test customer with emre@enrosed.com). Only rows linked to such a party
+     * can have been linked through us; the one-time re-judge (InboxOwnNotices) looks at those only.
+     */
+    public boolean reachedByOwn(PartyKey key) {
+        return key != null && current().ownReached().contains(key);
     }
 
     public Extra extra(PartyKey key) {
@@ -456,9 +473,33 @@ public class InboxDirectory {
                 known.computeIfAbsent(key, ignored -> new LinkedHashSet<>()).add(contact.email);
             }
         }
+        /* Notices 2026-12-18: an address of ours (a mailbox, its aliases, anything at an own domain) and an own domain
+           never lead to a relation, wherever they stand (a test customer with emre@enrosed.com took every notice the ERP
+           sends to itself, by the domain enrosed.com): no lookup by address or domain, no remembered link for them. */
+        Set<String> ownAddresses = new HashSet<>();
+        for (Object[] row : (List<Object[]>) em.createNativeQuery("select email, aliases from inbox_mailbox").getResultList()) {
+            if (row[0] != null) ownAddresses.add(((String) row[0]).strip().toLowerCase(Locale.ROOT));
+            for (String alias : MailAddresses.stringList(json, (String) row[1])) ownAddresses.add(alias.strip().toLowerCase(Locale.ROOT));
+        }
+        Set<String> ownDomains = new HashSet<>(config.ownDomains());
+        java.util.function.Predicate<String> own = address -> {
+            String value = address.strip().toLowerCase(Locale.ROOT);
+            String domain = domainOf(value);
+            return ownAddresses.contains(value) || (domain != null && ownDomains.contains(domain));
+        };
+        /* Which parties one of our own addresses or domains stood on (reachedByOwn), from every source. */
+        Set<PartyKey> ownReached = new HashSet<>();
+        for (Map<String, PartyKey> source : List.of(byAddress, customerAddresses, supplierAddresses, contactAddresses, prospectAddresses)) {
+            for (Map.Entry<String, PartyKey> entry : source.entrySet()) if (own.test(entry.getKey())) ownReached.add(entry.getValue());
+        }
+        for (Map.Entry<String, PartyKey> entry : rememberedDomains.entrySet()) {
+            if (ownDomains.contains(entry.getKey().strip().toLowerCase(Locale.ROOT))) ownReached.add(entry.getValue());
+        }
         for (Map<String, PartyKey> source : List.of(customerAddresses, supplierAddresses, contactAddresses, prospectAddresses)) {
             for (Map.Entry<String, PartyKey> entry : source.entrySet()) byAddress.putIfAbsent(entry.getKey(), entry.getValue());
         }
+        byAddress.keySet().removeIf(own);
+        rememberedDomains.keySet().removeIf(domain -> ownDomains.contains(domain.strip().toLowerCase(Locale.ROOT)));
         /* A company domain counts only when exactly one party has addresses there. */
         Map<String, Set<PartyKey>> owners = new HashMap<>();
         for (Map.Entry<String, PartyKey> entry : byAddress.entrySet()) {
@@ -478,7 +519,7 @@ public class InboxDirectory {
         known.forEach((key, mails) -> addressesByParty.put(key, List.copyOf(mails)));
         return new Snapshot(System.currentTimeMillis(), Map.copyOf(parties), List.copyOf(ordered),
                 Map.copyOf(byAddress), Map.copyOf(byDomain), fingerprint(parties.keySet(), byAddress, byDomain),
-                Map.copyOf(extras), List.copyOf(norms), Map.copyOf(addressesByParty));
+                Map.copyOf(extras), List.copyOf(norms), Map.copyOf(addressesByParty), Set.copyOf(ownReached));
     }
 
     /** A hash of who exists and which address or domain points where; names do not count (they are read live). */
