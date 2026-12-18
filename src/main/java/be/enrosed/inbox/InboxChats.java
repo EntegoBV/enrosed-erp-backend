@@ -11,6 +11,7 @@ import io.quarkus.narayana.jta.QuarkusTransaction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import jakarta.persistence.Query;
 import jakarta.transaction.Transactional;
 import jakarta.ws.rs.BadRequestException;
@@ -23,6 +24,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
@@ -36,6 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -68,6 +71,7 @@ import static be.enrosed.inbox.InboxDtos.Upload;
 @ApplicationScoped
 public class InboxChats {
     private static final Logger LOG = Logger.getLogger(InboxChats.class);
+    private final ChatArchiveUndo archiveUndo = new ChatArchiveUndo();
     static final List<String> PEOPLE = List.of(InboxThreadEntity.CONVERSATION);
     static final List<String> NOTIFICATIONS = List.of(InboxThreadEntity.NOTIFICATION, InboxThreadEntity.INTERNAL);
     private static final int DEFAULT_LIMIT = 40;
@@ -169,8 +173,11 @@ public class InboxChats {
             + " and lower(b.email) = lower(t.counterpart_email)) then 1 else 0 end";
     /** Afgehandeld: someone said so (c) and the other side wrote nothing newer than the mark since (g). */
     private static final String ARCHIVED = "(c.archived_at is not null and (g.in_at is null or g.in_at <= c.archived_at))";
-    /** HQL: conversations with people first, then the newest first. */
-    private static final String ANSWER_ORDER = " order by case when t.kind = 'CONVERSATION' then 0 else 1 end, t.lastMessageAt desc, t.id desc";
+    /** Same precedence as grouped(): a sent copy stays in the timeline but cannot lead the subjects or take a star. */
+    private static final String ANSWER_ORDER = " order by case when t.kind = 'CONVERSATION' then 0"
+            + " when t.kind = 'INTERNAL' and t.lastDirection = 'OUT' and exists (select b.id from InboxMailboxEntity b"
+            + " where b.id = t.mailboxId and lower(b.email) = lower(t.counterpartEmail)) then 2 else 1 end,"
+            + " t.lastMessageAt desc, t.id desc";
     private static final String SHELL = "select m.id, m.threadId, m.mailboxId, m.direction, m.fromName, m.fromEmail, m.toJson,"
             + " m.ccJson, m.sentAt, m.snippet, m.unread, m.hasQuote, m.hasAttachments, m.bodyFetchedAt, m.sentBy,"
             + " m.erpDocumentId, m.translationNl, m.aiSummary, m.subject from InboxMessageEntity m where ";
@@ -736,6 +743,9 @@ public class InboxChats {
         String scopeRule = scopeRule(agg.key());
         boolean toAnswer = agg.open() && !archived
                 && !(SCOPE_NOTIFICATIONS.equals(scope) && SenderRules.NOTIFICATIONS.equals(scopeRule));
+        // [] is authoritative, also during backfill or on an older database without category results.
+        // A missing list would invite clients to treat words in our own ERP notices as customer enquiries.
+        if (InboxThreadEntity.INTERNAL.equals(newest.kind)) sort = ChatSortDtos.RowSort.INTERNAL;
         return new ChatRow(agg.key(), name,
                 found == null ? null : new InboxDtos.Party(found.type(), found.id(), found.name()), person, email, kind,
                 newest.lastMessageAt, newest.lastDirection, newest.subject, newest.snippet,
@@ -2202,10 +2212,11 @@ public class InboxChats {
             inbox.echoRead(tx(() -> {
                 if (!Boolean.TRUE.equals(input.handled())) return inbox.markRead(threads(key, boxIds(me), "t.unread = true", Map.of(), null));
                 /* The read of Afgehandeld, sent a few seconds after the click: a mail that came in since stays unread. */
-                InboxChatEntity chat = InboxChatEntity.findById(key.text());
+                InboxChatEntity chat = InboxChatEntity.findById(key.text(), LockModeType.PESSIMISTIC_WRITE);
                 if (chat == null || chat.archivedAt == null) return List.of();
-                return inbox.markRead(threads(key, boxIds(me), "t.unread = true and (t.lastInboundAt is null or t.lastInboundAt <= :mark)",
-                        Map.of("mark", chat.archivedAt), null));
+                if (input.undoToken() != null && archiveUndo.current(chat, me, input.undoToken(), Instant.now()) == null) return List.of();
+                return inbox.markRead(archiveThreads(key, boxIds(me), "t.unread = true and (t.lastInboundAt is null or t.lastInboundAt <= :mark)",
+                        Map.of("mark", chat.archivedAt)));
             }));
         } else {
             Long target = tx(() -> {
@@ -2232,21 +2243,40 @@ public class InboxChats {
 
     /**
      * Afgehandeld: the chat is handled until the other side writes something newer than what it holds now, and its
-     * conversations that were open or waiting are done (the answer says what they were, for "Ongedaan maken"). Back:
-     * the mark goes, and what restore names is put back where the conversation is still as Afgehandeld left it.
+     * conversations that were open or waiting are done. Undo restores the previous mark of that address, including
+     * one for Meldingen. Explicit Terugzetten clears it.
      */
     public ChatArchived setArchived(ChatArchiveInput input) {
         if (input == null || input.archived() == null) throw new BadRequestException("Geef aan of de chat afgehandeld is.");
         String me = inbox.me();
         Key key = Key.parse(input.key());
-        List<ChatUndo> undo = txOnce(() -> input.archived() ? archive(key, me, input.seenAt()) : restore(key, input.restore(), me));
-        return new ChatArchived(tx(() -> row(key, boxIds(me))), undo);
+        ChatArchiveUndo.Snapshot change = txOnce(() -> {
+            if (input.archived()) return archive(key, me, input.seenAt());
+            restore(key, input, me);
+            return null;
+        });
+        return new ChatArchived(tx(() -> row(key, boxIds(me))), change == null ? List.of() : change.states(),
+                change == null ? null : change.token());
     }
 
-    private List<ChatUndo> archive(Key key, String me, Instant seen) {
+    /** Lock only the affected rows in a stable order. No need to compute the subject order for a state change. */
+    private List<InboxThreadEntity> archiveThreads(Key key, List<Long> boxes, String condition, Map<String, Object> values) {
+        if (boxes.isEmpty()) return List.of();
+        var query = bind(em.createQuery("select t from InboxThreadEntity t where " + of(key) + " and " + condition
+                + " order by t.id", InboxThreadEntity.class), key, boxes);
+        values.forEach(query::setParameter);
+        return query.setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList();
+    }
+
+    private ChatArchiveUndo.Snapshot archive(Key key, String me, Instant seen) {
         List<Long> boxes = boxIds(me);
         if (shape(key, boxes).threads() == 0) throw new NotFoundException("Deze chat bestaat niet (meer).");
-        Instant now = Instant.now();
+        InboxChatEntity chat = InboxChatEntity.findById(key.text(), LockModeType.PESSIMISTIC_WRITE);
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        if (chat == null) {
+            chat = createChat(key, now);
+            em.flush(); // A simultaneous first archive retries via txOnce before touching conversations.
+        }
         /* Afgehandeld lasts until the other side writes something newer than what the chat holds now, so the mark is
            the moment of its newest mail from them (of its newest mail when they never wrote), not this click: a mail
            they sent a minute ago that the sync only brings in after the click must still bring the chat back. It is
@@ -2261,44 +2291,57 @@ public class InboxChats {
            a mail of theirs dated before our reply but synced after the screen showed that reply is still unseen.
            A mark that already stands is never moved back: the chat has one mark for both lists, and what an earlier
            Afgehandeld covered (Meldingen handled before the people chat) stays handled. */
-        boolean unseen = false;
-        if (seen != null && newest[0] != null) {
-            InboxChatEntity before = InboxChatEntity.findById(key.text());
-            Instant cut = seen.isBefore(mark) ? seen : mark;
-            if (before != null && before.archivedAt != null && before.archivedAt.isAfter(cut)) cut = before.archivedAt;
-            unseen = cut.isBefore(mark);
-            mark = cut;
-        }
-        String open = unseen ? "t.state <> 'DONE' and (t.lastInboundAt is null or t.lastInboundAt <= :mark)" : "t.state <> 'DONE'";
+        if (mark == null) throw new NotFoundException("Deze chat bestaat niet (meer).");
+        if (seen != null && newest[0] != null && seen.isBefore(mark)) mark = seen.truncatedTo(ChronoUnit.MICROS);
+        if (chat.archivedAt != null && chat.archivedAt.isAfter(mark)) mark = chat.archivedAt;
+        String token = UUID.randomUUID().toString();
+        String open = "t.state <> 'DONE' and (t.lastInboundAt is null or t.lastInboundAt <= :mark)";
         List<ChatUndo> undo = new ArrayList<>();
-        for (InboxThreadEntity thread : threads(key, boxes, open, unseen ? Map.of("mark", mark) : Map.of(), null)) {
-            undo.add(new ChatUndo(thread.id, thread.state, thread.followUpOn));
-            InboxService.applyState(thread, InboxThreadEntity.DONE, null, me);
+        for (InboxThreadEntity thread : archiveThreads(key, boxes, open, Map.of("mark", mark))) {
+            undo.add(new ChatUndo(thread.id, thread.state, thread.followUpOn, undo.isEmpty() ? token : null));
+            InboxService.applyState(thread, InboxThreadEntity.DONE, null, me, now);
         }
-        InboxChatEntity chat = own(key, now);
-        chat.archivedAt = mark == null ? now : mark;
+        var change = new ChatArchiveUndo.Snapshot(token, me, now, mark, chat.archivedAt, chat.archivedBy, undo);
+        chat.archivedAt = mark;
         chat.archivedBy = me;
         chat.updatedAt = now;
-        return undo;
+        em.flush();
+        archiveUndo.remember(key.text(), change);
+        return change;
     }
 
-    private List<ChatUndo> restore(Key key, List<ChatUndo> restore, String me) {
+    private void restore(Key key, ChatArchiveInput input, String me) {
         List<Long> boxes = boxIds(me);
         mine(key, boxes);
+        InboxChatEntity chat = InboxChatEntity.findById(key.text(), LockModeType.PESSIMISTIC_WRITE);
+        String token = ChatArchiveUndo.token(input);
+        var change = archiveUndo.current(chat, me, token, Instant.now());
+        if (token != null && change == null) {
+            throw new InboxRefusal(410, InboxCodes.UNDO_EXPIRED, "Deze actie kan niet meer ongedaan worden gemaakt.");
+        }
+        List<ChatUndo> restore = change == null ? input.restore() : change.states();
         List<Long> ids = restore == null ? List.of() : restore.stream().filter(Objects::nonNull).map(ChatUndo::threadId).distinct().toList();
         if (!ids.isEmpty()) {
             Map<Long, InboxThreadEntity> ofChat = new HashMap<>();
-            for (InboxThreadEntity thread : threads(key, boxes, "t.id in :ids", Map.of("ids", ids), null)) ofChat.put(thread.id, thread);
+            for (InboxThreadEntity thread : archiveThreads(key, boxes, "t.id in :ids", Map.of("ids", ids))) ofChat.put(thread.id, thread);
             for (ChatUndo item : restore) {
                 InboxThreadEntity thread = item == null ? null : ofChat.get(item.threadId());
                 /* Not of this chat, or it moved on since (a mail came in, someone set it): leave it. */
                 if (thread == null || !InboxThreadEntity.DONE.equals(thread.state)) continue;
+                if (change != null && (!change.at().equals(thread.stateChangedAt) || !me.equals(thread.stateChangedBy)
+                        || (thread.lastInboundAt != null && thread.lastInboundAt.isAfter(change.mark())))) continue;
                 String state = InboxService.state(item.state());
                 if (!InboxThreadEntity.DONE.equals(state)) InboxService.applyState(thread, state, item.followUpOn(), me);
             }
         }
-        back(key);
-        return List.of();
+        if (change == null) {
+            back(key);
+        } else {
+            chat.archivedAt = change.previousAt();
+            chat.archivedBy = change.previousBy();
+            chat.updatedAt = Instant.now();
+        }
+        archiveUndo.forget(key.text());
     }
 
     /** The chat is among the chats again: the mark of Afgehandeld goes. */
@@ -2722,13 +2765,15 @@ public class InboxChats {
     /** What a chat has of its own; made when it is first needed. */
     private static InboxChatEntity own(Key key, Instant now) {
         InboxChatEntity chat = InboxChatEntity.findById(key.text());
-        if (chat == null) {
-            chat = new InboxChatEntity();
-            chat.chatKey = key.text();
-            chat.autoTranslate = false;
-            chat.updatedAt = now;
-            chat.persist();
-        }
+        return chat == null ? createChat(key, now) : chat;
+    }
+
+    private static InboxChatEntity createChat(Key key, Instant now) {
+        InboxChatEntity chat = new InboxChatEntity();
+        chat.chatKey = key.text();
+        chat.autoTranslate = false;
+        chat.updatedAt = now;
+        chat.persist();
         return chat;
     }
 

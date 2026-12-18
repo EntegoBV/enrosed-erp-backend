@@ -13,10 +13,12 @@ public final class ChatSortDtos {
 
     /**
      * ChatRow. tags: as the category lists count this chat, the badge's first; null while the capability is off.
+     * INTERNAL rows always have []: there is no outside customer or supplier to classify.
      * hit: in a sales list, the mail that asked; else null.
      */
     public record RowSort(List<String> tags, SortHit hit) {
         static final RowSort NONE = new RowSort(null, null);
+        static final RowSort INTERNAL = new RowSort(List.of(), null);
     }
 
     public record SortHit(long messageId, String subject, String from, Instant sentAt) {}

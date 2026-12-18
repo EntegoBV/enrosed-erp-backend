@@ -932,11 +932,16 @@ public class InboxService {
 
     /** The one rule for a state set by staff: a follow-up day is kept only while the conversation waits. */
     static void applyState(InboxThreadEntity thread, String state, LocalDate followUpOn, String me) {
+        applyState(thread, state, followUpOn, me, Instant.now());
+    }
+
+    /** One archive stamps its changes together, so its undo can distinguish a later DONE from its own. */
+    static void applyState(InboxThreadEntity thread, String state, LocalDate followUpOn, String me, Instant at) {
         thread.state = state;
         thread.followUpOn = InboxThreadEntity.WAITING.equals(state) ? followUpOn : null;
-        thread.stateChangedAt = Instant.now();
+        thread.stateChangedAt = at;
         thread.stateChangedBy = me;
-        thread.updatedAt = Instant.now();
+        thread.updatedAt = at;
     }
 
     @Transactional

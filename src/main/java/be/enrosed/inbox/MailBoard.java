@@ -68,7 +68,8 @@ public class MailBoard {
         return new Caller(ChatCategoryResource.of(em, me), HiddenSendersResource.of(em, me), billChats, openIds.size(), openIds);
     }
 
-    /** The chats of these kinds in these mailboxes; keys: only these (null: all). */
+    /** Chats with an outside correspondent only, as in MailBills. No INTERNAL text, even in a mixed chat, may
+     * supply a sales question, an answer or a category. Keys: only these (null: all). */
     @SuppressWarnings("unchecked")
     List<Facts> facts(List<Long> boxes, List<String> kinds, Collection<String> keys) {
         if (boxes.isEmpty() || (keys != null && keys.isEmpty())) return List.of();
@@ -91,7 +92,7 @@ public class MailBoard {
                 + " t.last_outbound_at as last_outbound_at, t.ask_at as ask_at, t.topics as topics, t.starred as starred, "
                 + InboxChats.KEY_SQL + " as chat_k, row_number() over (partition by " + InboxChats.KEY_SQL
                 + " order by t.last_message_at desc, t.id desc) as rank_n from inbox_thread t"
-                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds) and " + InboxThreadEntity.SHOWN_SQL + ") x"
+                + " where t.mailbox_id in (:boxes) and t.kind in (:kinds) and t.kind <> 'INTERNAL' and " + InboxThreadEntity.SHOWN_SQL + ") x"
                 + " group by x.chat_k) g join inbox_thread n on n.id = g.newest_id"
                 + " left join inbox_chat c on c.chat_key = g.chat_k"
                 + (keys == null ? "" : " where g.chat_k in (:keys)");
@@ -178,7 +179,7 @@ public class MailBoard {
         params.put("keys", List.copyOf(new HashSet<>(keys)));
         String sql = "select x.chat_k, m.id, m.subject, m.from_name, m.from_email, m.sent_at from (select " + InboxChats.KEY_SQL
                 + " as chat_k, t.ask_message_id as ask_id, t.ask_at as ask_at from inbox_thread t where t.mailbox_id in (:boxes)"
-                + " and t.kind in (:kinds) and " + InboxThreadEntity.SHOWN_SQL + " and t.ask_message_id is not null) x"
+                + " and t.kind in (:kinds) and t.kind <> 'INTERNAL' and " + InboxThreadEntity.SHOWN_SQL + " and t.ask_message_id is not null) x"
                 + " join inbox_message m on m.id = x.ask_id where x.chat_k in (:keys) order by m.sent_at asc";
         Query query = em.createNativeQuery(sql);
         params.forEach(query::setParameter);
@@ -248,9 +249,9 @@ public class MailBoard {
         if (!on() || ids.isEmpty() || boxes.isEmpty()) return Map.of();
         Instant since = Instant.now().minus(MailBills.WINDOW);
         List<Object[]> rows = em.createNativeQuery("select m.id, m.direction, m.ask, m.bill_key, m.sent_at, m.from_email,"
-                        + " t.party_type, t.party_id, t.counterpart_email from inbox_message m join inbox_thread t on t.id = m.thread_id"
+                        + " t.party_type, t.party_id, t.counterpart_email, t.kind from inbox_message m join inbox_thread t on t.id = m.thread_id"
                         + " where m.id in (:ids)").setParameter("ids", List.copyOf(new HashSet<>(ids))).getResultList();
-        List<Object[]> recent = rows.stream().filter(row -> InboxMessageEntity.IN.equals(row[1])
+        List<Object[]> recent = rows.stream().filter(row -> InboxMessageEntity.IN.equals(row[1]) && !InboxThreadEntity.INTERNAL.equals(row[9])
                 && !MailBills.instant(row[4]).isBefore(since)).toList();
         Map<Long, ChatSortDtos.MessageSort> sorts = new HashMap<>();
         for (Object[] row : rows) sorts.put(MailBills.number(row[0]), ChatSortDtos.MessageSort.NOTHING);

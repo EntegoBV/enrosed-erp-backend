@@ -6657,3 +6657,18 @@ linked every one of them to a test customer whose address is emre@enrosed.com. F
 Proof on the stand (checks/onfix, full.sh; second pass checks/onfix2): old jar caabba8e stores the mails, the fixed jar
 re-judges them; same data without the re-judge answers every endpoint byte for byte the same; a second re-judge changes
 nothing; a stale real link (o12, a shared company domain) stays; a big mailbox does not hold a sync up.
+
+## Mail · Afgehandeld and internal notices (2026-12-19)
+
+The address still has one mark. A successful `POST /api/inbox/chat/archive` with `archived=true` returns
+`undoToken` alongside `chat` and `undo`. Echo it when undoing and on the delayed `handled=true` read, including
+when `undo` is empty. The first entry also carries it for clients which echo only the array. Explicit
+Terugzetten has no token and removes the mark. On undo, `ChatArchiveUndo` restores the previous time and
+owner and only those visible conversations that still have this action's state. A newer action, expiry or
+a restart invalidates the token (410 UNDO_EXPIRED). A stale delayed read does nothing. Like ChatBulk, this
+uses the current single backend instance. The undo bar lasts five seconds and the server allows two minutes
+for an in-flight request. Existing clients and servers can be updated independently. No schema change.
+
+`MailBoard` excludes INTERNAL from categories and price questions. The row carries `tags: []` even during
+backfill. A sent copy to the same mailbox stays OUT in the timeline and can be retrieved by thread. When
+there is a notice, the notice leads both the list and the subjects. Leave `own_notices_rejudged_v1` in place.

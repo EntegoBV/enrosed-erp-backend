@@ -88,10 +88,11 @@ public final class ChatDtos {
 
     public record ChatSendResult(ChatRow chat, long threadId, List<ChatMessage> messages) {}
 
-    /** What "Afgehandeld" changed in one conversation, to put back with "Ongedaan maken". */
-    public record ChatUndo(long threadId, String state, LocalDate followUpOn) {}
+    /** The first item carries the token too: earlier clients echo the undo array verbatim. */
+    public record ChatUndo(long threadId, String state, LocalDate followUpOn, String undoToken) {}
 
-    public record ChatArchived(ChatRow chat, List<ChatUndo> undo) {}
+    /** A mark can change without a conversation changing state. The token exists even for undo: []. */
+    public record ChatArchived(ChatRow chat, List<ChatUndo> undo, String undoToken) {}
 
     /** Someone a new chat can start with. */
     public record ChatRecipient(String key, String name, String email, InboxDtos.Party party, String meta,
@@ -116,7 +117,7 @@ public final class ChatDtos {
      * is no longer Afgehandeld, and no conversation in which the other side wrote after the mark (that mail came in
      * after the click and nobody has seen it yet).
      */
-    public record ChatReadInput(String key, Boolean read, Boolean handled) {}
+    public record ChatReadInput(String key, Boolean read, Boolean handled, String undoToken) {}
 
     /**
      * seenAt (optional, with archived true): the newest mail FROM THE OTHER SIDE the app showed of this chat when he
@@ -125,9 +126,10 @@ public final class ChatDtos {
      * it. The mark is then never later than that: a mail from the other side that is newer (synced a moment before the
      * click, not on his screen yet) brings the chat back at once, its conversation is not set done and the read of
      * Afgehandeld never reads it. A mark that already stands is never moved back by it. Without it the mark is what the
-     * server holds, as before.
+     * server holds, as before. On undo, echo undoToken from the answer, even for an empty restore list. Leave
+     * it off for an explicit Terugzetten, which clears the whole mark.
      */
-    public record ChatArchiveInput(String key, Boolean archived, List<ChatUndo> restore, Instant seenAt) {}
+    public record ChatArchiveInput(String key, Boolean archived, List<ChatUndo> restore, Instant seenAt, String undoToken) {}
 
     public record ChatStarInput(String key, Boolean starred) {}
 
