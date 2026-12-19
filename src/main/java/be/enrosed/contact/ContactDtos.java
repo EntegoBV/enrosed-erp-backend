@@ -32,6 +32,8 @@ public final class ContactDtos {
             String message, String sourcePage, Instant privacyAcceptedAt,
             String privacyPolicyVersion, Instant createdAt, Instant updatedAt,
             String notificationStatus, int notificationAttemptCount,
-            String notificationLastError, Instant notificationSentAt
+            String notificationLastError, Instant notificationSentAt,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            be.enrosed.research.CompanyResearch.Hint researchHint
     ) {}
 }

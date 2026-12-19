@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class ContactInquiryService {
     @Inject Event<ContactInquiryReceived> received;
+    @Inject be.enrosed.research.CompanyResearchService research;
 
     private static final Pattern EMAIL = Pattern.compile(
             "^[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+$",
@@ -95,8 +96,9 @@ public class ContactInquiryService {
             }
             query = ContactInquiryEntity.find("status = ?1 order by createdAt desc", status);
         }
-        return query.page(page, size).list().stream()
-                .map(ContactInquiryService::view).toList();
+        var rows = query.page(page, size).list();
+        var hints = research.contactHints(rows);
+        return rows.stream().map(row -> view(row, hints.get(row.id))).toList();
     }
 
     public ContactDtos.View get(long id) {
@@ -120,6 +122,10 @@ public class ContactInquiryService {
     }
 
     static ContactDtos.View view(ContactInquiryEntity row) {
+        return view(row, null);
+    }
+
+    private static ContactDtos.View view(ContactInquiryEntity row, be.enrosed.research.CompanyResearch.Hint hint) {
         ContactNotificationOutboxEntity notification = ContactNotificationOutboxEntity
                 .<ContactNotificationOutboxEntity>find("inquiryId", row.id).firstResult();
         return new ContactDtos.View(row.id, row.reference, row.status.name(), row.language.name(),
@@ -129,7 +135,7 @@ public class ContactInquiryService {
                 notification == null ? "MISSING" : notification.status.name(),
                 notification == null ? 0 : notification.attemptCount,
                 notification == null ? null : notification.lastError,
-                notification == null ? null : notification.sentAt);
+                notification == null ? null : notification.sentAt, hint);
     }
 
     private static void validateSourcePage(String value, Map<String, String> errors) {

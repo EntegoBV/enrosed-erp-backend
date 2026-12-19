@@ -59,6 +59,7 @@ public class LoginRequestService {
     private final ActivityLogService activity;
     private final CurrentActor actor;
     private final Event<LoginRequestReceived> received;
+    @Inject be.enrosed.research.CompanyResearchService research;
     private Clock clock = Clock.systemUTC();
 
     @Inject
@@ -204,7 +205,8 @@ public class LoginRequestService {
         }
         List<CustomerLoginRequestEntity> rows = CustomerLoginRequestEntity
                 .find("status = ?1 order by " + order, status).page(page, size).list();
-        return rows.stream().map(this::view).toList();
+        var hints = research.loginHints(rows);
+        return rows.stream().map(row -> view(row, hints.get(row.id))).toList();
     }
 
     public LoginRequestDtos.Summary summary() {
@@ -408,6 +410,10 @@ public class LoginRequestService {
     // ------------------------------------------------------------------ views
 
     private LoginRequestDtos.LoginRequestView view(CustomerLoginRequestEntity row) {
+        return view(row, null);
+    }
+
+    private LoginRequestDtos.LoginRequestView view(CustomerLoginRequestEntity row, be.enrosed.research.CompanyResearch.Hint hint) {
         List<LoginRequestDtos.LaterSubmission> later = writer.later(row);
         if (later == null) later = List.of();
         long applicants = later.stream()
@@ -424,7 +430,7 @@ public class LoginRequestService {
                 row.salesOrderId, row.salesOrderNumber, row.accountId, row.repeatCount,
                 hasExistingLogin, previouslyRejected, later,
                 applicants >= LoginRequestWriter.MAX_LATER_APPLICANTS,
-                row.createdAt, row.decidedAt, row.decidedBy, row.decisionNote);
+                row.createdAt, row.decidedAt, row.decidedBy, row.decisionNote, hint);
     }
 
     private String companyOrNull(long customerId) {

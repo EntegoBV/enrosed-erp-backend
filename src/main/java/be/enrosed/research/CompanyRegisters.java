@@ -1,0 +1,269 @@
+package be.enrosed.research;
+
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.enterprise.context.ApplicationScoped;
+import org.jboss.logging.Logger;
+
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.math.BigDecimal;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+
+import static be.enrosed.research.CompanyResearch.*;
+
+/** VIES decides only intra-EU VAT validity. Company registers are separate evidence. */
+@ApplicationScoped
+public class CompanyRegisters {
+    private static final Logger LOG = Logger.getLogger(CompanyRegisters.class);
+    private static final String VIES = "https://ec.europa.eu/taxation_customs/vies/rest-api/check-vat-number";
+    private static final String BELGIUM = "KBO via Busibee";
+    private static final String FRANCE = "Annuaire des Entreprises";
+    private static final String GLEIF = "GLEIF · LEI";
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
+            .followRedirects(HttpClient.Redirect.NEVER).build();
+    private final ObjectMapper json;
+    private final Properties activities = new Properties();
+
+    public CompanyRegisters(ObjectMapper mapper) throws IOException {
+        try (var source = CompanyRegisters.class.getResourceAsStream("/research/nace-bel-nl.properties")) {
+            activities.load(new InputStreamReader(source, StandardCharsets.UTF_8));
+        }
+        this.json = mapper.copy().enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
+    }
+
+    Vat check(CompanyInput company) {
+        VatId id = company.vat();
+        if (id.problem() != null) return new Vat(id.problem(), id.number(), null, null, null, "UNKNOWN",
+                id.countryMismatch(), company.fromMessage());
+        Answer answer = answer(id);
+        return new Vat(answer.state(), id.number(), answer.name(), answer.address(), answer.time(),
+                CompanyInput.compare(company.company(), answer.name()), id.countryMismatch(), company.fromMessage());
+    }
+
+    private record Answer(String state, String name, String address, Instant time) {}
+    private final Map<String, Answer> checked = new HashMap<>();
+
+    /** VIES limits simultaneous checks. Coalesce only near-simultaneous calls, comparing each name independently. */
+    private synchronized Answer answer(VatId id) {
+        checked.values().removeIf(previous -> previous.time().isBefore(Instant.now().minusSeconds(20)));
+        if (checked.containsKey(id.number())) return checked.get(id.number());
+        Answer result = lookup(id, false);
+        if (result == null && !Thread.currentThread().isInterrupted()) result = lookup(id, true);
+        if (result == null) return new Answer("UNAVAILABLE", null, null, Instant.now());
+        checked.put(id.number(), result);
+        return result;
+    }
+
+    private Answer lookup(VatId id, boolean retry) {
+        try {
+            HttpRequest.Builder request;
+            if (retry) {
+                String url = "https://ec.europa.eu/taxation_customs/vies/rest-api/ms/" + id.prefix() + "/vat/"
+                        + id.domestic().replace("+", "%2B");
+                request = HttpRequest.newBuilder(URI.create(url)).GET();
+            } else {
+                String body = json.writeValueAsString(Map.of("countryCode", id.prefix(), "vatNumber", id.domestic()));
+                request = HttpRequest.newBuilder(URI.create(VIES)).header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body));
+            }
+            JsonNode reply = send(request, retry ? 12 : 9, 65_536);
+            JsonNode valid = reply.path(retry ? "isValid" : "valid");
+            if (!valid.isBoolean() || reply.path("errorWrappers").size() > 0
+                    || !id.domestic().equals(reply.path("vatNumber").asText())) return null;
+            if (retry) {
+                // isValid=false alone also covers service outages on this endpoint.
+                if (!(valid.booleanValue() ? "VALID" : "INVALID").equals(reply.path("userError").asText())
+                        || !id.domestic().equals(reply.path("originalVatNumber").asText())) return null;
+            } else if (!id.prefix().equals(reply.path("countryCode").asText())) return null;
+            if (!valid.booleanValue()) return new Answer("INVALID", null, null, Instant.now());
+            return new Answer("VALID", field(reply, "name", 220), field(reply, "address", 350), Instant.now());
+        } catch (IOException | RuntimeException failed) {
+            LOG.warnf("Company VAT service unavailable (%s)", failed.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    Filing filing(CompanyInput company, Vat vat) {
+        VatId id = company.vat();
+        if (id.problem() != null) return Filing.none();
+        try {
+            if ("BE".equals(id.prefix())) return belgium(id.domestic());
+            // Only derive a SIREN from a VAT number that VIES has confirmed.
+            if ("FR".equals(id.prefix()) && "VALID".equals(vat.status())) return france(id.domestic().substring(2));
+            if ("VALID".equals(vat.status()) && company.canSearchName() && "MATCH".equals(vat.nameMatch())
+                    && !vat.countryMismatch() && vat.address() != null) return lei(id.prefix(), vat);
+            return Filing.none();
+        } catch (IOException | RuntimeException failed) {
+            LOG.warnf("Company register unavailable (%s)", failed.getClass().getSimpleName());
+            return Filing.unavailable(switch (id.prefix()) {
+                case "BE" -> BELGIUM;
+                case "FR" -> FRANCE;
+                default -> GLEIF;
+            });
+        }
+    }
+
+    private Filing belgium(String number) throws IOException {
+        JsonNode data = get("https://api.busibee.be/enterprises/" + number).path("data");
+        if (!number.equals(data.path("cbe_number").asText())) return Filing.unavailable(BELGIUM);
+        String url = data.path("uri").asText();
+        if (!url.matches("https://busibee\\.be/(en|fr|nl|de)/" + number + "[-a-zA-Z0-9%._]*")) {
+            url = "https://kbopub.economie.fgov.be/kbopub/zoeknummerform.html?nummer=" + number;
+        }
+        String activity = null;
+        for (JsonNode code : data.path("activities")) {
+            if (code.path("is_primary").asBoolean(false)) {
+                String description = field(code, "description", 320);
+                String nace = field(code, "code", 8);
+                if (nace != null) description = activities.getProperty(nace, description);
+                if (description != null) activity = description + (nace == null ? "" : " · NACE-BEL " + nace);
+                break;
+            }
+        }
+        String situation = switch (data.path("status").asText()) {
+            case "active" -> "ACTIVE";
+            case "inactive", "stopped", "ceased" -> "INACTIVE";
+            default -> null;
+        };
+        Registry register = new Registry("FOUND", BELGIUM, url, field(data, "name", 220), situation,
+                activity, date(data, "start_date"));
+        Revenue newest = null;
+        for (JsonNode year : data.path("financials")) {
+            // In particular, never substitute gross_margin, operating_profit or a missing value for turnover.
+            JsonNode turnover = year.path("turnover");
+            String pdf = year.path("uri").asText();
+            if (!pdf.matches("https://cdn\\.busibee\\.be/balance-sheets/[a-zA-Z0-9_-]+\\.pdf")) pdf = url;
+            Revenue amount = Revenue.reported(decimal(turnover.path("value")), turnover.path("currency").asText(),
+                    year(year.path("reporting_year").asText()), "NBB via Busibee", pdf);
+            if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
+        }
+        return new Filing(register, newest);
+    }
+
+    private Filing france(String siren) throws IOException {
+        JsonNode data = get("https://recherche-entreprises.api.gouv.fr/search?q=" + siren + "&per_page=1")
+                .path("results").path(0);
+        if (!siren.equals(data.path("siren").asText())) return Filing.unavailable(FRANCE);
+        String url = "https://annuaire-entreprises.data.gouv.fr/entreprise/" + siren;
+        String code = field(data, "activite_principale", 12);
+        String situation = switch (data.path("etat_administratif").asText()) {
+            case "A" -> "ACTIVE";
+            case "C" -> "INACTIVE";
+            default -> null;
+        };
+        Registry register = new Registry("FOUND", FRANCE, url, field(data, "nom_complet", 220), situation,
+                code == null ? null : "NAF " + code, date(data, "date_creation"));
+        Revenue newest = null;
+        for (var entry : data.path("finances").properties()) {
+            Revenue amount = Revenue.reported(decimal(entry.getValue().path("ca")), "EUR", year(entry.getKey()), FRANCE, url);
+            if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
+        }
+        return new Filing(register, newest);
+    }
+
+    /** GLEIF is useful only for companies with an LEI. Never substitute the date the LEI was issued. */
+    private Filing lei(String prefix, Vat vat) throws IOException {
+        String country = switch (prefix) {
+            case "EL" -> "GR";
+            case "XI" -> "GB";
+            default -> prefix;
+        };
+        String name = URLEncoder.encode(vat.name(), StandardCharsets.UTF_8).replace("+", "%20");
+        JsonNode response = get("https://api.gleif.org/api/v1/lei-records?filter%5Bentity.legalName%5D=" + name
+                + "&filter%5Bentity.legalAddress.country%5D=" + country + "&page%5Bsize%5D=2");
+        if (response.path("meta").path("pagination").path("total").asInt(-1) != 1
+                || response.path("data").size() != 1) return Filing.none();
+        JsonNode entry = response.path("data").path(0);
+        String lei = entry.path("id").asText();
+        JsonNode company = entry.path("attributes").path("entity");
+        String registered = field(company.path("legalName"), "name", 220);
+        JsonNode address = company.path("legalAddress");
+        String postcode = compact(address.path("postalCode").asText(""));
+        // Match the exact legal name, country and postal code locally. Never send the VIES address to GLEIF.
+        if (!lei.matches("[A-Z0-9]{20}") || !"GENERAL".equals(company.path("category").asText())
+                || !"ACTIVE".equals(company.path("status").asText()) || registered == null
+                || !country.equals(address.path("country").asText()) || !compact(vat.name()).equals(compact(registered))
+                || postcode.length() < 4 || !compact(vat.address()).contains(postcode)) return Filing.none();
+        String registeredAs = field(company, "registeredAs", 30);
+        String origin = "https://search.gleif.org/#/record/" + lei;
+        // Timestamps may represent local midnight, e.g. 31 December at 23:00Z in the Netherlands.
+        ZoneId zone = ZoneId.of(switch (country) {
+            case "NL" -> "Europe/Amsterdam";
+            case "IE" -> "Europe/Dublin";
+            case "PT" -> "Europe/Lisbon";
+            case "GB" -> "Europe/London";
+            case "BG", "RO", "LT", "EE", "LV", "FI", "GR", "CY" -> "Europe/Helsinki";
+            default -> "Europe/Brussels";
+        });
+        String created = null;
+        try {
+            LocalDate day = Instant.parse(company.path("creationDate").asText()).atZone(zone).toLocalDate();
+            if (day.getYear() >= 1000 && !day.isAfter(LocalDate.now(zone))) created = day.toString();
+        } catch (java.time.DateTimeException unknown) {
+            // An undated registration can still corroborate a name. The AI may find a sourced creation year.
+        }
+        String source = "NL".equals(country) && registeredAs != null && registeredAs.matches("\\d{8}")
+                ? "GLEIF · KVK " + registeredAs : GLEIF;
+        return new Filing(new Registry("FOUND", source, origin, registered, "ACTIVE", null, created), null);
+    }
+
+    private static String compact(String value) {
+        return value.toUpperCase(Locale.ROOT).replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+
+    private JsonNode get(String url) throws IOException {
+        return send(HttpRequest.newBuilder(URI.create(url)).GET(), 10, 2_000_000);
+    }
+
+    private JsonNode send(HttpRequest.Builder request, long seconds, long bytes) throws IOException {
+        try {
+            HttpResponse<byte[]> response = http.send(request.timeout(Duration.ofSeconds(seconds))
+                    .header("Accept", "application/json").header("User-Agent", "Enrosed-ERP/1.0").build(),
+                    HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), bytes));
+            if (response.statusCode() != 200) throw new IOException("Provider unavailable");
+            return json.readTree(response.body());
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new IOException(stopped);
+        }
+    }
+
+    private static String field(JsonNode parent, String key, int limit) {
+        JsonNode field = parent.path(key);
+        if (!field.isTextual()) return null;
+        String value = field.textValue().replaceAll("[\\p{Cc}\\p{Cf}\\s]+", " ").strip();
+        return value.isBlank() || value.matches("[-.]+|(?i:null|n/a)") || value.length() > limit ? null : value;
+    }
+
+    private static BigDecimal decimal(JsonNode node) {
+        if (node.isNumber()) return node.decimalValue();
+        String text = node.asText();
+        return text.matches("[0-9]{1,16}(?:\\.[0-9]{1,2})?") ? new BigDecimal(text) : null;
+    }
+
+    private static int year(String value) { return value.matches("\\d{4}") ? Integer.parseInt(value) : 0; }
+
+    private static String date(JsonNode data, String key) {
+        try {
+            LocalDate date = LocalDate.parse(data.path(key).asText());
+            return date.getYear() < 1000 || date.isAfter(LocalDate.now()) ? null : date.toString();
+        } catch (java.time.DateTimeException unknown) {
+            return null;
+        }
+    }
+}

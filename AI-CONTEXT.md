@@ -6694,3 +6694,48 @@ for an in-flight request. Existing clients and servers can be updated independen
 `MailBoard` excludes INTERNAL from categories and price questions. The row carries `tags: []` even during
 backfill. A sent copy to the same mailbox stays OUT in the timeline and can be retrieved by thread. When
 there is a notice, the notice leads both the list and the subjects. Leave `own_notices_rejudged_v1` in place.
+
+## Staff company checks (2026-12-19)
+
+After a website login request, contact request, quote or order commits, a
+bounded queue prepares a company check. No wait on the public submission,
+no AI approval, and no changes to application, customer, pricing, VAT,
+messaging or stock. Staff only, admin role, private/no-store. POST
+/api/company-research/{LOGIN|CONTACT|SALE}/{id} reuses a day-old or fresher
+run or starts a check for an open record. GET reads partial or final results.
+Use refresh=true on POST to check again after 30 seconds. Password resets
+and spam are skipped. The original login submission is authoritative.
+Research hints on the staff lists use one cache query per page and never
+start a check. A saved buyer change selects a different set of identifiers.
+
+VIES has the final say only on the EU registration. Timeouts and unsupported
+countries have separate states. A Belgian enterprise number can also match
+the CBE and annual accounts via Busibee, a French VAT identifier confirmed
+by VIES can match the Annuaire des Entreprises. Other EU applicants with a
+matching VIES name and address may have a GLEIF legal entity record. The
+postal code comparison stays local. Only the entity creation date counts,
+never the date an LEI was issued. A registry start year stays labelled as
+such. Dutch NACE-BEL 2025 titles come from Statbel, level 5, with separators
+removed from codes. The property file names the source and licence.
+
+The first Claude call has web search only (up to three searches). The
+second has only the provider's cited excerpts and no tools. The server
+uses verified references, rejects bare generated links and prefers
+reported turnover with year and currency. No estimate, gross margin or
+company score. Only the company name, country and eligible VAT identifier
+from the request go to the search. No contact name field, email, phone,
+message, delivery address, login credentials, sales or pricing. A contact
+message may supply a single explicitly labelled VAT number. No result or
+failure can authorize a transaction or decide whether to grant a login.
+
+The existing ANTHROPIC_API_KEY and ERP_AI_ENABLED switch are shared with
+ERP AI. ENROSED_RESEARCH_ENABLED disables the entire feature. The default
+search model is claude-haiku-5-5. Limits of 15 runs/hour and 60 runs per
+rolling day apply to all subjects together, including refreshes and failed
+attempts. Optional ENROSED_RESEARCH_MODEL, ENROSED_RESEARCH_PER_HOUR and
+ENROSED_RESEARCH_PER_DAY. Add any overrides to .railway/railway.ts before
+applying Railway settings. No new environment variable is required.
+The additive company-research-postgresql.sql migration creates an isolated
+14-day cache. Its unique active key prevents duplicate work on the same
+company during concurrent requests. A restart can leave an interrupted
+run. Opening the request after three minutes reclaims its lease.

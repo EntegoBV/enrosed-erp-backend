@@ -88,6 +88,33 @@ public class ErpAiClient {
         return ask("explain", explainParams(model(), user), TIMEOUT);
     }
 
+    /** A single bounded search over public company sources. No ERP tools or file access. */
+    public com.anthropic.models.messages.Message searchCompany(String searchModel, String system, String identifiers) {
+        if (!available()) throw new AiFailed();
+        var params = com.anthropic.models.messages.MessageCreateParams.builder()
+                .model(searchModel).maxTokens(2600).system(system).addUserMessage(identifiers)
+                .outputConfig(com.anthropic.models.messages.OutputConfig.builder()
+                        .effort(com.anthropic.models.messages.OutputConfig.Effort.LOW).build())
+                .addTool(com.anthropic.models.messages.WebSearchTool20250305.builder().maxUses(3).build())
+                .build();
+        return client().withOptions(options -> options.maxRetries(0)).messages().create(params,
+                RequestOptions.builder().timeout(Duration.ofSeconds(55)).build());
+    }
+
+    /** Only the cited public excerpts are available in this second, tool-free step. */
+    public <T> T companyFacts(String searchModel, String system, String excerpts, Class<T> format) {
+        if (!available()) throw new AiFailed();
+        var params = MessageCreateParams.builder().model(searchModel).maxTokens(1800)
+                .system(system).addUserMessage(excerpts)
+                .outputConfig(StructuredOutputConfig.<T>builder().format(format)
+                        .effort(BetaOutputConfig.Effort.LOW).build()).build();
+        var reply = client().withOptions(options -> options.maxRetries(0)).beta().messages().create(params,
+                RequestOptions.builder().timeout(Duration.ofSeconds(25)).build());
+        if (!BetaStopReason.END_TURN.equals(reply.stopReason().orElse(null))) throw new AiFailed();
+        return reply.content().stream().flatMap(block -> block.text().stream()).map(block -> block.text())
+                .findFirst().orElseThrow(AiFailed::new);
+    }
+
     /** `bytes` and `mediaType` are null without a file; the type is one of PDF, JPEG, PNG, GIF, WEBP, sniffed from the bytes. */
     public Reply<ErpAiPrompts.OrderReading> orderLines(byte[] bytes, String mediaType, String user) {
         return ask("order-lines", orderParams(model(), bytes, mediaType, user), ORDER_TIMEOUT);

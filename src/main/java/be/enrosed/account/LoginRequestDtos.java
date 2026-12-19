@@ -86,7 +86,9 @@ public final class LoginRequestDtos {
             Instant createdAt,
             Instant decidedAt,
             String decidedBy,
-            String decisionNote
+            String decisionNote,
+            @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+            be.enrosed.research.CompanyResearch.Hint researchHint
     ) {}
 
     public record MatchLogin(Long id, String email, String status) {}
