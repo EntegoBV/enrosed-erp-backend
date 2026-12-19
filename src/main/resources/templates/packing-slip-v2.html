@@ -351,7 +351,7 @@
     </td>
     <td class="uf-right">
       <div class="lab">{t.contents}</div>
-      <div class="unit-load">{pallet.cartons} {t.cartons}{#if pallet.quantityText}<br/>{pallet.quantityText}{/if}</div>
+      <div class="unit-load">{pallet.cartons} {#if pallet.cartons == 1}{t.loadPlanCarton}{#else}{t.portalBoxes}{/if}{#if pallet.quantityText}<br/>{pallet.quantityText}{/if}</div>
       <div class="unit-meta">{#if pallet.type}{pallet.type}{/if}{#if pallet.type && pallet.heightCm} · {/if}{#if pallet.heightCm}{pallet.heightCm} cm {t.height}{/if}</div>
     </td>
   </tr></table></div>

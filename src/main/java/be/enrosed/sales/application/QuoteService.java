@@ -206,6 +206,11 @@ public class QuoteService {
     public QuoteDocumentRenderer.Document packingSlip(long orderId,
                                                        SalesPdfOptions requestedOptions,
                                                        be.enrosed.shared.Language requestedLanguage) {
+        return packingSlip(orderId, requestedOptions, requestedLanguage, null);
+    }
+
+    QuoteDocumentRenderer.Document packingSlip(long orderId, SalesPdfOptions requestedOptions,
+                                                be.enrosed.shared.Language requestedLanguage, PalletScans.View picked) {
         SalesPdfOptions options = requestedOptions == null
                 ? SalesPdfOptions.forPackingSlip(false, false) : requestedOptions;
         SalesOrder order = salesOrders.get(orderId);
@@ -243,7 +248,8 @@ public class QuoteService {
         java.util.Map<String, String> text = be.enrosed.shared.DocumentText.of(language);
         String karType = kar ? text.get("karType") : null;
         /* "Zonder pallets": nothing is on a pallet, so every product comes once, in the one list below. */
-        java.util.List<SlipUnit> units = options.packingSlipPlain() ? java.util.List.of() : slipUnits(order, null);
+        java.util.List<SlipUnit> units = picked != null ? scannedUnits(picked)
+                : options.packingSlipPlain() ? java.util.List.of() : slipUnits(order, null);
         for (int i = 0; i < units.size(); i++) {
             SlipUnit unit = units.get(i);
             java.util.List<QuoteDocumentRenderer.PackingItem> items = new java.util.ArrayList<>();
@@ -252,11 +258,18 @@ public class QuoteService {
             Set<String> unitUnits = new HashSet<>();
             be.enrosed.catalog.domain.Packaging unitPackaging = null;
             for (OrderPallet.Item item : unit.items()) {
-                if (unavailable.contains(item.productId())) continue;
+                if (picked == null && unavailable.contains(item.productId())) continue;
                 var product = products.get(item.productId());
                 int per = product.carton() == null ? 1
                         : Math.max(1, product.carton().piecesPerCarton());
-                int pieces = pick(unpicked, item.productId(), item.cartons() * per);
+                int wanted = item.cartons() * per;
+                if (picked != null) {
+                    var line = picked.units().get(i).lines().stream().filter(l -> l.productId() == item.productId()).findFirst().orElseThrow();
+                    wanted = (line.scanned() - line.partials().size()) * line.perCarton()
+                            + line.partials().stream().mapToInt(Integer::intValue).sum();
+                }
+                int pieces = pick(unpicked, item.productId(), wanted);
+                if (picked != null && wanted != pieces) throw new BusinessRuleException("De order is gewijzigd. Controleer de telling opnieuw.");
                 items.add(packingItem(product, item.cartons(), pieces, options, language, titles));
                 assigned.merge(item.productId(), item.cartons(), Integer::sum);
                 unitCartons += item.cartons();
@@ -273,6 +286,9 @@ public class QuoteService {
                     unitCartons, unitPieces, unitQuantity));
         }
         pallets = numbered(pallets, text);
+        if (picked != null && unpicked.values().stream().anyMatch(left -> left > 0)) {
+            throw new BusinessRuleException("De telling is niet meer volledig. Open de scanner opnieuw.");
+        }
 
         /* Lines not (fully) on a pallet: the loose rest. Without any manual
            pallets this simply lists the whole order. */
@@ -326,6 +342,21 @@ public class QuoteService {
 
     /** One pallet or kar the pakbon prints, whatever it comes from. */
     record SlipUnit(String label, String type, Integer heightCm, java.util.List<OrderPallet.Item> items) {}
+
+    /** A separate export from the scanner. No height is implied by a free stack. Keep empty positions during
+     * calculation, then exclude them from the printed pages without renaming the physical pallets. */
+    private List<SlipUnit> scannedUnits(PalletScans.View picked) {
+        List<SlipUnit> result = new ArrayList<>();
+        boolean gaps = picked.units().stream().anyMatch(u -> u.lines().isEmpty());
+        for (var unit : picked.units()) {
+            String label = unit.label();
+            if (gaps && OrderPallet.AUTOMATIC_LABEL.matcher(label).matches()) label += " (scan)";
+            var items = unit.lines().stream().filter(line -> line.scanned() > 0)
+                    .map(line -> new OrderPallet.Item(line.productId(), line.scanned())).toList();
+            result.add(new SlipUnit(label, unit.type(), null, items));
+        }
+        return result;
+    }
 
     /**
      * Where the pakbon's pallets come from, the first that applies (2026-12-10, laadindeling round):

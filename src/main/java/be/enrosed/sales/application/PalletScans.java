@@ -5,6 +5,8 @@ import be.enrosed.catalog.domain.Product;
 import be.enrosed.sales.application.port.out.PalletScanStore;
 import be.enrosed.sales.application.port.out.PalletScanStore.Event;
 import be.enrosed.sales.application.port.out.SalesLoadRecordStore;
+import be.enrosed.sales.application.port.out.QuoteDocumentRenderer;
+import be.enrosed.sales.application.port.out.SalesPdfOptions;
 import be.enrosed.sales.domain.SalesOrderLine;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.NotFoundException;
@@ -15,7 +17,6 @@ import jakarta.transaction.Transactional;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -27,7 +28,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 public class PalletScans {
     public record Input(String requestId, String planId, long round, String action, int position,
-                        long productId, String code, long base, Integer confirmedPieces) {}
+                        long productId, String code, long base, Integer confirmedPieces, boolean free) {}
     public record Line(long productId, String sku, String name, String photoUrl, String outer, String inner, String article,
                        int perCarton, int expected, List<Integer> partials, int scanned, long lastId) {
         Line withCount(int value, long last) {
@@ -37,11 +38,16 @@ public class PalletScans {
             int part = index - (expected - partials.size());
             return part < 0 ? perCarton : partials.get(part);
         }
+        Line quantity(int cartons, List<Integer> partial, int placed, long last) {
+            return new Line(productId, sku, name, photoUrl, outer, inner, article, perCarton, cartons,
+                    List.copyOf(partial), placed, last);
+        }
     }
     public record Unit(int position, String label, String type, List<Line> lines) {}
     public record Last(String action, int position, long productId, int pieces, String by, Instant at) {}
     public record View(long orderId, String number, boolean trolley, String planId, long round, long revision,
-                       boolean changed, String blocked, List<Unit> units, int total, int scanned, int previousScanned, Last last) {}
+                       boolean changed, String blocked, List<Unit> units, int total, int scanned, int previousScanned, Last last,
+                       boolean free, boolean planAvailable, boolean fitsPlan, List<Line> orderLines) {}
 
     @Inject PalletScanStore scans;
     @Inject SalesLoadRecordStore locks;
@@ -58,20 +64,34 @@ public class PalletScans {
         return PalletScanPlan.build(order, quotes.slipUnits(order, byId), byId, orders.keepsExactQuantities(order));
     }
 
-    private List<PalletScanStore.Count> counts(long id, Event last) {
-        return last == null ? List.of() : scans.counts(id, last.round(), last.id());
+    private View snapshot(PalletScanPlan plan, Event last) {
+        Event setup = last == null || last.delta() == 0 ? last
+                : scans.setup(plan.orderId(), last.round(), last.id()).orElse(null);
+        return plan.view(last, last == null ? List.of() : scans.counts(plan.orderId(), last.round(), last.id()), setup);
     }
 
     @Transactional
     public View get(long id) {
         var plan = plan(id);
-        var last = scans.latest(id).orElse(null);
-        return plan.view(last, counts(id, last));
+        return snapshot(plan, scans.latest(id).orElse(null));
+    }
+
+    /** A separate, price-free packing slip of the completed count. Keep the original 3D plan intact. */
+    @Transactional
+    public QuoteDocumentRenderer.Document slip(long id, long revision) {
+        // A correction must fall entirely before or after producing this revision of the document.
+        if (!locks.lockOrder(id)) throw new NotFoundException("Verkooporder", id);
+        var state = get(id);
+        if (state.revision() != revision || state.changed()) throw conflict();
+        if (state.total() <= 0 || state.total() != state.scanned()) {
+            throw new BusinessRuleException("Controleer eerst alle omdozen van de order.");
+        }
+        return quotes.packingSlip(id, SalesPdfOptions.forPackingSlip(false, false, true, true), null, state);
     }
 
     @Transactional
     public View apply(long id, Input input) {
-        if (input == null || input.action() == null || !Set.of("SCAN", "MANUAL", "UNDO", "RESTART").contains(input.action())
+        if (input == null || input.action() == null || !Set.of("SCAN", "MANUAL", "UNDO", "RESTART", "FREE", "PLAN", "NEW").contains(input.action())
                 || input.requestId() == null || input.planId() == null || input.requestId().length() != 36) {
             throw SalesLoadRecords.badRequest("Onvolledige scan. Open de pallet opnieuw.");
         }
@@ -85,48 +105,62 @@ public class PalletScans {
         if (!locks.lockOrder(id)) throw new NotFoundException("Verkooporder", id);
         var plan = plan(id);
         var last = scans.latest(id).orElse(null);
-        var counts = counts(id, last);
-        View current = plan.view(last, counts);
+        View current = snapshot(plan, last);
         var who = actor.current();
         var duplicate = scans.request(id, request).orElse(null);
         if (duplicate != null) {
             if (!duplicate.username().equals(who.username()) || !duplicate.plan().equals(input.planId())
-                    || !duplicate.action().equals(input.action()) || duplicate.position() != input.position()
+                    || !duplicate.action().equals(input.action()) || (duplicate.delta() != 0 && duplicate.position() != input.position())
                     || duplicate.productId() != input.productId() || duplicate.round() != current.round()
                     || !current.planId().equals(input.planId())) throw conflict();
             return current;
         }
         if (current.blocked() != null) throw new BusinessRuleException(current.blocked());
-        if (input.round() != current.round() || !current.planId().equals(input.planId())) throw conflict();
+        if (input.round() != current.round() || !current.planId().equals(input.planId()) || input.free() != current.free()) throw conflict();
         long round = current.round();
+        int position = input.position();
         int pieces = 0;
         int delta = 0;
+        if (current.changed() && !"RESTART".equals(input.action())) throw conflict();
         if ("RESTART".equals(input.action())) {
             if (!current.changed() || input.base() != current.revision() || input.position() != 0 || input.productId() != 0) {
                 throw conflict();
             }
             round++;
+        } else if (Set.of("FREE", "PLAN", "NEW").contains(input.action())) {
+            if (input.productId() != 0 || input.position() != 0 || input.base() != current.revision()) throw conflict();
+            if ("FREE".equals(input.action())) {
+                if (current.free()) throw conflict();
+                position = current.units().stream().filter(u -> u.lines().stream().anyMatch(l -> l.scanned() > 0))
+                        .mapToInt(Unit::position).max().orElse(1);
+            } else if ("PLAN".equals(input.action())) {
+                if (!current.free() || !current.fitsPlan()) throw new BusinessRuleException("De geladen dozen passen niet op de geplande pallets.");
+            } else {
+                if (!current.free() || current.scanned() >= current.total()) throw conflict();
+                if (current.units().getLast().lines().stream().noneMatch(line -> line.scanned() > 0)) {
+                    throw new BusinessRuleException("De laatste laadplaats is nog leeg. Gebruik die eerst.");
+                }
+                position = current.units().size() + 1;
+                if (position > SalesLoadRecords.MAX_UNITS) throw new BusinessRuleException("Het maximum aantal laadplaatsen is bereikt.");
+            }
         } else {
-            if (current.changed()) throw conflict();
             var line = plan.resolve(current, input);
             // Independent products/pallets never block one another. A second device counting the same line
             // must see the latest number first, especially when it is about to confirm a partial carton.
             if (input.base() != line.lastId()) throw conflict();
             delta = "UNDO".equals(input.action()) ? -1 : 1;
             pieces = line.piecesAt(delta == 1 ? line.scanned() : line.scanned() - 1);
+            Last recent = current.last();
+            if (delta < 0 && recent != null && !"UNDO".equals(recent.action())
+                    && recent.position() == position && recent.productId() == input.productId()) pieces = recent.pieces();
+            if (delta < 0 && input.confirmedPieces() != null && input.confirmedPieces() != pieces) throw conflict();
             if (delta > 0 && pieces < line.perCarton() && !Objects.equals(input.confirmedPieces(), pieces)) {
                 throw new BusinessRuleException("Controleer de gedeeltelijke omdoos met " + pieces + " stuks.");
             }
         }
-        Event saved = scans.append(new Event(0, id, request, current.planId(), round, input.action(), input.position(),
+        Event saved = scans.append(new Event(0, id, request, current.planId(), round, input.action(), position,
                 input.productId(), pieces, delta, who.username(), who.displayName(), Instant.now().truncatedTo(ChronoUnit.MILLIS)));
-        if (delta == 0) return plan.view(saved, List.of());
-        var fresh = new ArrayList<>(counts);
-        fresh.removeIf(row -> row.position() == input.position() && row.productId() == input.productId());
-        var line = current.units().get(input.position() - 1).lines().stream()
-                .filter(row -> row.productId() == input.productId()).findFirst().orElseThrow();
-        fresh.add(new PalletScanStore.Count(input.position(), input.productId(), line.scanned() + delta, saved.id()));
-        return plan.view(saved, fresh);
+        return snapshot(plan, saved);
     }
 
     private static BusinessRuleException conflict() {

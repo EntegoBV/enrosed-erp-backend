@@ -23,14 +23,24 @@ public class PalletScanRepository implements PalletScanStore {
                 .getResultList().stream().findFirst().map(row -> event(row, orderId));
     }
 
+    @Override public Optional<Event> setup(long orderId, long round, long through) {
+        return em.createQuery("""
+                from PalletScanEntity s where s.order.id = :id and s.round = :round
+                and s.delta = 0 and s.id <= :through order by s.id desc
+                """, PalletScanEntity.class).setParameter("id", orderId).setParameter("round", round)
+                .setParameter("through", through).setMaxResults(1).getResultList().stream()
+                .findFirst().map(row -> event(row, orderId));
+    }
+
     @Override public List<Count> counts(long orderId, long round, long through) {
         return em.createQuery("""
-                select s.position, s.productId, sum(s.delta), max(s.id)
+                select s.position, s.productId, s.pieces, sum(s.delta), max(s.id)
                 from PalletScanEntity s where s.order.id = :id and s.round = :round and s.id <= :through and s.delta <> 0
-                group by s.position, s.productId
+                group by s.position, s.productId, s.pieces
+                order by s.position, s.productId, max(s.id)
                 """, Object[].class).setParameter("id", orderId).setParameter("round", round).setParameter("through", through)
                 .getResultList().stream().map(r -> new Count((Integer) r[0], (Long) r[1],
-                        Math.toIntExact((Long) r[2]), (Long) r[3])).toList();
+                        (Integer) r[2], Math.toIntExact((Long) r[3]), (Long) r[4])).toList();
     }
 
     @Override public Event append(Event event) {

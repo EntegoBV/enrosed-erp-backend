@@ -6824,13 +6824,21 @@ Staff use GET and POST `/api/sales-orders/{id}/pallet-scan`. GET returns the eff
 from `QuoteService.slipUnits`, a plan identifier, round, totals, progress per unit and product, and the last
 confirmed action. Only order articles are loaded for the scanner. No changes to the packing rule, freight,
 stock, shipment, quote, 3D load record or website order state. Credit notes, loose cartons and partner advances
-have no picking plan. An incomplete layout cannot be marked complete.
+have no picking plan. An incomplete layout offers only free loading, with the full order as its target.
 
 Each SCAN, MANUAL or UNDO changes one carton. The client supplies a fresh requestId (UUID), planId, round,
-position (one-based), productId and the line's lastId as base. SCAN also sends the outer EAN-13 or ITF-14.
+position (one-based), productId, the current free flag and the line's lastId as base. SCAN also sends the outer EAN-13 or ITF-14.
 The server validates the code, the selected unit, capacity and any required confirmedPieces. The same requestId
 is used on a network retry. A change to the same line requires a refresh. Independent lines can progress
 concurrently. RESTART after a plan change requires the latest overall revision as base. Earlier rounds are kept.
+
+FREE keeps all placements and lets staff fill pallets in any order. NEW adds one empty position. PLAN returns
+to the original arrangement only when all actual placements and box contents fit. These actions have a zero
+delta and require the current revision, position 0 and productId 0. In free mode units hold the physical
+contents and orderLines provides the totals, remaining partial cartons and shared lastId per product.
+GET `/api/sales-orders/{id}/pallet-scan/packing-slip?revision=…` renders only a current, complete tally.
+The price-free PDF uses actual quantities per position, including partial boxes. The ordinary packing slip,
+shipping state and 3D layout stay separate.
 
 `sales_pallet_scan` is an append-only event table. The additive, rerunnable migration
 `docs/migrations/2026-12-19/sales-pallet-scan-postgresql.sql` is wired into the production image and migration

@@ -23,7 +23,7 @@ import java.util.Map;
 
 /** The printed units, with the number of sales units in each part-filled carton. No prices or stock mutations. */
 record PalletScanPlan(long orderId, String number, boolean trolley, String key, String blocked,
-                      List<PalletScans.Unit> units, int total) {
+                      List<PalletScans.Unit> units, int total, List<PalletScans.Line> orderLines) {
     private static final BarcodeValidator BARCODES = new BarcodeValidator();
 
     static String gtin(String value) {
@@ -96,6 +96,21 @@ record PalletScanPlan(long orderId, String number, boolean trolley, String key, 
         boolean kar = order.onKar();
         // Only a change to the actual picking instructions invalidates a round. A new price or note does not.
         StringBuilder stamp = new StringBuilder().append(order.id()).append('/').append(order.customerId()).append('/').append(kar);
+        List<PalletScans.Line> ordered = new ArrayList<>();
+        Map<Long, Long> totals = new HashMap<>();
+        for (var unit : layout) for (var item : unit.items()) {
+            if (item.cartons() > 0) totals.merge(item.productId(), (long) item.cartons(), Long::sum);
+        }
+        for (Goods row : goods.values()) {
+            var line = row.assign(row.cartons);
+            row.assigned = 0;
+            ordered.add(line);
+            stamp.append('/').append(line.productId()).append(':').append(line.expected()).append(':')
+                    .append(line.perCarton()).append(':').append(line.partials()).append(':').append(line.outer());
+        }
+        // An incomplete plan must never turn green. Self-loading still accounts for every ordered carton.
+        boolean valid = goods.values().stream().allMatch(g -> totals.getOrDefault(g.product.id(), 0L) == g.cartons);
+        if (!valid) layout = List.of();
         for (var unit : layout) {
             Map<Long, Integer> byProduct = new LinkedHashMap<>();
             for (var item : unit.items()) {
@@ -117,10 +132,8 @@ record PalletScanPlan(long orderId, String number, boolean trolley, String key, 
             }
             units.add(new PalletScans.Unit(position, label, unit.type(), List.copyOf(lines)));
         }
-        if (units.isEmpty()) throw new BusinessRuleException("Er is nog geen laadindeling. Deel de omdozen eerst in bij Levering.");
-        if (goods.values().stream().anyMatch(g -> g.assigned != g.cartons)) throw invalidPlan();
         int total = goods.values().stream().mapToInt(g -> g.cartons).reduce(0, Math::addExact);
-        return new PalletScanPlan(order.id(), order.numberOrConceptLabel(), kar, digest(stamp), blocked, List.copyOf(units), total);
+        return new PalletScanPlan(order.id(), order.numberOrConceptLabel(), kar, digest(stamp), blocked, List.copyOf(units), total, List.copyOf(ordered));
     }
 
     private static BusinessRuleException invalidPlan() {
@@ -137,28 +150,90 @@ record PalletScanPlan(long orderId, String number, boolean trolley, String key, 
 
     private record Slot(int position, long productId) {}
 
-    PalletScans.View view(Event last, List<Count> counts) {
+    /** Actual carton contents travel with the physical pallet, even when a part-filled box is loaded first. */
+    private static final class Picked {
+        int cartons;
+        long last;
+        final List<Integer> partials = new ArrayList<>();
+        void add(Count count, int per) {
+            if (count.cartons() < 0 || count.pieces() < 1 || count.pieces() > per) throw invalidPlan();
+            cartons = Math.addExact(cartons, count.cartons());
+            last = Math.max(last, count.lastId());
+            if (count.pieces() < per) {
+                for (int i = 0; i < count.cartons(); i++) partials.add(count.pieces());
+            }
+        }
+
+        boolean fits(PalletScans.Line line) {
+            if (line == null || cartons > line.expected()) return false;
+            int partial = Math.max(0, cartons - (line.expected() - line.partials().size()));
+            return partials.stream().sorted().toList().equals(line.partials().stream().limit(partial).sorted().toList());
+        }
+    }
+
+    PalletScans.View view(Event last, List<Count> counts, Event setup) {
         boolean changed = last != null && !key.equals(last.plan());
-        Map<Slot, Count> picked = new HashMap<>();
+        boolean free = units.isEmpty() || (!changed && setup != null && ("FREE".equals(setup.action()) || "NEW".equals(setup.action())));
+        int size = free ? (changed || setup == null ? 1 : Math.max(1, setup.position())) : units.size();
+        Map<Long, PalletScans.Line> articles = new LinkedHashMap<>();
+        for (var line : orderLines) articles.put(line.productId(), line);
+        Map<Slot, PalletScans.Line> targets = new HashMap<>();
+        for (var unit : units) for (var line : unit.lines()) targets.put(new Slot(unit.position(), line.productId()), line);
+        Map<Slot, Picked> picked = new LinkedHashMap<>();
+        Map<Long, Picked> across = new HashMap<>();
         int amount = 0;
         for (Count count : counts) {
-            picked.put(new Slot(count.position(), count.productId()), count);
             amount = Math.addExact(amount, count.cartons());
+            if (changed) continue;
+            var article = articles.get(count.productId());
+            if (article == null) throw invalidPlan();
+            var slot = new Slot(count.position(), count.productId());
+            picked.computeIfAbsent(slot, ignored -> new Picked()).add(count, article.perCarton());
+            across.computeIfAbsent(count.productId(), ignored -> new Picked()).add(count, article.perCarton());
+        }
+        boolean fits = !units.isEmpty() && picked.entrySet().stream().allMatch(entry -> entry.getValue().cartons == 0
+                || entry.getValue().fits(targets.get(entry.getKey())));
+        if (!free && !fits) throw invalidPlan();
+
+        List<PalletScans.Line> overview = new ArrayList<>();
+        Map<Integer, List<PalletScans.Line>> loaded = new HashMap<>();
+        if (free) {
+            for (var line : orderLines) {
+                Picked n = across.getOrDefault(line.productId(), new Picked());
+                List<Integer> remaining = new ArrayList<>(line.partials());
+                for (Integer part : n.partials) if (!remaining.remove(part)) throw invalidPlan();
+                if (line.expected() - n.cartons < remaining.size()) throw invalidPlan();
+                overview.add(line.quantity(line.expected(), remaining, n.cartons, n.last));
+            }
+            picked.forEach((slot, n) -> {
+                if (n.cartons == 0) return;
+                if (slot.position() > size) throw invalidPlan();
+                var line = articles.get(slot.productId());
+                loaded.computeIfAbsent(slot.position(), ignored -> new ArrayList<>())
+                        .add(line.quantity(n.cartons, n.partials, n.cartons, n.last));
+            });
         }
         List<PalletScans.Unit> current = new ArrayList<>();
-        for (var unit : units) {
+        for (int index = 1; index <= size; index++) {
+            var unit = index <= units.size() ? units.get(index - 1) : null;
+            String label = unit != null ? unit.label() : (trolley ? "Kar " : "Pallet ") + index;
             List<PalletScans.Line> lines = new ArrayList<>();
-            for (var line : unit.lines()) {
-                Count count = changed ? null : picked.get(new Slot(unit.position(), line.productId()));
-                lines.add(count == null ? line : line.withCount(count.cartons(), count.lastId()));
+            if (free) {
+                lines.addAll(loaded.getOrDefault(index, List.of()));
+                lines.sort(java.util.Comparator.comparingLong(PalletScans.Line::productId));
+            } else {
+                for (var line : unit.lines()) {
+                    Picked n = picked.get(new Slot(index, line.productId()));
+                    lines.add(n == null ? line : line.withCount(n.cartons, n.last));
+                }
             }
-            current.add(new PalletScans.Unit(unit.position(), unit.label(), unit.type(), List.copyOf(lines)));
+            current.add(new PalletScans.Unit(index, label, unit == null ? null : unit.type(), List.copyOf(lines)));
         }
         var recent = last == null || changed || last.delta() == 0 ? null
                 : new PalletScans.Last(last.action(), last.position(), last.productId(), last.pieces(), last.displayName(), last.at());
         return new PalletScans.View(orderId, number, trolley, key, last == null ? 1 : last.round(),
                 last == null ? 0 : last.id(), changed, blocked, List.copyOf(current), total,
-                changed ? 0 : amount, changed ? amount : 0, recent);
+                changed ? 0 : amount, changed ? amount : 0, recent, free, !units.isEmpty(), fits, List.copyOf(overview));
     }
 
     PalletScans.Line resolve(PalletScans.View current, PalletScans.Input input) {
@@ -170,11 +245,9 @@ record PalletScanPlan(long orderId, String number, boolean trolley, String key, 
             if (code == null) throw new BusinessRuleException("Ongeldige omdooscode. Scan opnieuw.");
             var matches = new HashSet<Long>();
             boolean inner = false;
-            for (var unit : current.units()) {
-                for (var line : unit.lines()) {
-                    if (code.equals(line.outer())) matches.add(line.productId());
-                    if (code.equals(line.inner()) || code.equals(line.article())) inner = true;
-                }
+            for (var line : orderLines) {
+                if (code.equals(line.outer())) matches.add(line.productId());
+                if (code.equals(line.inner()) || code.equals(line.article())) inner = true;
             }
             if (matches.isEmpty()) throw new BusinessRuleException(inner
                     ? "Dit is een artikelcode. Scan de omdoos." : "Deze omdoos hoort niet bij deze order.");
@@ -183,6 +256,15 @@ record PalletScanPlan(long orderId, String number, boolean trolley, String key, 
             }
         }
         var result = chosen.lines().stream().filter(line -> line.productId() == productId).findFirst().orElse(null);
+        if (current.free()) {
+            var ordered = current.orderLines().stream().filter(line -> line.productId() == productId).findFirst()
+                    .orElseThrow(() -> new BusinessRuleException("Dit artikel hoort niet bij deze order."));
+            if (!"UNDO".equals(input.action())) {
+                if (ordered.scanned() >= ordered.expected()) throw new BusinessRuleException("Alle omdozen van dit artikel zijn al geteld.");
+                return ordered;
+            }
+            if (result != null) result = result.withCount(result.scanned(), ordered.lastId());
+        }
         if ("UNDO".equals(input.action())) {
             if (result == null || result.scanned() == 0) throw new BusinessRuleException("Er is geen doos om terug te nemen.");
             return result;

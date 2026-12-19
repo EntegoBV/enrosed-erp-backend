@@ -948,6 +948,14 @@ public class SalesOrderResource {
         return palletScans.apply(id, input);
     }
 
+    @GET @Path("/{id}/pallet-scan/packing-slip")
+    @Produces("application/pdf")
+    public Response scannedPackingSlip(@PathParam("id") long id, @QueryParam("revision") long revision) {
+        var pdf = palletScans.slip(id, revision);
+        return Response.ok(pdf.content()).header("Cache-Control", "no-store")
+                .header("Content-Disposition", "inline; filename=pakbon-scan-" + id + ".pdf").build();
+    }
+
     /** 200 with the laadindeling, 204 when none. */
     @GET @Path("/{id}/load-record")
     public Response loadRecord(@PathParam("id") long id) {
