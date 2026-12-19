@@ -691,7 +691,7 @@ public class InboxAi {
         user.append("Today is ").append(LocalDate.now(InboxService.ZONE).format(DAY)).append(".\n");
         user.append("Colleague who writes: ").append(names.displayNameFor(me)).append('\n');
         user.append(block("other_party", tag, otherParty(thread)));
-        String signature = mailbox == null || mailbox.signatureText == null ? "" : mailbox.signatureText.strip();
+        String signature = OutgoingSignature.promptFor(mailbox);
         user.append(block("signature", tag, signature.isEmpty() ? "(none)" : signature));
         InboxErpBrief.Brief brief = ask.erp() ? erpBrief.of(thread, mentioned(thread, rows, notes, null)) : InboxErpBrief.Brief.NONE;
         if (!brief.isEmpty()) user.append(block("erp_brief", tag, brief.text()));
@@ -806,7 +806,7 @@ public class InboxAi {
         user.append("Today is ").append(LocalDate.now(InboxService.ZONE).format(DAY)).append(".\n");
         user.append("Colleague who writes: ").append(names.displayNameFor(me)).append('\n');
         user.append(block("other_party", tag, otherParty(thread)));
-        String signature = mailbox == null || mailbox.signatureText == null ? "" : mailbox.signatureText.strip();
+        String signature = OutgoingSignature.promptFor(mailbox);
         user.append(block("signature", tag, signature.isEmpty() ? "(none)" : signature));
         InboxErpBrief.Brief brief = ask.erp() ? erpBrief.of(thread, mentioned(thread, rows, wish, ask.text())) : InboxErpBrief.Brief.NONE;
         if (!brief.isEmpty()) user.append(block("erp_brief", tag, brief.text()));

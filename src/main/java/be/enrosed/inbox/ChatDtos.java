@@ -152,5 +152,10 @@ public final class ChatDtos {
 
     /** threadId: answer in that conversation; without it a new one. What is absent falls back as chat-api.ts says. */
     public record ChatSendInput(String key, String body, Long threadId, String subject, List<String> to, List<String> cc,
-                                String from, Long mailboxId) {}
+                                String from, Long mailboxId, String mailLanguage) {
+        public ChatSendInput(String key, String body, Long threadId, String subject, List<String> to, List<String> cc,
+                             String from, Long mailboxId) {
+            this(key, body, threadId, subject, to, cc, from, mailboxId, null);
+        }
+    }
 }

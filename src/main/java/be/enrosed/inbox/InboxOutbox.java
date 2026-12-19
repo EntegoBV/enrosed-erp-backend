@@ -253,9 +253,10 @@ public class InboxOutbox {
             body = InboxService.body(input.body(), files);
         }
         String typedSubject = input.subject() != null && !input.subject().isBlank() ? input.subject() : forwardSubject;
-        Planned planned = QuarkusTransaction.requiringNew().call(() -> answer
-                ? new Planned(planAnswer(input, to, cc, bcc, body, quote, signature, who, me), key.text())
-                : new Planned(planStart(input, typedSubject, key, cc, bcc, body, signature, who, me).forwarding(forward), key.text()));
+        SendPlan plan = QuarkusTransaction.requiringNew().call(() -> answer
+                ? planAnswer(input, to, cc, bcc, body, quote, signature, who, me)
+                : planStart(input, typedSubject, key, cc, bcc, body, signature, who, me).forwarding(forward));
+        Planned planned = new Planned(plan.withMailLanguage(input.mailLanguage()), key.text());
         return store(clientId, planned, files, hold, dutch, input.allowDuplicate() != null && input.allowDuplicate(), who, me);
     }
 
@@ -404,7 +405,7 @@ public class InboxOutbox {
                 item.body = ThreadStore.safe(plan.body());
                 item.dutchText = ThreadStore.safe(dutch);
                 item.quote = plan.quote();
-                item.signature = plan.signature();
+                item.signature = plan.storedSignature();
                 item.partyType = plan.partyType();
                 item.partyId = plan.partyId();
                 item.state = HELD;

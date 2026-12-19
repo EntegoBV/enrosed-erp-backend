@@ -30,13 +30,14 @@ public final class OutboxDtos {
     /**
      * One outbox item (be-contract.md 4.2). to, cc, bcc: exactly who gets it, fixed at acceptance. now: the server's
      * clock when the answer was made (count down with sendAt - now); null inside ChatDetail.outbox.
+     * mailLanguage: the optional language kept with a full signature. The signature mode stays a separate field.
      */
     public record OutboxItem(long id, String clientId, String chatKey, Long threadId, Long replyToMessageId,
                              Long forwardOfMessageId, String state, Instant createdAt, Instant sendAt, Instant now,
                              long mailboxId, InboxDtos.Address from, List<InboxDtos.Address> to,
                              List<InboxDtos.Address> cc, List<InboxDtos.Address> bcc, String subject, String body,
                              boolean quote, String signature, List<OutboxFile> files, String sentBy, boolean mine,
-                             Long messageId, Instant sentAt, OutboxError error) {}
+                             Long messageId, Instant sentAt, OutboxError error, String mailLanguage) {}
 
     /** A file of an outbox item: id, fileName, mimeType, sizeBytes. */
     public record OutboxFile(long id, String fileName, String mimeType, long sizeBytes) {}
@@ -47,11 +48,12 @@ public final class OutboxDtos {
     /**
      * The JSON "payload" part of POST /outbox (be-contract.md 4.2). Boxed values are optional; the defaults are the
      * contract's (holdSeconds 10, quote true, signature FULL, forwardFiles true, allowDuplicate false).
+     * mailLanguage: optional two-letter language of the outgoing body, independent of the Dutch reading.
      */
     public record OutboxInput(String clientId, String key, String body, Long threadId, Long replyToMessageId,
                               String subject, List<String> to, List<String> cc, List<String> bcc, String from,
                               Long mailboxId, Integer holdSeconds, Boolean quote, String signature, String dutch,
-                              Long forwardOfMessageId, Boolean forwardFiles, Boolean allowDuplicate) {}
+                              Long forwardOfMessageId, Boolean forwardFiles, Boolean allowDuplicate, String mailLanguage) {}
 
     /** The answer of POST /outbox: the item, its chat's row (null when the chat has no row), repeated. */
     public record OutboxAnswer(OutboxItem item, ChatDtos.ChatRow chat, boolean repeated) {}

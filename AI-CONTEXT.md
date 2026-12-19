@@ -6772,3 +6772,17 @@ run. Opening the request after three minutes reclaims its lease.
   action. It never mails anyone. It checks the receipt again on save. No bulk import on startup.
 - A customer chat with no conversation yet includes the most recent ERP events. A matching sent message hides
   only the one corresponding send event. The history remains intact.
+
+## Mail app signatures (2026-12-19)
+
+New mail and replies from an @enrosed.com or @enrosed.be identity with FULL (also the mobile default)
+use the customer mail template `mail-signature.html` once, above any reply quote. Both telephone rows
+link the icon, name and number. A written sign-off is preserved. Forwards, other senders and the
+explicit NAME and NONE choices retain their existing behaviour. No mailbox settings are overwritten.
+
+`mailLanguage` is optional on outbox and chat sends. SendPlan keeps the selection during a hold as
+`FULL:fr` etc. in the existing eight-character column. Clients still receive the mode and language
+separately. When absent, OutgoingSignature uses the actual outgoing words, the mail answered, the
+conversation, subject, relation, then Dutch. The separate Dutch reference is never used to detect
+the outgoing language. Italian is supported in Mail and links to the English storefront. Run
+OutgoingSignatureCheck, OutboxLanguageCheck and MailSignatureCheck offline on the test class path.

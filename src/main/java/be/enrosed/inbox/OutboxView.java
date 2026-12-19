@@ -133,11 +133,12 @@ public class OutboxView {
         }
         OutboxDtos.OutboxError error = item.errorCode == null || !(FAILED.equals(item.state) || MAYBE_SENT.equals(item.state))
                 ? null : new OutboxDtos.OutboxError(item.errorCode, item.errorMessage, Boolean.TRUE.equals(item.retryable));
+        var signature = SendPlan.readSignature(item.signature);
         return new OutboxDtos.OutboxItem(item.id, item.clientId, place.chatKey(), place.threadId(), item.replyToMessageId,
                 item.forwardOfMessageId, item.state, item.createdAt, item.sendAt, now, item.mailboxId,
                 new InboxDtos.Address(item.fromName, item.fromEmail), addresses(item.toJson), addresses(item.ccJson),
-                addresses(item.bccJson), item.subject == null ? "" : item.subject, item.body, item.quote, item.signature,
-                listed, sentBy(item), item.username.equals(me), item.sentMessageId, item.sentAt, error);
+                addresses(item.bccJson), item.subject == null ? "" : item.subject, item.body, item.quote, signature.mode(),
+                listed, sentBy(item), item.username.equals(me), item.sentMessageId, item.sentAt, error, signature.mailLanguage());
     }
 
     /** The row's mark of an item: its words (the text on one line, else its first file, else its subject). */
@@ -192,9 +193,10 @@ public class OutboxView {
 
     /** The plan an item keeps (be-build.md 7.2 S2): what it was accepted as, ready to compose. */
     SendPlan plan(InboxOutboxEntity item) {
+        var signature = SendPlan.readSignature(item.signature);
         return new SendPlan(item.mailboxId, item.fromEmail, item.fromName, MailAddresses.fromJson(json, item.toJson),
                 MailAddresses.fromJson(json, item.ccJson), MailAddresses.fromJson(json, item.bccJson), item.subject,
-                item.threadId, item.replyToMessageId, item.quote, item.signature, item.body, item.partyType, item.partyId,
-                item.forwardOfMessageId);
+                item.threadId, item.replyToMessageId, item.quote, signature.mode(), item.body, item.partyType, item.partyId,
+                item.forwardOfMessageId, signature.mailLanguage());
     }
 }

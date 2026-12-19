@@ -60,7 +60,7 @@ public class InboxOutboxEntity extends PanacheEntityBase {
     /** The Dutch text written before "Vertaal": the sent mail's translation. */
     @Column(name = "dutch_text", columnDefinition = "text") public String dutchText;
     @Column(name = "quote", nullable = false) public boolean quote;
-    /** FULL, NAME or NONE, as resolved at acceptance. */
+    /** FULL (optionally FULL:fr etc.), NAME or NONE, as resolved at acceptance. See SendPlan.storedSignature(). */
     @Column(name = "signature", nullable = false, length = 8) public String signature;
     @Column(name = "party_type", length = 16) public String partyType;
     @Column(name = "party_id") public Long partyId;

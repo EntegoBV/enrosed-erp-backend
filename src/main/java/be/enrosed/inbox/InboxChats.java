@@ -2807,8 +2807,8 @@ public class InboxChats {
         Key key = Key.parse(input.key());
         InboxService.Outcome outcome = input.threadId() != null
                 ? inbox.answer(input.threadId(), input.to(), input.cc(), input.body(), uploads, null, null,
-                        new InboxService.SenderChoice(input.from()))
-                : inbox.startFromChat(tx(() -> start(key, input, me)), uploads);
+                        new InboxService.SenderChoice(input.from()), input.mailLanguage())
+                : inbox.startFromChat(tx(() -> start(key, input, me)), uploads, input.mailLanguage());
         return tx(() -> {
             InboxThreadEntity thread = inbox.visibleThread(outcome.threadId(), me);
             Map<Long, InboxMailboxEntity> boxById = new HashMap<>();

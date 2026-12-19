@@ -1,5 +1,7 @@
 <div class="signature" lang="{languageCode}" style="margin-top:28px;color:#271c20;font-family:Helvetica,Arial,sans-serif">
+  {#if !omitClosing??}
   <p style="margin:0 0 17px;font-size:15px;line-height:1.55">{t.mailClosing}{#if languageCode != 'de'},{/if}</p>
+  {/if}
   <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;max-width:100%">
     <tr>
       <td width="46" valign="middle" style="width:46px;padding:0 13px 12px 0;border-bottom:1px solid #dcbf86">
@@ -17,22 +19,22 @@
       <td colspan="2" style="padding:9px 0 0">
         <table role="presentation" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse">
           <tr>
-            <td valign="middle" style="padding:4px 10px 4px 1px"><img src="https://enrosed.com/brand/mail/phone.png" width="16" height="16" alt="" style="display:block;border:0"/></td>
-            <td valign="middle" style="padding:3px 12px 3px 0;font-size:13px;line-height:19px;font-weight:bold;color:#651732">Emre</td>
-            <td valign="middle" style="padding:3px 0;font-size:14px;line-height:19px"><a href="tel:+32470024207" style="color:#34272c;text-decoration:none;white-space:nowrap">+32 470 02 42 07</a></td>
+            <td colspan="2" style="padding:0">
+              <a href="tel:+32470024207" style="display:inline-block;padding:3px 0;color:#34272c;font-size:14px;line-height:20px;text-decoration:none;white-space:nowrap"><img src="https://enrosed.com/brand/mail/phone.png" width="16" height="16" alt="" style="border:0;vertical-align:middle;margin:0 10px 0 1px"/><span style="display:inline-block;width:41px;font-size:13px;font-weight:bold;color:#651732">Emre</span> +32 470 02 42 07</a>
+            </td>
           </tr>
           <tr>
-            <td valign="middle" style="padding:4px 10px 4px 1px"><img src="https://enrosed.com/brand/mail/phone.png" width="16" height="16" alt="" style="display:block;border:0"/></td>
-            <td valign="middle" style="padding:3px 12px 3px 0;font-size:13px;line-height:19px;font-weight:bold;color:#651732">Berat</td>
-            <td valign="middle" style="padding:3px 0;font-size:14px;line-height:19px"><a href="tel:+32456547855" style="color:#34272c;text-decoration:none;white-space:nowrap">+32 456 54 78 55</a></td>
+            <td colspan="2" style="padding:0">
+              <a href="tel:+32456547855" style="display:inline-block;padding:3px 0;color:#34272c;font-size:14px;line-height:20px;text-decoration:none;white-space:nowrap"><img src="https://enrosed.com/brand/mail/phone.png" width="16" height="16" alt="" style="border:0;vertical-align:middle;margin:0 10px 0 1px"/><span style="display:inline-block;width:41px;font-size:13px;font-weight:bold;color:#651732">Berat</span> +32 456 54 78 55</a>
+            </td>
           </tr>
           <tr>
             <td valign="middle" style="padding:4px 10px 4px 1px"><img src="https://enrosed.com/brand/mail/mail.png" width="16" height="16" alt="" style="display:block;border:0"/></td>
-            <td colspan="2" valign="middle" style="padding:3px 0;font-size:14px;line-height:19px"><a href="mailto:hello@enrosed.com" style="color:#34272c;text-decoration:none">hello@enrosed.com</a></td>
+            <td valign="middle" style="padding:3px 0;font-size:14px;line-height:19px"><a href="mailto:hello@enrosed.com" style="color:#34272c;text-decoration:none">hello@enrosed.com</a></td>
           </tr>
           <tr>
             <td valign="middle" style="padding:4px 10px 4px 1px"><img src="https://enrosed.com/brand/mail/globe.png" width="16" height="16" alt="" style="display:block;border:0"/></td>
-            <td colspan="2" valign="middle" style="padding:3px 0;font-size:14px;line-height:19px"><a href="{websiteUrl}" style="color:#711b39;text-decoration:none;font-weight:bold">enrosed.com</a></td>
+            <td valign="middle" style="padding:3px 0;font-size:14px;line-height:19px"><a href="{websiteUrl}" style="color:#711b39;text-decoration:none;font-weight:bold">enrosed.com</a></td>
           </tr>
         </table>
       </td>

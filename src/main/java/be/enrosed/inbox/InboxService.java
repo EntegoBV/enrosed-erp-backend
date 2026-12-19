@@ -64,6 +64,7 @@ public class InboxService {
     @Inject CurrentActor actor;
     @Inject AdminIdentityProvider names;
     @Inject InboxDirectory directory;
+    @Inject OutgoingSignature signatures;
     @Inject ThreadStore store;
     @Inject InboxProviders providers;
     @Inject Instance<ActivityLogService> activity;
@@ -1173,7 +1174,7 @@ public class InboxService {
     public ThreadDetail reply(long id, ReplyInput input, List<Upload> uploads) {
         if (input == null) throw new BadRequestException("Er ontbreekt een bericht.");
         String me = me();
-        Outcome outcome = answer(id, input.to(), input.cc(), input.body(), uploads, input.state(), input.followUpOn(), null);
+        Outcome outcome = answer(id, input.to(), input.cc(), input.body(), uploads, input.state(), input.followUpOn(), null, null);
         return QuarkusTransaction.requiringNew().call(() -> buildDetail(outcome.threadId(), me));
     }
 
@@ -1183,10 +1184,10 @@ public class InboxService {
      * leave the recipients out for the conversation's own, and sends as one of the mailbox's identities. Whoever names
      * the To gets exactly the copies named with it: the conversation's own copies only go along when nobody chose.
      * Round 9: planned, composed and delivered in one go (planAnswer, compose, deliver), so this is the mail it always
-     * sent: the conversation's newest mail answered and quoted, the mailbox's full signature, no blind copy.
+     * sent: the conversation's newest mail answered and quoted, the full signature for the sender, no blind copy.
      */
     Outcome answer(long id, List<String> toTyped, List<String> ccTyped, String bodyTyped, List<Upload> uploads,
-                   String stateTyped, LocalDate followUpOn, SenderChoice choice) {
+                   String stateTyped, LocalDate followUpOn, SenderChoice choice, String mailLanguage) {
         String me = me();
         ActorRef who = actor.current();
         boolean chat = choice != null;
@@ -1198,7 +1199,8 @@ public class InboxService {
         String requested = stateTyped == null ? InboxThreadEntity.WAITING : state(stateTyped);
         record Prepared(InboxMailboxEntity mailbox, RemoteMail.Outgoing mail, String subject) {}
         Prepared prepared = QuarkusTransaction.requiringNew().call(() -> {
-            SendPlan plan = planAnswer(id, null, to, cc, List.of(), choice, who, me, body, true, SendPlan.FULL);
+            SendPlan plan = planAnswer(id, null, to, cc, List.of(), choice, who, me, body, true, SendPlan.FULL)
+                    .withMailLanguage(mailLanguage);
             InboxMailboxEntity mailbox = InboxMailboxEntity.findById(plan.mailboxId());
             return new Prepared(mailbox, compose(plan, mailbox, files, null), plan.subject());
         });
@@ -1293,7 +1295,7 @@ public class InboxService {
 
     /**
      * Round 9 (be-build.md 7.2 S2): the mail a plan comes to. It reads the mail answered as it is stored now (the
-     * quote, In-Reply-To, References) and uses the mailbox's signature text as it is now. A plan that answers a mail
+     * quote, In-Reply-To, References) and renders the signature for the selected sender. A plan that answers a mail
      * needs a transaction; a new conversation reads nothing. messageId: the Message-ID it leaves with (the outbox's);
      * null: the mail library makes one up, as for every mail before round 9. The plan's names of the recipients are for
      * the screen only: the addresses leave without them, as they always did.
@@ -1302,19 +1304,28 @@ public class InboxService {
         InboxThreadEntity thread = plan.threadId() == null ? null : InboxThreadEntity.findById(plan.threadId());
         InboxMessageEntity answered = plan.replyToMessageId() == null ? null
                 : InboxMessageEntity.findById(plan.replyToMessageId());
-        String signature = signatureText(plan, mailbox);
-        boolean quoted = plan.quote() && answered != null;
-        String text = textBody(plan.body(), signature) + (quoted ? "\n\n" + quoteText(answered) : "");
-        String html = htmlBody(plan.body(), signature) + (quoted ? quoteHtml(answered) : "");
+        InboxMessageEntity passed = plan.forwardOfMessageId() == null ? null
+                : InboxMessageEntity.findById(plan.forwardOfMessageId());
+        return composeResolved(plan, mailbox, files, messageId, thread, answered, passed);
+    }
+
+    /** Both the outbox and direct sends use the same signed text above the optional quote. */
+    RemoteMail.Outgoing composeResolved(SendPlan plan, InboxMailboxEntity mailbox, List<RemoteMail.File> files,
+                                        String messageId, InboxThreadEntity thread, InboxMessageEntity answered,
+                                        InboxMessageEntity passed) {
+        var signature = signatures.forMail(plan, mailbox, thread, answered);
+        String text = textBody(plan.body(), signature.text());
+        String html = "<div dir=\"ltr\">" + MailHtml.paragraphs(plan.body()) + signature.html() + "</div>";
         if (plan.forwardOfMessageId() != null) {
-            /* Round 9 (S10): a forward carries the mail it passes on, whole, under the note and the signature. */
-            InboxMessageEntity passed = InboxMessageEntity.findById(plan.forwardOfMessageId());
             if (passed == null || passed.bodyFetchedAt == null) {
                 throw refused(InboxCodes.NOT_SENT, "Het bericht dat je doorstuurt bestaat niet meer.");
             }
-            String note = textBody(plan.body(), signature).strip();
+            String note = text.strip();
             text = (note.isEmpty() ? "" : note + "\n\n") + forwardText(passed);
-            html = htmlBody(plan.body(), signature) + forwardHtml(passed);
+            html += forwardHtml(passed);
+        } else if (plan.quote() && answered != null) {
+            text += "\n\n" + quoteText(answered);
+            html += quoteHtml(answered);
         }
         String references = answered == null ? null : (nullToEmpty(answered.referencesHeader) + " "
                 + nullToEmpty(answered.rfcMessageId)).strip();
@@ -1403,7 +1414,7 @@ public class InboxService {
     record ChatStart(Long mailboxId, Long chatMailboxId, String from, String wroteTo, List<String> to, String fallbackTo,
                      List<String> cc, String subject, String body, InboxDirectory.Party party) {}
 
-    Outcome startFromChat(ChatStart request, List<Upload> uploads) {
+    Outcome startFromChat(ChatStart request, List<Upload> uploads, String mailLanguage) {
         String me = me();
         ActorRef who = actor.current();
         List<RemoteMail.Address> to = startRecipients(request);
@@ -1413,7 +1424,8 @@ public class InboxService {
         String subject = subject(request.subject());
         record Chosen(InboxMailboxEntity mailbox, SendPlan plan) {}
         Chosen chosen = QuarkusTransaction.requiringNew().call(() -> {
-            SendPlan plan = planStart(request, to, cc, List.of(), subject, body, who, me, SendPlan.FULL);
+            SendPlan plan = planStart(request, to, cc, List.of(), subject, body, who, me, SendPlan.FULL)
+                    .withMailLanguage(mailLanguage);
             return new Chosen(InboxMailboxEntity.findById(plan.mailboxId()), plan);
         });
         return start(chosen.plan(), chosen.mailbox(), files, request.party(), me);
@@ -1918,14 +1930,6 @@ public class InboxService {
         StringBuilder text = new StringBuilder(body);
         if (signature != null && !signature.isBlank()) text.append("\n\n").append(signature.strip());
         return text.toString();
-    }
-
-    private static String htmlBody(String body, String signature) {
-        StringBuilder html = new StringBuilder("<div dir=\"ltr\">").append(MailHtml.paragraphs(body));
-        if (signature != null && !signature.isBlank()) {
-            html.append("<div class=\"signature\">").append(MailHtml.paragraphs(signature)).append("</div>");
-        }
-        return html.append("</div>").toString();
     }
 
     private static String attribution(InboxMessageEntity quoted) {
