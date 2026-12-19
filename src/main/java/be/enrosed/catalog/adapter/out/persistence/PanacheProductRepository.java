@@ -73,6 +73,12 @@ public class PanacheProductRepository implements ProductRepository {
     }
 
     @Override
+    public List<Product> byCartonCode(String code, String alternate) {
+        return dao.list("active = true and (barcodeOuter in (?1, ?2) or barcodeInner in (?1, ?2))", code, alternate)
+                .stream().map(CatalogMapper::toDomain).toList();
+    }
+
+    @Override
     public Optional<Product> findByPublicHandle(String publicHandle) {
         return dao.find("publicHandle", publicHandle).firstResultOptional().map(CatalogMapper::toDomain);
     }

@@ -47,7 +47,9 @@ public class PalletScans {
     public record Last(String action, int position, long productId, int pieces, String by, Instant at) {}
     public record View(long orderId, String number, boolean trolley, String planId, long round, long revision,
                        boolean changed, String blocked, List<Unit> units, int total, int scanned, int previousScanned, Last last,
-                       boolean free, boolean planAvailable, boolean fitsPlan, List<Line> orderLines) {}
+                       boolean free, boolean planAvailable, boolean fitsPlan, List<Line> orderLines,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                       PickSessions.Info session) {}
 
     @Inject PalletScanStore scans;
     @Inject SalesLoadRecordStore locks;
@@ -165,5 +167,29 @@ public class PalletScans {
 
     private static BusinessRuleException conflict() {
         return new BusinessRuleException("De scanstand of laadindeling is gewijzigd. Controleer de nieuwste aantallen.");
+    }
+
+    /** Record the initial physical contents in the same transaction as the new sales draft.
+     * The session retains each individual scan. One entry per product and pallet avoids re-pricing each box. */
+    @Transactional(Transactional.TxType.MANDATORY)
+    void adopt(long id, List<Unit> loaded) {
+        if (scans.latest(id).isPresent()) throw conflict();
+        var plan = plan(id);
+        if (plan.blocked() != null || plan.units().size() != loaded.size()) throw conflict();
+        var who = actor.current();
+        var at = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+        for (int i = 0; i < loaded.size(); i++) {
+            var actual = loaded.get(i).lines();
+            var planned = plan.units().get(i);
+            if (actual.size() != planned.lines().size()) throw conflict();
+            for (Line row : actual) {
+                var target = planned.lines().stream().filter(p -> p.productId() == row.productId()).findFirst().orElseThrow(PalletScans::conflict);
+                if (target.expected() != row.scanned() || target.perCarton() != row.perCarton() || !target.partials().isEmpty()) {
+                    throw new BusinessRuleException("De order zou andere aantallen krijgen. De scansessie blijft ongewijzigd.");
+                }
+                scans.append(new Event(0, id, UUID.randomUUID().toString(), plan.key(), 1, "PICK", planned.position(),
+                        row.productId(), row.perCarton(), row.scanned(), who.username(), who.displayName(), at));
+            }
+        }
     }
 }

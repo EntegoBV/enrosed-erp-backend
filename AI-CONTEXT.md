@@ -6844,3 +6844,19 @@ shipping state and 3D layout stay separate.
 `docs/migrations/2026-12-19/sales-pallet-scan-postgresql.sql` is wired into the production image and migration
 runner. The order row is locked via the same read-only lock as the load record. Run `PalletScanCheck` on
 the test classpath for label, assignment and changed-layout checks.
+
+### Saved sessions before an order exists
+
+The staff-only `/api/sales-orders/pick-sessions` list contains saved sessions. GET and POST on
+`/{uuid}` return a scanner view with session metadata and no target quantity. START uses a client UUID.
+SCAN resolves the active catalogue by outer GTIN. GET `/article?sku=…` looks up a damaged label before a
+confirmed MANUAL. Each operation carries a requestId and the current session revision as base. NEW, UNDO,
+NAME, ARCHIVE and RESTORE retain the same session. `sales_pick_session` holds the current pallet contents,
+and `sales_pick_change` holds the journal. Both are created by the pallet scan migration.
+
+Only ORDER turns those full cartons into a draft. It takes the selected customerId and optionally a
+targetOrderId for an empty direct concept from that customer. The transaction locks the session, checks
+current packaging, saves through the normal sales service and transfers actual placements into the
+order scan journal. A linked session remains read-only. The ordinary order and freight policy applies to
+that new order. No inventory posting, signature or shipment takes place. Run `PickSessionCheck` on the test
+classpath for the standalone counter and retry checks.

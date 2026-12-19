@@ -20,4 +20,37 @@ create table if not exists sales_pallet_scan (
 );
 create index if not exists idx_pallet_scan_latest on sales_pallet_scan (order_id, id);
 create index if not exists idx_pallet_scan_round on sales_pallet_scan (order_id, scan_round, unit_no, product_id);
+
+-- A saved count can exist before a customer or sales order is known. Its history survives order deletion.
+create table if not exists sales_pick_session (
+    id varchar(36) primary key,
+    title varchar(96) not null,
+    updated_by varchar(200) not null,
+    updated_at timestamp(6) with time zone not null,
+    revision bigint not null,
+    scanned integer not null,
+    pieces integer not null,
+    positions integer not null,
+    archived boolean not null,
+    linked_order_id bigint,
+    linked_number varchar(200),
+    customer_id bigint,
+    customer_name text,
+    payload text not null,
+    constraint uq_pick_order unique (linked_order_id)
+);
+create index if not exists idx_pick_recent on sales_pick_session (updated_at desc);
+create table if not exists sales_pick_change (
+    request_id varchar(36) primary key,
+    session_id varchar(36) not null references sales_pick_session(id) on delete cascade,
+    action varchar(12) not null,
+    revision bigint not null,
+    unit_no integer not null,
+    product_id bigint not null,
+    pieces integer not null,
+    code varchar(14),
+    username varchar(100) not null,
+    recorded_at timestamp(6) with time zone not null,
+    constraint uq_pick_change unique (session_id, revision)
+);
 commit;

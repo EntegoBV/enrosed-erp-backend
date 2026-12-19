@@ -50,6 +50,13 @@ public interface ProductRepository {
         save(current.withPurchaseMirror(mirror));
     }
     Optional<Product> findBySku(String sku);
+
+    /** Match both representations of a GTIN, including a zero-padded EAN. Never pick an arbitrary match. */
+    default List<Product> byCartonCode(String code, String alternate) {
+        return findAll().stream().filter(Product::active).filter(p -> p.barcodes() != null
+                && (code.equals(p.barcodes().outer()) || alternate.equals(p.barcodes().outer())
+                || code.equals(p.barcodes().inner()) || alternate.equals(p.barcodes().inner()))).toList();
+    }
     Optional<Product> findByPublicHandle(String publicHandle);
     Product save(Product product);
 

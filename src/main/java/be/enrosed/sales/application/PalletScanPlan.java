@@ -68,6 +68,15 @@ record PalletScanPlan(long orderId, String number, boolean trolley, String key, 
         }
     }
 
+    static PalletScans.Line fullCarton(Product product) {
+        if (!product.active() || product.carton() == null || product.carton().piecesPerCarton() <= 0) {
+            throw new BusinessRuleException("Controleer of het artikel actief is en de inhoud van de omdoos is ingevuld.");
+        }
+        var goods = new Goods(product);
+        goods.add(goods.per);
+        return goods.assign(1);
+    }
+
     static void eligible(SalesOrder order) {
         if (order.isCreditNote() || order.isPartnerAdvance() || order.loadMode() != LoadMode.PALLETS) {
             throw new BusinessRuleException("Dit document heeft geen pallets of karren om te scannen.");
@@ -233,7 +242,7 @@ record PalletScanPlan(long orderId, String number, boolean trolley, String key, 
                 : new PalletScans.Last(last.action(), last.position(), last.productId(), last.pieces(), last.displayName(), last.at());
         return new PalletScans.View(orderId, number, trolley, key, last == null ? 1 : last.round(),
                 last == null ? 0 : last.id(), changed, blocked, List.copyOf(current), total,
-                changed ? 0 : amount, changed ? amount : 0, recent, free, !units.isEmpty(), fits, List.copyOf(overview));
+                changed ? 0 : amount, changed ? amount : 0, recent, free, !units.isEmpty(), fits, List.copyOf(overview), null);
     }
 
     PalletScans.Line resolve(PalletScans.View current, PalletScans.Input input) {
