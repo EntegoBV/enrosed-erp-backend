@@ -8,6 +8,7 @@ import be.enrosed.inbox.MailAddresses;
 import be.enrosed.inbox.MailCharset;
 import be.enrosed.inbox.MailProvider;
 import be.enrosed.inbox.RemoteMail;
+import be.enrosed.inbox.SalesMailArchive;
 import be.enrosed.inbox.SyncBackoff;
 import be.enrosed.inbox.ThreadStore;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -417,6 +418,7 @@ public class GmailProvider implements MailProvider {
     /** Someone opened a conversation whose bodies were never read: one read, with a person's short patience. */
     @Override
     public RemoteMail.Thread loadThread(InboxMailboxEntity mailbox, String threadRemoteId) {
+        if (SalesMailArchive.local(threadRemoteId)) return null;
         return fetchThread(mailbox, threadRemoteId, true, GmailClient.Caller.PERSON);
     }
 
@@ -539,6 +541,7 @@ public class GmailProvider implements MailProvider {
      */
     @Override
     public byte[] attachment(InboxMailboxEntity mailbox, String messageRemoteId, InboxAttachmentEntity attachment) {
+        if (SalesMailArchive.local(messageRemoteId)) return SalesMailArchive.file(mailbox.id, messageRemoteId, attachment.id);
         return partBytes(mailbox, messageRemoteId, attachment.partId, null, GmailClient.Caller.PERSON);
     }
 
@@ -547,6 +550,7 @@ public class GmailProvider implements MailProvider {
      * patience instead of a person's; the same minute's memory of the part list.
      */
     public byte[] attachmentInBackground(InboxMailboxEntity mailbox, String messageRemoteId, InboxAttachmentEntity attachment) {
+        if (SalesMailArchive.local(messageRemoteId)) return SalesMailArchive.file(mailbox.id, messageRemoteId, attachment.id);
         return partBytes(mailbox, messageRemoteId, attachment.partId, null, GmailClient.Caller.TICK);
     }
 
@@ -791,6 +795,7 @@ public class GmailProvider implements MailProvider {
     /** The same labels twice change nothing, so this call may be tried again when Google asks to wait. */
     @Override
     public void modifyLabels(InboxMailboxEntity mailbox, String threadRemoteId, List<String> add, List<String> remove) {
+        if (SalesMailArchive.local(threadRemoteId)) return;
         Map<String, Object> body = new HashMap<>();
         body.put("addLabelIds", add);
         body.put("removeLabelIds", remove);
@@ -801,6 +806,8 @@ public class GmailProvider implements MailProvider {
     /** users.messages.batchModify, a thousand mails a call (Gmail's limit); like the labels of a thread, safe to repeat. */
     @Override
     public void modifyMessageLabels(InboxMailboxEntity mailbox, List<String> messageRemoteIds, List<String> add, List<String> remove) {
+        // A bulk operation can include both Gmail messages and local ERP copies.
+        messageRemoteIds = messageRemoteIds.stream().filter(id -> !SalesMailArchive.local(id)).toList();
         for (int start = 0; start < messageRemoteIds.size(); start += BATCH_MODIFY) {
             Map<String, Object> body = new HashMap<>();
             body.put("ids", messageRemoteIds.subList(start, Math.min(messageRemoteIds.size(), start + BATCH_MODIFY)));

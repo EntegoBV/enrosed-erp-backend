@@ -34,4 +34,10 @@ public interface MailboxRoute {
      *                 never sends anything out, may take the mail.
      */
     boolean send(Outgoing mail, boolean testMode);
+
+    /**
+     * The external transport accepted this exact customer mail. Store its copy in Mail without sending anything.
+     * messageId is the provider's RFC Message-ID when available. Never called for mock mail or internal copies.
+     */
+    void recordSent(Outgoing mail, String from, String messageId);
 }

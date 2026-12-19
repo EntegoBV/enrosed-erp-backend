@@ -131,9 +131,9 @@ public class InboxMoments {
             }
             List<Moment> ordered = new ArrayList<>(found.values());
             /* A document the ERP sent through this mailbox stands here as the mail itself: no card beside it. */
-            Set<Long> mailed = new java.util.HashSet<>();
-            for (InboxMessageEntity mail : mails) if (mail.erpDocumentId != null) mailed.add(mail.erpDocumentId);
-            ordered.removeIf(moment -> "SENT".equals(moment.kind()) && moment.documentId() != null && mailed.contains(moment.documentId()));
+            for (InboxMessageEntity mail : mails) {
+                if (mail.erpDocumentId != null) omitMatchingSend(ordered, mail.erpDocumentId, mail.sentAt);
+            }
             ordered.sort(Comparator.comparing(Moment::at).thenComparing(Moment::key));
             if (ordered.size() > THREAD_LIMIT) ordered = new ArrayList<>(ordered.subList(ordered.size() - THREAD_LIMIT, ordered.size()));
             return priced(ordered);
@@ -141,6 +141,14 @@ public class InboxMoments {
             LOG.warnf("Inbox: ERP-momenten van gesprek %d niet gelezen (%s)", thread.id, failure.getClass().getSimpleName());
             return List.of();
         }
+    }
+
+    /** One accepted mail can account for one history entry, including the time taken by the separate team copy. */
+    static void omitMatchingSend(List<Moment> moments, Long document, Instant sentAt) {
+        moments.stream().filter(m -> "SENT".equals(m.kind()) && document.equals(m.documentId()))
+                .min(Comparator.comparing(m -> Duration.between(m.at(), sentAt).abs()))
+                .filter(m -> Duration.between(m.at(), sentAt).abs().compareTo(Duration.ofMinutes(2)) <= 0)
+                .ifPresent(moments::remove);
     }
 
     /** Document numbers the conversation names in its subject or in the start of a mail. */
@@ -288,7 +296,7 @@ public class InboxMoments {
         return out;
     }
 
-    private static Instant instant(Object value) {
+    static Instant instant(Object value) {
         if (value instanceof Instant instant) return instant;
         if (value instanceof OffsetDateTime offset) return offset.toInstant();
         if (value instanceof ZonedDateTime zoned) return zoned.toInstant();

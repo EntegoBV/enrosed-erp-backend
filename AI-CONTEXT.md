@@ -6753,3 +6753,22 @@ The additive company-research-postgresql.sql migration creates an isolated
 14-day cache. Its unique active key prevents duplicate work on the same
 company during concurrent requests. A restart can leave an interrupted
 run. Opening the request after three minutes reclaims its lease.
+
+## Customer document mail in chats (2026-12-19)
+
+- The choice in Mail → Mailboxen still selects the delivery route. After a successful Brevo or SMTP send,
+  SmtpQuoteMailer calls MailboxRoute.recordSent with the exact customer message and any PDF. Gmail and the
+  example mailbox already keep their own sent mail. A preview, failed send, mock, manual status, internal copy
+  or login invitation never goes through this archive.
+- SalesMailArchive stores each send in the shared Gmail mailbox associated with the sales copy or sender,
+  or the sole team mailbox. No private mailbox is used. It links the outgoing conversation to the document's
+  customer. The internal team copy stays separate. Each local thread and message has an erp- id, outside
+  Gmail's id space. Never pass those ids to Gmail. Replies use the real RFC Message-ID when available.
+  The original attachment is fetched on demand from inbox_attachment.erp_content (nullable bytea). Run
+  docs/migrations/2026-12-19/inbox-sales-archive-postgresql.sql before deployment. The Docker image includes it.
+- A staff member can recover a missing original from a visible team receipt with
+  POST /api/inbox/documents/SALES/{id}/mails/{receipt}/restore. This requires an unambiguous ERP event,
+  a matching recipient, number, time, PDF and Brevo record. The API only reads the provider on this explicit
+  action. It never mails anyone. It checks the receipt again on save. No bulk import on startup.
+- A customer chat with no conversation yet includes the most recent ERP events. A matching sent message hides
+  only the one corresponding send event. The history remains intact.

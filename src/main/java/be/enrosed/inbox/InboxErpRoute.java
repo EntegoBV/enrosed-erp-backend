@@ -7,13 +7,20 @@ import jakarta.enterprise.context.ApplicationScoped;
 @ApplicationScoped
 public class InboxErpRoute implements MailboxRoute {
     private final InboxService inbox;
+    private final SalesMailArchive archive;
 
-    public InboxErpRoute(InboxService inbox) {
+    public InboxErpRoute(InboxService inbox, SalesMailArchive archive) {
         this.inbox = inbox;
+        this.archive = archive;
     }
 
     @Override
     public boolean send(Outgoing mail, boolean testMode) {
         return inbox.sendForErp(mail, testMode);
+    }
+
+    @Override
+    public void recordSent(Outgoing mail, String from, String messageId) {
+        archive.sent(mail, from, messageId, inbox.erpActor());
     }
 }

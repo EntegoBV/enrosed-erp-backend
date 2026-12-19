@@ -1320,7 +1320,8 @@ public class InboxService {
                 + nullToEmpty(answered.rfcMessageId)).strip();
         return new RemoteMail.Outgoing(plan.fromName(), plan.fromEmail(), bare(plan.to()), bare(plan.cc()), bare(plan.bcc()),
                 plan.subject(), text, html, files, answered == null ? null : answered.rfcMessageId,
-                references == null || references.isBlank() ? null : references, thread == null ? null : thread.remoteId,
+                references == null || references.isBlank() ? null : references,
+                thread == null || SalesMailArchive.local(thread.remoteId) ? null : thread.remoteId,
                 messageId);
     }
 
@@ -1599,7 +1600,8 @@ public class InboxService {
                 InboxMessageEntity before = InboxMessageEntity.<InboxMessageEntity>find(
                         "mailboxId = ?1 and erpDocumentId = ?2 order by sentAt desc, id desc", mailbox.id, documentId).firstResult();
                 InboxThreadEntity thread = before == null ? null : InboxThreadEntity.findById(before.threadId);
-                if (thread != null && ThreadStore.replySubject(thread.subject).equalsIgnoreCase(ThreadStore.replySubject(subject))) {
+                if (thread != null && !SalesMailArchive.local(thread.remoteId)
+                        && ThreadStore.replySubject(thread.subject).equalsIgnoreCase(ThreadStore.replySubject(subject))) {
                     InboxMessageEntity newest = InboxMessageEntity.<InboxMessageEntity>find(
                             "threadId = ?1 order by sentAt desc, id desc", thread.id).firstResult();
                     String references = newest == null ? null
@@ -1670,9 +1672,13 @@ public class InboxService {
             retryOnUniqueViolation(() -> afterSend(mailbox, sent, knownThread,
                     erp.awaitAnswer() ? InboxThreadEntity.WAITING : InboxThreadEntity.DONE, null, customer, me, subject));
             if (chosen.documentId() != null) {
-                QuarkusTransaction.requiringNew().run(() -> InboxMessageEntity.update(
-                        "erpDocumentId = ?1 where mailboxId = ?2 and remoteId = ?3", chosen.documentId(), mailbox.id,
-                        sent.messageRemoteId()));
+                QuarkusTransaction.requiringNew().run(() -> {
+                    int linked = InboxMessageEntity.update("erpDocumentId = ?1 where mailboxId = ?2 and remoteId = ?3",
+                            chosen.documentId(), mailbox.id, sent.messageRemoteId());
+                    if (linked > 0 && chosen.customerId() != null) {
+                        SalesMailArchive.showCustomerChat(chosen.customerId(), Instant.now());
+                    }
+                });
             }
         } catch (RuntimeException storeFailed) {
             LOG.warnf("Inbox: klantmail voor %s vertrok via mailbox %d maar staat nog niet in de mail-app (%s)",
@@ -1683,7 +1689,7 @@ public class InboxService {
 
     /** The document's id and customer by its number, or null. */
     @SuppressWarnings("unchecked")
-    private Object[] documentByNumber(String number) {
+    Object[] documentByNumber(String number) {
         if (number == null || number.isBlank()) return null;
         List<Object[]> rows = em.createNativeQuery(
                 "select id, customerid from sales_order where number = :number and deleted_at is null")
@@ -1704,7 +1710,7 @@ public class InboxService {
     }
 
     /** Who sent it from the ERP; null for the system (a website order mail sent after the customer ordered). */
-    private String erpActor() {
+    String erpActor() {
         try {
             ActorRef current = actor.current();
             if (current == null || current.username() == null || ActorRef.SYSTEM.username().equals(current.username())) return null;
@@ -1784,6 +1790,12 @@ public class InboxService {
     Outcome afterSend(InboxMailboxEntity mailbox, RemoteMail.Sent sent, Long knownThreadId, String state,
                       LocalDate followUpOn, InboxDirectory.Party party, String me, String subject) {
         Long threadId = knownThreadId;
+        // A reply to a local copy starts a real provider thread. Never apply the reply to the copy on a failed read.
+        InboxThreadEntity local = knownThreadId == null ? null : InboxThreadEntity.findById(knownThreadId);
+        if (local != null && SalesMailArchive.local(local.remoteId)) {
+            threadId = null;
+            if (party == null && local.partyId != null) party = directory.party(local.partyType, local.partyId);
+        }
         List<Long> added = new ArrayList<>();
         if (sent.thread() != null) {
             ThreadStore.Stored stored = store.store(mailbox, sent.thread(), ThreadStore.Origin.SEND);

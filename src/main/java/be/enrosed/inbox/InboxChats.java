@@ -1643,6 +1643,9 @@ public class InboxChats {
         if (party != null && !oldestFirst.isEmpty() && MOMENT_TYPES.contains(party.type())) {
             Instant from = oldestFirst.get(0).sentAt();
             erp = erpMoments(key, boxes, party, olderCursor == null ? from.minus(MOMENT_LEAD) : from, cursor == null ? null : cursor.at());
+        } else if (first && shape.threads() == 0 && party != null && InboxDirectory.CUSTOMER.equals(party.type())) {
+            // A website request or an older ERP send may predate the first mailbox conversation.
+            erp = erpMoments(key, boxes, party, Instant.EPOCH, null);
         }
 
         /* Where an answer goes, and from which address. */
@@ -1875,12 +1878,14 @@ public class InboxChats {
                 /* A document the ERP sent through a mailbox stands in the chat as the mail itself: no card beside it. */
                 List<Long> sent = found.stream().filter(moment -> "SENT".equals(moment.kind()) && moment.documentId() != null)
                         .map(Moment::documentId).distinct().toList();
-                if (!sent.isEmpty()) {
-                    Set<Long> mailed = new HashSet<>(bind(em.createQuery("select distinct m.erpDocumentId from InboxMessageEntity m"
+                if (!sent.isEmpty() && !boxes.isEmpty()) {
+                    List<Object[]> mailed = bind(em.createQuery("select m.erpDocumentId, m.sentAt from InboxMessageEntity m"
                             + " where m.erpDocumentId in :documents and m.threadId in (select t.id from InboxThreadEntity t where "
-                            + of(key) + ")", Long.class), key, boxes).setParameter("documents", sent).getResultList());
-                    found.removeIf(moment -> "SENT".equals(moment.kind()) && moment.documentId() != null
-                            && mailed.contains(moment.documentId()));
+                            + of(key) + ")", Object[].class), key, boxes).setParameter("documents", sent).getResultList();
+                    // A later resend must not erase the earlier event when only one copy is available.
+                    for (Object[] copy : mailed) {
+                        InboxMoments.omitMatchingSend(found, (Long) copy[0], (Instant) copy[1]);
+                    }
                 }
                 found.sort(Comparator.comparing(Moment::at).thenComparing(Moment::key));
                 return found;

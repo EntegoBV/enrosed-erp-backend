@@ -3,7 +3,7 @@ package be.enrosed.inbox;
 import io.quarkus.hibernate.orm.panache.PanacheEntityBase;
 import jakarta.persistence.*;
 
-/** What a mail carries; the bytes stay in the mailbox and are read on request (Gmail attachment ids are not stable). */
+/** Provider files stay in the mailbox. Only ERP mail sent outside Gmail keeps the exact outgoing file here. */
 @Entity
 @Table(name = "inbox_attachment", indexes = @Index(name = "idx_inbox_attachment_message", columnList = "message_id"))
 public class InboxAttachmentEntity extends PanacheEntityBase {
@@ -20,4 +20,6 @@ public class InboxAttachmentEntity extends PanacheEntityBase {
     @Column(name = "width") public Integer width;
     @Column(name = "height") public Integer height;
     @Column(name = "thumb_state", length = 8) public String thumbState;
+    @Basic(fetch = FetchType.LAZY)
+    @Column(name = "erp_content", length = 33554432) public byte[] erpContent;
 }

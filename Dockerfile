@@ -184,6 +184,7 @@ COPY docs/migrations/2026-12-18/planner-mail-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-18/shared-files-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-18/website-stock-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-19/company-research-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-19/inbox-sales-archive-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-19/carrier-markup-postgresql.sql ./migrations/
 RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 

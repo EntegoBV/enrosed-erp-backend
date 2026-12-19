@@ -35,7 +35,7 @@ public final class InboxDtos {
         }
     }
 
-    /** erpDocumentId/erpDocumentNumber: the sales document the ERP sent with this mail (MailboxRoute), else null. */
+    /** erpDocumentId/erpDocumentNumber: the sales document carried by this customer mail, else null. */
     public record Message(long id, String direction, Address from, List<Address> to, List<Address> cc, Instant sentAt,
                           String snippet, boolean unread, String bodyHtml, String bodyText, String quotedText,
                           boolean hasQuote, boolean bodyReady, List<Attachment> attachments, String sentBy,

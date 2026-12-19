@@ -45,6 +45,7 @@ public class InboxResource {
     /* Round 9 (be-fast): thumbnails of attachments. */
     private final MailThumbs thumbs;
     @jakarta.inject.Inject DocumentMails documentMails;
+    @jakarta.inject.Inject SalesMailRecovery salesMailRecovery;
 
     public InboxResource(InboxService inbox, InboxChats chats, InboxMoments moments, ObjectMapper json, MailThumbs thumbs) {
         this.inbox = inbox;
@@ -105,6 +106,13 @@ public class InboxResource {
     @Path("/documents/{type}/{id}/mails")
     public Response documentMails(@PathParam("type") String type, @PathParam("id") long id) {
         return noStore(documentMails.of(type, id));
+    }
+
+    /** Fetch a missing sent copy for one verified team receipt. No arbitrary address or provider id is accepted. */
+    @POST
+    @Path("/documents/SALES/{id}/mails/{receipt}/restore")
+    public Response restoreSalesMail(@PathParam("id") long id, @PathParam("receipt") long receipt) {
+        return noStore(salesMailRecovery.restore(id, receipt));
     }
 
     @POST

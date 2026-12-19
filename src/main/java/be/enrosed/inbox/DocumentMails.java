@@ -42,6 +42,7 @@ public class DocumentMails {
     private static final Pattern LETTER = Pattern.compile("\\p{L}");
 
     @Inject InboxService inbox;
+    @Inject SalesMailRecovery recovery;
     @Inject EntityManager em;
     @Inject com.fasterxml.jackson.databind.ObjectMapper json;
 
@@ -49,9 +50,9 @@ public class DocumentMails {
 
     /** who: the other side's name (else address); why: what matched, in Dutch ("offertenummer", "verstuurd uit het ERP"). */
     public record Item(long id, long threadId, String direction, Instant sentAt, String who, String subject, List<File> files,
-                       String why) {}
+                       String why, boolean internal, Long erpDocumentId) {}
 
-    public record Page(List<Item> items, boolean more) {}
+    public record Page(List<Item> items, boolean more, Long recoverableId) {}
 
     /** One number of the document and the Dutch word for it. */
     record Number(String text, String why) {}
@@ -70,7 +71,7 @@ public class DocumentMails {
         };
         String me = inbox.me();
         List<Long> boxes = inbox.visibleMailboxes(me).stream().map(box -> box.id).toList();
-        if (boxes.isEmpty()) return new Page(List.of(), false);
+        if (boxes.isEmpty()) return new Page(List.of(), false, null);
         Instant since = wanted.since() == null ? Instant.EPOCH : wanted.since().minusDays(DAYS_BEFORE).atStartOfDay().toInstant(ZoneOffset.UTC);
         Set<String> hidden = HiddenSendersResource.of(em, me);
 
@@ -86,10 +87,10 @@ public class DocumentMails {
         for (Number number : wanted.numbers()) {
             for (Long mail : matches(number.text(), boxes, since)) why.putIfAbsent(mail, number.why());
         }
-        if (why.isEmpty()) return new Page(List.of(), false);
+        if (why.isEmpty()) return new Page(List.of(), false, null);
 
         List<Object[]> rows = em.createQuery("select m.id, m.threadId, m.direction, m.sentAt, m.fromName, m.fromEmail, m.toJson,"
-                        + " m.subject, t.counterpartEmail from InboxMessageEntity m, InboxThreadEntity t where t.id = m.threadId"
+                        + " m.subject, t.counterpartEmail, t.kind, m.erpDocumentId from InboxMessageEntity m, InboxThreadEntity t where t.id = m.threadId"
                         + " and m.id in :ids order by m.sentAt desc, m.id desc", Object[].class)
                 .setParameter("ids", List.copyOf(why.keySet())).getResultList();
         List<Object[]> kept = new ArrayList<>();
@@ -109,9 +110,10 @@ public class DocumentMails {
             String who = InboxMessageEntity.OUT.equals(direction) ? firstName((String) row[6], (String) row[8])
                     : nameOr((String) row[4], (String) row[5]);
             items.add(new Item(mail, (Long) row[1], direction, (Instant) row[3], who, (String) row[7],
-                    files.getOrDefault(mail, List.of()), why.get(mail)));
+                    files.getOrDefault(mail, List.of()), why.get(mail), InboxThreadEntity.INTERNAL.equals(row[9]), (Long) row[10]));
         }
-        return new Page(List.copyOf(items), more);
+        Long recoverable = wanted.salesDocument() == null ? null : recovery.offer(id, items);
+        return new Page(List.copyOf(items), more, recoverable);
     }
 
     /* ---------------------------------------------------------------- the documents */

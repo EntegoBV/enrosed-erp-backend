@@ -15,6 +15,7 @@ import be.enrosed.shared.mail.CustomerAccountMailer;
 import be.enrosed.shared.mail.CustomerOrderMailer;
 import be.enrosed.shared.mail.InternalMessageSender;
 import be.enrosed.shared.mail.InternalMessageSender.TeamNotice;
+import be.enrosed.shared.mail.MailboxRoute;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -30,6 +31,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.quarkus.mailer.Mail;
@@ -103,7 +105,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
      * tests keeps working and a backend without the inbox sends as before.
      */
     @jakarta.inject.Inject
-    jakarta.enterprise.inject.Instance<be.enrosed.shared.mail.MailboxRoute> mailboxRoute;
+    jakarta.enterprise.inject.Instance<MailboxRoute> mailboxRoute;
 
     @ConfigProperty(name = "enrosed.mail.internal-recipient", defaultValue = "verkoop@enrosed.be")
     String internalRecipient;
@@ -173,28 +175,35 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .render();
 
         String subject = text.get(order.isCreditNote() ? "mailSubjectCreditNote" : invoiceSubjectKey(order)).formatted(order.number());
-        if (!throughMailbox(customer.email(), null, subject, body, document, order, customer, order.number(), false)) {
-            deliver(customer, subject, body, document, order.number());
-        }
+        sendDocument(customer.email(), null, subject, body, document, order, order.number(), false,
+                () -> deliver(customer, subject, body, document, order.number()));
         sendSalesCopy(order, customer, null, document, personalMessage, List.of(), summary);
     }
 
     /**
-     * Offers a customer mail to the mailbox chosen in the mail app first (MailboxRoute): true when it left that way,
-     * with the same customer addresses, subject, body and file the routes below would use. order and customer may
-     * be null (a website order mail knows only its number).
+     * One send only. The connected mailbox stores its own message. For Brevo and SMTP, archive the same
+     * customer-facing payload after acceptance and before the separate team copy. An archive error must
+     * never suggest the customer mail failed or invite a second send.
      */
-    private boolean throughMailbox(String to, String cc, String subject, String body, QuoteDocumentRenderer.Document document,
-                                   SalesOrder order, Customer customer, String number, boolean awaitAnswer) {
-        if (mailboxRoute == null || !mailboxRoute.isResolvable()) return false;
-        List<be.enrosed.shared.mail.MailboxRoute.Attachment> files = document == null ? List.of()
-                : List.of(new be.enrosed.shared.mail.MailboxRoute.Attachment(document.filename(), document.content(),
-                        document.contentType()));
-        Long customerId = order != null && order.customerId() != null ? order.customerId() : customer == null ? null : customer.id();
-        boolean sent = mailboxRoute.get().send(new be.enrosed.shared.mail.MailboxRoute.Outgoing(to, cc, null,
-                subject, body, files, order == null ? null : order.id(), customerId, number, awaitAnswer), mock);
-        if (sent) LOG.infof("Klantmail voor %s via de gekozen mailbox van de mail-app verstuurd", number);
-        return sent;
+    private void sendDocument(String to, String cc, String subject, String body, QuoteDocumentRenderer.Document document,
+                              SalesOrder order, String number, boolean awaitAnswer, Supplier<String> external) {
+        MailboxRoute route = mailboxRoute != null && mailboxRoute.isResolvable() ? mailboxRoute.get() : null;
+        List<MailboxRoute.Attachment> files = document == null ? List.of()
+                : List.of(new MailboxRoute.Attachment(document.filename(), document.content(), document.contentType()));
+        var mail = new MailboxRoute.Outgoing(to, cc, null, subject, body, files, order == null ? null : order.id(),
+                order == null ? null : order.customerId(), number, awaitAnswer);
+        if (route != null && route.send(mail, mock)) {
+            LOG.infof("Klantmail voor %s via de gekozen mailbox van de mail-app verstuurd", number);
+            return;
+        }
+        String messageId = external.get();
+        if (!mock && route != null) {
+            try {
+                route.recordSent(mail, from, messageId);
+            } catch (RuntimeException failure) {
+                LOG.warnf("Inbox: customer mail for %s sent, archive unavailable (%s)", number, failure.getClass().getSimpleName());
+            }
+        }
     }
 
     /** An advance invoice or slotfactuur of a regular quote says so in the subject. */
@@ -213,26 +222,26 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     }
 
     /** One door out for both document sorts: mock, Brevo or plain SMTP. */
-    private void deliver(Customer customer, String subject, String body,
+    private String deliver(Customer customer, String subject, String body,
                          QuoteDocumentRenderer.Document document, String number) {
         if (mock) {
             mailer.send(Mail.withHtml(customer.email(), subject, body)
                     .addAttachment(document.filename(), document.content(), document.contentType()));
             LOG.warnf("MAILER STAAT IN TESTMODUS - er vertrok GEEN klantmail voor %s.", number);
-            return;
+            return null;
         }
         String brevoKey = brevoApiKey.orElse("").trim();
         if (!brevoKey.isEmpty()) {
             try {
-                sendViaBrevo(customer.email(), subject, body, null, document);
+                String id = sendViaBrevo(customer.email(), subject, body, null, document);
+                LOG.infof("Klantmail voor %s via Brevo verstuurd", number);
+                return id;
             } catch (Exception e) {
                 LOG.errorf(e, "Klantmail voor %s via Brevo mislukt", number);
                 throw new BusinessRuleException(
                         "De mail kon niet verzonden worden via de maildienst: " + e.getMessage()
                         + " Het document staat nog klaar en is niet als verzonden gemarkeerd.");
             }
-            LOG.infof("Klantmail voor %s via Brevo verstuurd", number);
-            return;
         }
         if (host.isBlank() || host.endsWith("example.com")) {
             throw new BusinessRuleException(
@@ -240,6 +249,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         }
         mailer.send(Mail.withHtml(customer.email(), subject, body)
                 .addAttachment(document.filename(), document.content(), document.contentType()));
+        return null;
     }
 
     @Override
@@ -343,28 +353,32 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         String body = mail.body();
 
         /* A quote waits for the customer's answer: its conversation in the mail app stands on Wacht. */
-        if (throughMailbox(addressee.to(), addressee.cc(), subject, body, document, order, customer, order.number(), true)) return;
+        sendDocument(addressee.to(), addressee.cc(), subject, body, document, order, order.number(), true,
+                () -> deliverQuote(order, addressee, subject, body, document));
+    }
 
+    private String deliverQuote(SalesOrder order, Addressee addressee, String subject, String body,
+                                QuoteDocumentRenderer.Document document) {
         if (mock) {
             mailer.send(customerMail(addressee.to(), addressee.cc(), subject, body)
                     .addAttachment(document.filename(), document.content(), document.contentType()));
             LOG.warnf("MAILER STAAT IN TESTMODUS - er vertrok GEEN klantmail. De offerte %s is"
                             + " wel opgebouwd.", order.number());
-            return;
+            return null;
         }
 
         String brevoKey = brevoApiKey.orElse("").trim();
         if (!brevoKey.isEmpty()) {
             try {
-                sendViaBrevo(addressee.to(), addressee.cc(), subject, body, null, document);
+                String id = sendViaBrevo(addressee.to(), addressee.cc(), subject, body, null, document);
+                LOG.infof("Klantmail voor offerte %s via Brevo verstuurd", order.number());
+                return id;
             } catch (Exception e) {
                 LOG.errorf(e, "Klantmail voor offerte %s via Brevo mislukt", order.number());
                 throw new BusinessRuleException(
                         "De mail kon niet verzonden worden via de maildienst: " + e.getMessage()
                         + " De offerte staat nog klaar en is niet als verzonden gemarkeerd.");
             }
-            LOG.infof("Klantmail voor offerte %s via Brevo verstuurd", order.number());
-            return;
         }
 
         /* Without a configured mail server every attempt is hopeless. Better
@@ -390,6 +404,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         }
 
         LOG.infof("Offerte %s verstuurd (portaallink opgenomen)", order.number());
+        return null;
     }
 
     private static String documentName(SalesOrder order) {
@@ -554,8 +569,8 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .data("portalUrl", webOrder || portalUrl == null || portalUrl.isBlank() ? null : portalUrl)
                 .data("t", text)
                 .render();
-        if (throughMailbox(addressee.to(), addressee.cc(), subject, body, null, order, customer, order.number(), false)) return;
-        deliverWithoutAttachment(addressee.to(), addressee.cc(), subject, body, order.number());
+        sendDocument(addressee.to(), addressee.cc(), subject, body, null, order, order.number(), false,
+                () -> deliverWithoutAttachment(addressee.to(), addressee.cc(), subject, body, order.number()));
     }
 
     /** Whom a customer mail about this document goes to, and whether the document is this customer's website order. */
@@ -595,11 +610,12 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                 .get(received ? "mailOrderReceivedSubject" : "mailOrderProcessingSubject").formatted(mail.number());
         String html = orderMailHtml(mail, received);
         /* Before the test-mode refusal: in test mode only the example mailbox takes it, and that never sends out. */
-        if (throughMailbox(mail.to(), null, subject, html, null, null, null, mail.number(), false)) return;
-        if (mock && io.quarkus.runtime.LaunchMode.current() == io.quarkus.runtime.LaunchMode.NORMAL) {
-            throw new BusinessRuleException("De mailer staat in testmodus; de e-mail aan de klant is niet verstuurd");
-        }
-        deliverWithoutAttachment(mail.to(), null, subject, html, mail.number());
+        sendDocument(mail.to(), null, subject, html, null, null, mail.number(), false, () -> {
+            if (mock && io.quarkus.runtime.LaunchMode.current() == io.quarkus.runtime.LaunchMode.NORMAL) {
+                throw new BusinessRuleException("De mailer staat in testmodus; de e-mail aan de klant is niet verstuurd");
+            }
+            return deliverWithoutAttachment(mail.to(), null, subject, html, mail.number());
+        });
     }
 
     /** Received: what was ordered, where it goes and that it can still be changed. In processing: what happens next. */
@@ -680,28 +696,29 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         return websiteHome(language) + page + "/";
     }
 
-    private void deliverWithoutAttachment(String to, String cc, String subject, String body, String number) {
+    private String deliverWithoutAttachment(String to, String cc, String subject, String body, String number) {
         if (mock) {
             mailer.send(customerMail(to, cc, subject, body));
             LOG.warnf("MAILER STAAT IN TESTMODUS - er vertrok GEEN klantmail voor %s.", number);
-            return;
+            return null;
         }
         String brevoKey = brevoApiKey.orElse("").trim();
         if (!brevoKey.isEmpty()) {
             try {
-                sendViaBrevo(to, cc, subject, body, null, null);
+                String id = sendViaBrevo(to, cc, subject, body, null, null);
+                LOG.infof("Klantmail voor %s via Brevo verstuurd", number);
+                return id;
             } catch (Exception e) {
                 LOG.errorf(e, "Klantmail voor %s via Brevo mislukt", number);
                 throw new BusinessRuleException(
                         "De mail kon niet verzonden worden via de maildienst: " + e.getMessage());
             }
-            LOG.infof("Klantmail voor %s via Brevo verstuurd", number);
-            return;
         }
         if (host.isBlank() || host.endsWith("example.com")) {
             throw new BusinessRuleException("Er is geen mailserver ingesteld; de mail kan niet vertrekken.");
         }
         mailer.send(customerMail(to, cc, subject, body));
+        return null;
     }
 
     /**
@@ -845,12 +862,12 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
      * Deliberately without a client library: it is a single POST with a JSON
      * body, and every extra dependency is one more thing that can break.
      */
-    private void sendViaBrevo(String to, String subject, String html, String text,
+    private String sendViaBrevo(String to, String subject, String html, String text,
                               QuoteDocumentRenderer.Document attachment) throws Exception {
-        sendViaBrevo(to, null, subject, html, text, attachment);
+        return sendViaBrevo(to, null, subject, html, text, attachment);
     }
 
-    private void sendViaBrevo(String to, String cc, String subject, String html, String text,
+    private String sendViaBrevo(String to, String cc, String subject, String html, String text,
                               QuoteDocumentRenderer.Document attachment) throws Exception {
         Map<String, Object> payload = brevoPayload(to, subject, html, text, attachment);
         /* The visible copy of a website order's mail; every other mail has none. */
@@ -864,6 +881,12 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
             throw new BrevoRefusal(answer.status(),
                     "maildienst antwoordde " + answer.status()
                     + (detail.isBlank() ? "" : " - " + detail.substring(0, Math.min(300, detail.length()))));
+        }
+        // A missing or unreadable Message-ID cannot undo an accepted send.
+        try {
+            return JSON.readTree(answer.body()).path("messageId").asText(null);
+        } catch (Exception unreadable) {
+            return null;
         }
     }
 
