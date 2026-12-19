@@ -23,6 +23,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -117,6 +118,26 @@ public class PurchaseInvoiceService {
     public List<PurchaseInvoiceView> list(long orderId) {
         PurchaseOrder order = purchaseOrders.get(orderId);
         return views(order, invoices.forOrder(orderId), payments.forOrder(orderId), documents.forOrder(orderId));
+    }
+
+    /** A financial read, without file names or payment provenance. Never use these payments for writes. */
+    public record InvoiceAccount(List<PurchaseInvoiceView> invoices, Map<Long, PurchasePayment> payments) {}
+
+    /** The caller already has the inspection flag from each visible order. Do not load its lines or documents. */
+    public Map<Long, InvoiceAccount> accounts(Map<Long, Boolean> inspectionViaSupplier) {
+        if (inspectionViaSupplier.isEmpty()) return Map.of();
+        var ids = inspectionViaSupplier.keySet();
+        var bills = invoices.forOrders(ids).stream().collect(Collectors.groupingBy(PurchaseInvoice::orderId));
+        var transfers = payments.forInvoiceAssignment(ids).stream().collect(Collectors.groupingBy(PurchasePayment::orderId));
+        Map<Long, InvoiceAccount> result = new HashMap<>();
+        for (var entry : inspectionViaSupplier.entrySet()) {
+            var receipts = transfers.getOrDefault(entry.getKey(), List.of());
+            var assigned = views(Boolean.TRUE.equals(entry.getValue()), bills.get(entry.getKey()), receipts, List.of());
+            var byId = receipts.stream().filter(row -> row.id() != null)
+                    .collect(Collectors.toUnmodifiableMap(PurchasePayment::id, row -> row));
+            result.put(entry.getKey(), new InvoiceAccount(assigned, byId));
+        }
+        return result;
     }
 
     @Transactional
@@ -385,9 +406,14 @@ public class PurchaseInvoiceService {
     public static List<PurchaseInvoiceView> views(PurchaseOrder order, List<PurchaseInvoice> invoicesOfOrder,
                                                   List<PurchasePayment> paymentsOfOrder,
                                                   List<PurchaseDocument> documentsOfOrder) {
+        return views(order != null && order.inspectionPaidViaSupplier(), invoicesOfOrder, paymentsOfOrder, documentsOfOrder);
+    }
+
+    private static List<PurchaseInvoiceView> views(boolean via, List<PurchaseInvoice> invoicesOfOrder,
+                                                   List<PurchasePayment> paymentsOfOrder,
+                                                   List<PurchaseDocument> documentsOfOrder) {
         if (invoicesOfOrder == null || invoicesOfOrder.isEmpty()) return List.of();
         List<PurchasePayment> recorded = paymentsOfOrder == null ? List.of() : paymentsOfOrder;
-        boolean via = order != null && order.inspectionPaidViaSupplier();
         Map<Long, List<PurchasePayment>> byInvoice = new java.util.HashMap<>();
         for (PurchasePayment payment : recorded) {
             Long resolved = InvoiceAssignment.resolve(payment, invoicesOfOrder, recorded, via);

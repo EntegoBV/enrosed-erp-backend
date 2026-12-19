@@ -17,6 +17,10 @@ public interface SourcingRepositories {
 
     interface Payments {
         List<be.enrosed.sourcing.domain.PurchasePayment> forOrder(long orderId);
+        /** Read-only inputs to invoice assignment. Independent bank provenance is not needed here. */
+        default List<be.enrosed.sourcing.domain.PurchasePayment> forInvoiceAssignment(java.util.Collection<Long> ids) {
+            return ids.stream().distinct().flatMap(id -> forOrder(id).stream()).toList();
+        }
         /** Every payment on every order, oldest first; from a day when given. */
         List<be.enrosed.sourcing.domain.PurchasePayment> since(java.time.LocalDate from);
         be.enrosed.sourcing.domain.PurchasePayment save(be.enrosed.sourcing.domain.PurchasePayment payment);
@@ -109,6 +113,10 @@ public interface SourcingRepositories {
     interface Invoices {
         /** The invoices of one order, by invoice date then id. */
         List<be.enrosed.sourcing.domain.PurchaseInvoice> forOrder(long orderId);
+        /** Include unpriced invoices as well. A second invoice can change automatic payment assignment. */
+        default List<be.enrosed.sourcing.domain.PurchaseInvoice> forOrders(java.util.Collection<Long> ids) {
+            return ids.stream().distinct().flatMap(id -> forOrder(id).stream()).toList();
+        }
         /** Every invoice of every order, by order, invoice date then id. */
         List<be.enrosed.sourcing.domain.PurchaseInvoice> all();
         Optional<be.enrosed.sourcing.domain.PurchaseInvoice> find(long orderId, long invoiceId);

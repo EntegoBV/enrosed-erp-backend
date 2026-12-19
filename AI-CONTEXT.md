@@ -6540,6 +6540,22 @@ Enrosed, bm.sql + capture-bm.py for dossier mail); the review round's own copy, 
   synthetic mailbox (bm.sql + bm-tie.sql, 240 answers). Writes were not exercised against the request caches. The overlay
   (r2/overlay.sql) adds follow-up candidates of six customers, contact moments (with a tie on done_at) and a deleted quote.
 
+### Supplier invoice reads in Vraag Enrosed (2026-12-19)
+
+The previously unmeasured part of `money_open` on side `US` now reads the visible container numbers, suppliers and
+`inspection_via_supplier` together. For each page of at most 512 IDs, `PurchaseInvoiceService.accounts` reads invoices
+and payments in two queries. Keep all invoices of those orders, including unpriced ones. A second invoice can make a
+previously automatic payment ambiguous. `InvoiceAssignment` still decides each payment as it does in the dossier.
+The lightweight payment input omits bank provenance and is for reading only. No documents, costs or bank lines are written.
+
+The existing invoice-date ordering, first 12 rows, source references, mixed-currency comparison and settled-payment rule
+remain in place. A malformed batch is split to isolate an unreadable order. The query counts below describe normal
+reads without that fallback. `SupplierInvoicesCheck` uses Hibernate and in-memory H2 with synthetic invoices. It checks
+one query for no matches, three with 7 or 127 open invoices, and five with 557. Run it as described in the test header.
+Local comparison with `7515ad06` on the same fixtures also checked JSON and source references. With 120 generated
+orders the supplier part used 557 statements before and 3 after. With 600 orders it used 2,772 before and 5 after.
+These are local measurements of this part of the tool. They do not measure production response time.
+
 ## Gedeeld: files shared into ENROSED (share round, fixed after the review, 2026-12-18)
 
 Emre shares a file from WhatsApp, Mail, Files or the web; the server reads it, proposes where it belongs, and nothing is

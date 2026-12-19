@@ -50,6 +50,13 @@ public final class PanacheSourcingRepositories {
         }
 
         @Override
+        public List<PurchaseInvoice> forOrders(java.util.Collection<Long> ids) {
+            if (ids.isEmpty()) return List.of();
+            return dao.list("orderId in ?1 order by orderId, invoiceDate, id", List.copyOf(ids)).stream()
+                    .map(InvoiceAdapter::toDomain).toList();
+        }
+
+        @Override
         public List<PurchaseInvoice> all() {
             return dao.list("order by orderId, invoiceDate, id").stream().map(InvoiceAdapter::toDomain).toList();
         }
@@ -311,6 +318,13 @@ public final class PanacheSourcingRepositories {
                                 java.util.stream.Collectors.toUnmodifiableList()))).getOrDefault(orderId, List.of());
             }
             return domains(dao.list("orderId = ?1 order by paidOn, id", orderId));
+        }
+
+        @Override
+        public List<PurchasePayment> forInvoiceAssignment(java.util.Collection<Long> ids) {
+            if (ids.isEmpty()) return List.of();
+            return dao.list("orderId in ?1 order by orderId, paidOn, id", List.copyOf(ids)).stream()
+                    .map(row -> toDomain(row, null)).toList();
         }
 
         @Override

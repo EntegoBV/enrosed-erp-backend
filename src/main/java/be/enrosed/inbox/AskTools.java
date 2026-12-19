@@ -9,6 +9,9 @@ import be.enrosed.sales.domain.PricedOrder;
 import be.enrosed.sales.domain.SalesOrder;
 import be.enrosed.shared.DocumentFormat;
 import be.enrosed.shared.NotFoundException;
+import be.enrosed.sourcing.application.PurchaseInvoiceService;
+import be.enrosed.sourcing.application.PurchaseInvoiceService.InvoiceAccount;
+import be.enrosed.sourcing.application.PurchaseInvoiceService.PurchaseInvoiceView;
 import be.enrosed.sourcing.tracking.ContainerTracking;
 import com.anthropic.core.JsonValue;
 import com.anthropic.models.beta.messages.BetaTool;
@@ -79,7 +82,7 @@ public class AskTools {
     @Inject Instance<SalesOrderService> sales;
     @Inject Instance<IncomingPaymentService> payments;
     @Inject Instance<CompanyCostService> costs;
-    @Inject Instance<be.enrosed.sourcing.application.PurchaseInvoiceService> purchaseInvoices;
+    @Inject Instance<PurchaseInvoiceService> purchaseInvoices;
 
     /* ================================================================== the ledger */
 
@@ -708,73 +711,92 @@ public class AskTools {
         out.put("unpaidCosts", unpaid.size());
         out.put("unpaidCostsOpenTotal", eur(unpaid.stream().map(CostView::openEur).reduce(BigDecimal.ZERO, BigDecimal::add)));
         for (CostView view : unpaid.stream().limit(12).toList()) list.add(costRow(view, ledger));
-        /* Supplier invoices: their payments as the container screen assigns them (a payment left on automatic counts for
-           its payee's invoice), compared in the invoice's own currency; a settled stream is paid. */
-        Map<Long, Object[]> paymentRows = new HashMap<>();
-        for (Object[] row : (List<Object[]>) em.createNativeQuery("select id, amount, currency, settles_stream, amounteur from purchase_payment")
-                .getResultList()) {
-            paymentRows.put(((java.lang.Number) row[0]).longValue(), row);
-        }
+        supplierInvoices(out, ledger);
+        return out;
+    }
+
+    private record Container(String number, String supplier, boolean inspectionViaSupplier) {}
+    private record UnpaidInvoice(PurchaseInvoiceView view, BigDecimal open, String currency, Container container) {}
+
+    /** Read the same assignment as the container screen. Keep the existing encounter order for equal invoice dates. */
+    @SuppressWarnings("unchecked")
+    void supplierInvoices(ObjectNode out, Ledger ledger) {
         ArrayNode invoices = out.putArray("supplierInvoices");
-        int unpaidInvoices = 0;
-        Map<Long, String[]> orderNames = new HashMap<>();
-        for (Object[] row : (List<Object[]>) em.createNativeQuery("select o.id, o.number, s.name from purchase_order o"
-                + " left join supplier s on s.id = o.supplierid where o.deleted_at is null"
-                + " and exists (select 1 from purchase_invoice i where i.order_id = o.id and i.amount > 0) order by o.id").getResultList()) {
-            orderNames.put(((java.lang.Number) row[0]).longValue(), new String[] { (String) row[1], (String) row[2] });
-        }
-        List<Object[]> owed = new ArrayList<>();
-        for (Map.Entry<Long, String[]> order : orderNames.entrySet()) {
-            List<be.enrosed.sourcing.application.PurchaseInvoiceService.PurchaseInvoiceView> views;
-            try {
-                views = purchaseInvoices.isResolvable() ? purchaseInvoices.get().list(order.getKey()) : List.of();
-            } catch (RuntimeException unreadable) {
-                LOG.debugf("Vraag Enrosed: the invoices of purchase order %d could not be read", order.getKey());
-                continue;
+        Map<Long, Container> orders = new HashMap<>();
+        if (purchaseInvoices.isResolvable()) {
+            for (Object[] row : (List<Object[]>) em.createNativeQuery("select o.id, o.number, s.name, o.inspection_via_supplier"
+                    + " from purchase_order o left join supplier s on s.id = o.supplierid where o.deleted_at is null"
+                    + " and exists (select 1 from purchase_invoice i where i.order_id = o.id and i.amount > 0) order by o.id")
+                    .getResultList()) {
+                orders.put(((java.lang.Number) row[0]).longValue(), new Container((String) row[1], (String) row[2],
+                        Boolean.TRUE.equals(row[3])));
             }
-            for (var view : views) {
+        }
+        List<UnpaidInvoice> owed = new ArrayList<>();
+        List<Long> ids = List.copyOf(orders.keySet());
+        // Bound both the IN list and the number of transfers kept in memory at once.
+        for (int start = 0; start < ids.size(); start += 512) {
+            collectUnpaid(ids.subList(start, Math.min(start + 512, ids.size())), orders, owed);
+        }
+        owed.sort(Comparator.comparing(row -> row.view().invoiceDate(), Comparator.nullsLast(Comparator.naturalOrder())));
+        for (UnpaidInvoice row : owed.stream().limit(12).toList()) {
+            var view = row.view();
+            var container = row.container();
+            ObjectNode invoice = invoices.addObject();
+            invoice.put("ref", ledger.ref("ERP", "purchases/" + view.orderId(), "Inkoopfactuur " + view.number(),
+                    join(container.number(), container.supplier())));
+            putText(invoice, "number", view.number());
+            putDate(invoice, "invoiceDate", view.invoiceDate());
+            invoice.put("open", row.open().setScale(2, RoundingMode.UP));
+            invoice.put("currency", row.currency());
+            putText(invoice, "purchaseOrder", container.number());
+            putText(invoice, "supplier", cut(container.supplier(), 120));
+        }
+        out.put("unpaidSupplierInvoices", owed.size());
+    }
+
+    private void collectUnpaid(List<Long> ids, Map<Long, Container> orders, List<UnpaidInvoice> owed) {
+        Map<Long, Boolean> inspection = new HashMap<>();
+        for (long id : ids) inspection.put(id, orders.get(id).inspectionViaSupplier());
+        Map<Long, InvoiceAccount> accounts;
+        try {
+            accounts = purchaseInvoices.get().accounts(inspection);
+        } catch (RuntimeException unreadable) {
+            // A malformed order used to be skipped individually. Isolate it without losing its neighbours.
+            if (ids.size() == 1) {
+                LOG.debugf("Vraag Enrosed: the invoices of purchase order %d could not be read", ids.getFirst());
+                return;
+            }
+            int middle = ids.size() / 2;
+            collectUnpaid(ids.subList(0, middle), orders, owed);
+            collectUnpaid(ids.subList(middle, ids.size()), orders, owed);
+            return;
+        }
+        for (long id : ids) {
+            InvoiceAccount account = accounts.get(id);
+            if (account == null) continue;
+            for (var view : account.invoices()) {
                 if (view.amount() == null || view.amount().signum() <= 0) continue;
                 String currency = view.currency() == null ? "EUR" : view.currency().name();
                 boolean settled = false;
                 BigDecimal paidOwn = BigDecimal.ZERO;
                 boolean otherCurrency = false;
                 for (Long paymentId : view.paymentIds()) {
-                    Object[] payment = paymentRows.get(paymentId);
+                    var payment = account.payments().get(paymentId);
                     if (payment == null) continue;
-                    if (Boolean.TRUE.equals(payment[3])) settled = true;
-                    if (payment[1] != null && currency.equals(payment[2] == null ? "EUR" : payment[2])) paidOwn = paidOwn.add((BigDecimal) payment[1]);
+                    if (payment.settles()) settled = true;
+                    String paidIn = payment.currency() == null ? "EUR" : payment.currency().name();
+                    if (payment.amount() != null && currency.equals(paidIn)) paidOwn = paidOwn.add(payment.amount());
                     else otherCurrency = true;
                 }
                 if (settled) continue;
                 BigDecimal open = view.amount().subtract(paidOwn);
-                /* Paid in another currency than invoiced: compare in euro when the invoice names its euro. */
-                if (otherCurrency && view.amountEur() != null && view.paidEur() != null) {
-                    BigDecimal openEur = view.amountEur().subtract(view.paidEur());
-                    if (openEur.compareTo(HALF_CENT) < 0) continue;
-                }
-                if (open.compareTo(HALF_CENT) < 0) continue;
-                owed.add(new Object[] { view, open, currency, order.getKey(), order.getValue() });
+                // A payment in another currency can settle the invoice at its recorded euro value.
+                if (otherCurrency && view.amountEur() != null && view.paidEur() != null
+                        && view.amountEur().subtract(view.paidEur()).compareTo(HALF_CENT) < 0) continue;
+                if (open.compareTo(HALF_CENT) >= 0) owed.add(new UnpaidInvoice(view, open, currency, orders.get(id)));
             }
         }
-        owed.sort(Comparator.comparing((Object[] row) -> ((be.enrosed.sourcing.application.PurchaseInvoiceService.PurchaseInvoiceView) row[0]).invoiceDate(),
-                Comparator.nullsLast(Comparator.naturalOrder())));
-        for (Object[] row : owed) {
-            var view = (be.enrosed.sourcing.application.PurchaseInvoiceService.PurchaseInvoiceView) row[0];
-            unpaidInvoices++;
-            if (invoices.size() >= 12) continue;
-            long order = (Long) row[3];
-            String[] names = (String[]) row[4];
-            ObjectNode invoice = invoices.addObject();
-            invoice.put("ref", ledger.ref("ERP", "purchases/" + order, "Inkoopfactuur " + view.number(), join(names[0], names[1])));
-            putText(invoice, "number", view.number());
-            putDate(invoice, "invoiceDate", view.invoiceDate());
-            invoice.put("open", ((BigDecimal) row[1]).setScale(2, RoundingMode.UP));
-            invoice.put("currency", (String) row[2]);
-            putText(invoice, "purchaseOrder", names[0]);
-            putText(invoice, "supplier", cut(names[1], 120));
-        }
-        out.put("unpaidSupplierInvoices", unpaidInvoices);
-        return out;
     }
 
     @SuppressWarnings("unchecked")
