@@ -122,9 +122,9 @@ public final class MailSignatureCheck {
         check(signature.select("p").stream().anyMatch(p -> "ENROSED".equals(p.text()))
                 && !signature.text().contains("ENROSED BV"), label + " brand");
         var rows = signature.select("table table tr");
-        check(rows.size() == 3, label + " separate contact rows");
-        var icons = List.of("phone", "mail", "globe");
-        var contacts = List.of("tel:+32470024207", "mailto:hello@enrosed.com", home);
+        check(rows.size() == 4, label + " separate contact rows");
+        var icons = List.of("phone", "phone", "mail", "globe");
+        var contacts = List.of("tel:+32470024207", "tel:+32456547855", "mailto:hello@enrosed.com", home);
         for (int i = 0; i < rows.size(); i++) {
             var row = rows.get(i);
             check(row.select("img[src='" + SITE + "/brand/mail/" + icons.get(i) + ".png'][alt='']").size() == 1,
@@ -138,7 +138,8 @@ public final class MailSignatureCheck {
         check(signature.text().startsWith(closing) && doc.text().indexOf(closing) == doc.text().lastIndexOf(closing),
                 label + " closing");
         check(signature.select("img[src='" + SITE + "/brand/enrosed-mark-192.png']").size() == 1, label + " mark");
-        check(signature.select("a[href='tel:+32470024207']").size() == 1, label + " phone");
+        check(rows.get(0).text().equals("Emre +32 470 02 42 07"), label + " Emre phone");
+        check(rows.get(1).text().equals("Berat +32 456 54 78 55"), label + " Berat phone");
         check(signature.select("a[href='mailto:hello@enrosed.com']").size() == 1, label + " email");
         check(signature.select("a[href='" + home + "']").size() == 2, label + " signature home");
         check(home.equals(doc.selectFirst("a[href]").attr("href")), label + " header home");
