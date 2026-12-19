@@ -364,8 +364,19 @@ public class SalesOrderService {
      * read per customer and country, in the order they were given.
      */
     public List<PricedOrder> priceAll(List<SalesOrder> orders) {
+        return pricePage(orders, false);
+    }
+
+    /** Same pricing engine as Verkoop. A single customer needs only the catalogue rows in their documents. */
+    public List<PricedOrder> priceForInsight(List<SalesOrder> orders) {
+        return pricePage(orders, true);
+    }
+
+    private List<PricedOrder> pricePage(List<SalesOrder> orders, boolean focused) {
         if (orders == null || orders.isEmpty()) return List.of();
-        Map<Long, Product> byId = products.list().stream().collect(Collectors.toMap(Product::id, Function.identity()));
+        List<Product> catalogue = focused ? products.forPricing(orders.stream().flatMap(order -> order.lines().stream())
+                .map(SalesOrderLine::productId).filter(Objects::nonNull).collect(Collectors.toSet())) : products.list();
+        Map<Long, Product> byId = catalogue.stream().collect(Collectors.toMap(Product::id, Function.identity()));
         /* When each document left concept, one read for the page and only for the documents with a line
            that follows the catalogue's cost + markup: concepts and own prices need none. */
         Set<Long> needLeft = orders.stream().filter(order -> order.id() != null && needsLeftConcept(order, byId))

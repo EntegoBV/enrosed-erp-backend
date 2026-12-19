@@ -149,6 +149,10 @@ public class ProductService {
         this(products, photoStorage, validator, null, null, null);
     }
 
+    public List<Product> forPricing(java.util.Collection<Long> ids) {
+        return products.findAllById(ids);
+    }
+
     public List<Product> list() {
         return products.findAll();
     }

@@ -163,7 +163,8 @@ public class ErpAiService {
         refuseAboveCaps();
         ErpAiClient.Reply<ErpAiPrompts.Explanation> reply;
         try {
-            reply = claude.explain(ErpAiPrompts.explainUser(ErpAiPrompts.tag(), screen, title, from, to, quoted));
+            String prompt = ErpAiPrompts.explainUser(ErpAiPrompts.tag(), screen, title, from, to, quoted);
+            reply = "CUSTOMER".equals(screen) ? claude.customerExplanation(prompt) : claude.explain(prompt);
         } catch (ErpAiClient.AiFailed failed) {
             throw refusal(409, FAILED);
         }
@@ -178,7 +179,20 @@ public class ErpAiService {
             LOG.infof("ERP AI: explain by %s, %d part(s) left out for a figure that is not in the facts", reply.model(), checked.dropped());
         }
         if (checked.answer() == null) throw refusal(409, FAILED);
+        if ("CUSTOMER".equals(screen)) {
+            // The dossier displays exact euros and dates. Do not persist an AI's rounded version of them.
+            var answer = checked.answer();
+            var bullets = answer.bullets().stream().filter(b -> qualitative(b.text())).limit(3).toList();
+            if (bullets.isEmpty()) throw refusal(409, FAILED);
+            return new ErpAiResource.ExplainAnswer(answer.model(), bullets,
+                    qualitative(answer.suggestion()) ? answer.suggestion() : null);
+        }
         return checked.answer();
+    }
+
+    private static boolean qualitative(String sentence) {
+        return sentence != null && !sentence.matches("(?isu).*(?:[\\p{N}\\p{Sc}%;]|\\b(?:eur|euro)\\b).*")
+                && !sentence.matches("(?isu).*(?:niet|nooit|geen).{0,32}(?:opgevolgd|opvolging gehad|antwoord gekregen|gecontacteerd|gereageerd).*");
     }
 
     /** A day of the period: null when empty, else yyyy-MM-dd or a 400. */

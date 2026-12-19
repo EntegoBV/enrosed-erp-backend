@@ -60,6 +60,7 @@ public class ErpAiClient {
     @ConfigProperty(name = "enrosed.ai.api-key") Optional<String> apiKey;
     @ConfigProperty(name = "enrosed.ai.enabled", defaultValue = "true") boolean enabled;
     @ConfigProperty(name = "enrosed.ai.model", defaultValue = DEFAULT_MODEL) String model;
+    @ConfigProperty(name = "enrosed.ai.insight.model", defaultValue = "claude-haiku-5-5") String insightModel;
     @ConfigProperty(name = "enrosed.ai.effort", defaultValue = "low") String effort;
     @ConfigProperty(name = "enrosed.ai.base-url") Optional<String> baseUrl;
 
@@ -86,6 +87,11 @@ public class ErpAiClient {
 
     public Reply<ErpAiPrompts.Explanation> explain(String user) {
         return ask("explain", explainParams(model(), user), TIMEOUT);
+    }
+
+    /** A small, aggregate-only customer summary. Same schema and numeric checks as the other explanations. */
+    Reply<ErpAiPrompts.Explanation> customerExplanation(String user) {
+        return ask("customer", explanation(insightModel, user, 2600L, ErpAiPrompts.CUSTOMER_SYSTEM), Duration.ofSeconds(30));
     }
 
     /** A single bounded search over public company sources. No ERP tools or file access. */
@@ -188,10 +194,14 @@ public class ErpAiClient {
 
     /** The explain request as it leaves; package-visible for an offline look at the JSON. */
     StructuredMessageCreateParams<ErpAiPrompts.Explanation> explainParams(String wanted, String user) {
+        return explanation(wanted, user, EXPLAIN_MAX_TOKENS, ErpAiPrompts.EXPLAIN_SYSTEM);
+    }
+
+    private StructuredMessageCreateParams<ErpAiPrompts.Explanation> explanation(String wanted, String user, long limit, String system) {
         return MessageCreateParams.builder()
                 .model(wanted)
-                .maxTokens(EXPLAIN_MAX_TOKENS)
-                .system(ErpAiPrompts.EXPLAIN_SYSTEM)
+                .maxTokens(limit)
+                .system(system)
                 .addUserMessage(user)
                 .outputConfig(StructuredOutputConfig.<ErpAiPrompts.Explanation>builder()
                         .format(ErpAiPrompts.Explanation.class).effort(effort()).build())

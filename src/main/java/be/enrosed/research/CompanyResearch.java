@@ -21,7 +21,13 @@ public final class CompanyResearch {
 
     /** The submitted name is always shown beside information relating to the number. */
     public record Report(String company, Vat vat, Registry registry, String aiState,
-                         Fact activity, Fact founded, Revenue turnover, List<String> warnings) {}
+                         Fact activity, Fact founded, Revenue turnover, List<String> warnings) {
+        Report withNote(String message) {
+            var notes = new ArrayList<>(warnings);
+            notes.addFirst(message);
+            return new Report(company, vat, registry, aiState, activity, founded, turnover, List.copyOf(notes));
+        }
+    }
     public record Vat(String status, String number, String name, String address, Instant checkedAt,
                       String nameMatch, boolean countryMismatch, boolean fromMessage) {}
     public record Registry(String state, String source, String url, String name, String situation,

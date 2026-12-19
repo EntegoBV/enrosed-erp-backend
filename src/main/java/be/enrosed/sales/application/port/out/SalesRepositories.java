@@ -44,6 +44,8 @@ public interface SalesRepositories {
 
     interface Orders {
         List<SalesOrder> findAll();
+        /** A single customer, including archived documents but never the trash. */
+        List<SalesOrder> forCustomer(long customerId);
         /** Serialises number selection and manual renumbering until the surrounding transaction completes. */
         default void lockNumbers() {}
         /** A number a document holds, deleted rows included; the type says which series it belongs to. */

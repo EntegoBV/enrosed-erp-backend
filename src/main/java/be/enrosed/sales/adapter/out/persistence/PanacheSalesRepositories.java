@@ -286,6 +286,12 @@ public final class PanacheSalesRepositories {
         }
 
         @Override
+        public List<SalesOrder> forCustomer(long customerId) {
+            return dao.list("customerId = ?1 order by id desc", customerId)
+                    .stream().map(SalesMapper::toDomain).toList();
+        }
+
+        @Override
         public void lockNumbers() { numberingLock.acquire(); }
 
         @Override

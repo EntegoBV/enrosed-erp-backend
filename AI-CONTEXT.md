@@ -6786,3 +6786,34 @@ separately. When absent, OutgoingSignature uses the actual outgoing words, the m
 conversation, subject, relation, then Dutch. The separate Dutch reference is never used to detect
 the outgoing language. Italian is supported in Mail and links to the English storefront. Run
 OutgoingSignatureCheck, OutboxLanguageCheck and MailSignatureCheck offline on the test class path.
+
+## Saved customer insight (2026-12-19)
+
+The admin-only GET /api/customers/{id}/insight returns a compact saved snapshot,
+recent documents, reminder candidates, the last five saved AI answers with their
+original figures and, where the buyer identifiers match, the existing company
+check. It never submits a company or customer to an external provider.
+On first opening, one customer is calculated and stored. Read the stored version
+first on reopening, then refresh in the background with ?refresh=true when
+refreshNeeded is true (new activity, Brussels date or a minute old). Explicit
+Vernieuwen always refreshes figures. /api/customers/insight-overview is the
+compact directory projection for native clients. Both use the existing pricing
+engine and batched receipts. Credit notes reverse values and the order-day
+calculation excludes financing and double counting of invoiced quotes.
+
+Only POST /api/customers/{id}/insight/advice asks the ERP AI. The server
+constructs the aggregates from its own figures with no customer identifier,
+name, contact, order or payment details. The customer route uses the fast
+model (enrosed.ai.insight.model), the existing figure checks and qualitative
+language so amounts remain the ERP's own. A running job survives dismissal of
+the UI, and concurrent requests share its token. Explicit regenerate=true
+permits a new interpretation of the same figures after 20 seconds. Poll the
+GET until the job finishes. A failed or interrupted job never replaces an
+earlier answer. Older entries page by id with /history?before={adviceId}.
+
+The idempotent customer-insight-postgresql.sql adds two staff-only tables and
+an index. Customer deletion removes the figures and the complete advice history.
+No earlier transient advice can be reconstructed. Company checks now retain
+the last completed run for an exact matching existing customer or a retained
+non-spam inquiry or non-rejected login. Older attempts and unlinked results
+are purged after 14 days. Opening the dossier never starts paid web research.

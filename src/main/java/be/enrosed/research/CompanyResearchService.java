@@ -242,8 +242,41 @@ public class CompanyResearchService {
         return ResearchRun.<ResearchRun>find("fingerprint = ?1 order by startedAt desc, id desc", fingerprint).firstResult();
     }
 
+    /** A dossier only reads existing checks. Opening a customer cannot trigger an external query or charge. */
+    public View savedForCustomer(long customerId) {
+        if (!enabled) return null;
+        CompanyInput input = requests.customer(customerId);
+        if (input == null) return null;
+        ResearchRun prior = completed(input.fingerprint());
+        if (prior == null) return null;
+        Report saved = report(prior);
+        if (saved == null || different(input, saved.vat(), saved.registry())) return null;
+        if (prior.startedAt.plus(REUSE).isBefore(Instant.now())) {
+            saved = saved.withNote("Dit is een eerdere bedrijfscheck. Controleer het btw-nummer opnieuw in VIES voor je het gebruikt.");
+        }
+        return new View("READY", prior.startedAt, null, saved);
+    }
+
+    private ResearchRun completed(String key) {
+        return ResearchRun.<ResearchRun>find("fingerprint = ?1 and state = 'READY' and reportJson is not null"
+                + " order by startedAt desc, id desc", key).firstResult();
+    }
+
     private View view(ResearchRun row, boolean open) {
         boolean expired = row.activeKey != null && row.startedAt.plus(LEASE).isBefore(Instant.now());
+        if (row.activeKey != null || "FAILED".equals(row.state)) {
+            ResearchRun previous = completed(row.fingerprint);
+            if (previous != null) {
+                Report prior = report(previous);
+                if (prior != null) {
+                    Report saved = prior.withNote(expired || "FAILED".equals(row.state)
+                            ? "De nieuwe controle is niet gelukt. Dit is het vorige resultaat."
+                            : "Dit is de vorige controle. De nieuwe gegevens volgen automatisch.");
+                    return new View(expired ? "FAILED" : row.state, previous.startedAt,
+                            open ? row.startedAt.plus(COOLDOWN) : null, saved);
+                }
+            }
+        }
         return new View(expired ? "FAILED" : row.state, row.startedAt, open ? row.startedAt.plus(COOLDOWN) : null,
                 report(row));
     }
@@ -306,6 +339,19 @@ public class CompanyResearchService {
             concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
     @Transactional
     void clean() {
-        ResearchRun.delete("startedAt < ?1", Instant.now().minus(Duration.ofDays(14)));
+        Instant cutoff = Instant.now().minus(Duration.ofDays(14));
+        if (ResearchRun.count("startedAt < ?1", cutoff) == 0) return;
+        var keep = requests.retainedIdentities();
+        var em = ResearchRun.getEntityManager();
+        var rows = em.createQuery("select r.id, r.fingerprint, r.state, r.startedAt from ResearchRun r"
+                + " order by r.startedAt desc, r.id desc", Object[].class).getResultList();
+        var obsolete = new java.util.ArrayList<Long>();
+        for (Object[] row : rows) {
+            if ("READY".equals(row[2]) && keep.remove((String) row[1])) continue;
+            if (((Instant) row[3]).isBefore(cutoff)) obsolete.add((Long) row[0]);
+        }
+        for (int i = 0; i < obsolete.size(); i += 500) {
+            ResearchRun.delete("id in ?1 and startedAt < ?2", obsolete.subList(i, Math.min(i + 500, obsolete.size())), cutoff);
+        }
     }
 }

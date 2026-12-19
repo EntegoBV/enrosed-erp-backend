@@ -10,6 +10,9 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.EntityManager;
 import jakarta.ws.rs.NotFoundException;
 
+import java.util.HashSet;
+import java.util.Set;
+
 import static be.enrosed.research.CompanyResearch.Kind;
 
 /** The caller supplies only a request ID. Never accept a search query, VAT number or website from a client. */
@@ -52,6 +55,39 @@ public class ResearchRequests {
         String vat = CompanyInput.labelledVat(row.message);
         return new Subject(CompanyInput.create(row.companyName, null, vat, row.contactName, vat != null),
                 row.status == ContactInquiryStatus.NEW || row.status == ContactInquiryStatus.READ);
+    }
+
+    /** No inference by name or email. Only a fully matching company, VAT number and country share a saved check. */
+    CompanyInput customer(long id) {
+        var row = em.find(SalesEntities.CustomerEntity.class, id);
+        return row == null ? null : buyer(row.company, row.countryCode, row.vatNumber, row.contact);
+    }
+
+    private static CompanyInput buyer(String company, String country, String vat, String contact) {
+        var input = CompanyInput.create(company, country, vat, contact, false);
+        return input.vat().problem() == null && !input.vat().countryMismatch() ? input : null;
+    }
+
+    /** Retain one completed snapshot while its source exists. Read scalar fields only, never orders or attachments. */
+    Set<String> retainedIdentities() {
+        Set<String> keys = new HashSet<>();
+        String entity = em.getMetamodel().entity(SalesEntities.CustomerEntity.class).getName();
+        for (Object[] row : em.createQuery("select c.company,c.countryCode,c.vatNumber,c.contact from " + entity
+                + " c where c.vatNumber is not null", Object[].class).getResultList()) {
+            CompanyInput input = buyer((String) row[0], (String) row[1], (String) row[2], (String) row[3]);
+            if (input != null) keys.add(input.fingerprint());
+        }
+        for (Object[] row : em.createQuery("select r.companyName,r.companyCountryCode,r.vatNumber,r.contactName"
+                + " from CustomerLoginRequestEntity r where r.source <> 'NEW_LINK' and r.status <> 'REJECTED'",
+                Object[].class).getResultList()) {
+            keys.add(CompanyInput.create((String) row[0], (String) row[1], (String) row[2], (String) row[3], false).fingerprint());
+        }
+        for (Object[] row : em.createQuery("select c.companyName,c.contactName,c.message from ContactInquiryEntity c"
+                + " where c.status <> :spam", Object[].class).setParameter("spam", ContactInquiryStatus.SPAM).getResultList()) {
+            String vat = CompanyInput.labelledVat((String) row[2]);
+            keys.add(CompanyInput.create((String) row[0], null, vat, (String) row[1], vat != null).fingerprint());
+        }
+        return keys;
     }
 
     private Subject sale(long id) {
