@@ -45,7 +45,8 @@ public class SendStore implements StoreListener {
         }
         if (byRemote.isEmpty()) return;
         StringBuilder where = new StringBuilder("select o.id, o.sentRemoteId, o.rfcMessageId, o.state, o.username, o.bccJson,"
-                + " o.dutchText from InboxOutboxEntity o where o.mailboxId = :mailbox and (o.sentRemoteId in :remote");
+                + " o.dutchText, o.forwardOfMessageId, o.chatKey from InboxOutboxEntity o"
+                + " where o.mailboxId = :mailbox and (o.sentRemoteId in :remote");
         if (!byRfc.isEmpty()) where.append(" or o.rfcMessageId in :rfc");
         where.append(")");
         var query = em.createQuery(where.toString(), Object[].class)
@@ -63,6 +64,15 @@ public class SendStore implements StoreListener {
             InboxMessageEntity mail = sentRemoteId != null ? byRemote.get(sentRemoteId) : null;
             if (mail == null && rfcMessageId != null) mail = byRfc.get(rfcMessageId);
             if (mail == null) continue;
+            // A forward to a different address still has the original sales number in its subject. That number
+            // must not turn the new recipient into the customer's default reply address on this or a later sync.
+            if (found[7] != null && thread.id.equals(mail.threadId) && thread.messageCount == 1
+                    && InboxThreadEntity.LINK_DOCUMENT.equals(thread.linkSource)
+                    && ("e-" + thread.counterpartEmail).equals(found[8])) {
+                thread.partyType = null;
+                thread.partyId = null;
+                thread.linkSource = InboxThreadEntity.LINK_MANUAL;
+            }
             em.createQuery("update InboxOutboxEntity o set o.sentMessageId = :mail, o.sentThreadId = :thread,"
                             + " o.sentRemoteId = coalesce(o.sentRemoteId, :remote), o.sentAt = coalesce(o.sentAt, :at),"
                             + " o.updatedAt = :now where o.id = :id and (o.sentRemoteId is null or o.sentRemoteId = :remote)")
