@@ -74,17 +74,7 @@
                 </tr>
               </table>
 
-              <p style="margin:28px 0 0">{t.mailClosing},</p>
-
-              <div style="margin-top:16px;padding-top:18px;border-top:1px solid #ece5df">
-                <p style="margin:0;color:#241a17;font-size:16px;font-weight:700">Enrosed BV</p>
-                <p style="margin:2px 0 12px;color:#8a807a;font-size:12.5px">Advice | Sales &amp; Support</p>
-                <p style="margin:0;color:#5b534e;font-size:13px;line-height:1.75">
-                  T: <a href="tel:+32470024207" style="color:#5b534e;text-decoration:none">+32 470 02 42 07</a><br/>
-                  M: <a href="mailto:hello@enrosed.com" style="color:#5b534e;text-decoration:none">hello@enrosed.com</a><br/>
-                  W: <a href="{websiteUrl}" style="color:#5b534e;text-decoration:none">enrosed.com</a>
-                </p>
-              </div>
+              {#include mail-signature.html /}
             </td>
           </tr>
         </table>

@@ -6224,6 +6224,12 @@ and pictures: `work/mail-r9/run/sq/RESULT.md`. No migration; additive only.
   `GET /{id}/facts` (read-only); `POST /{id}/message {facts: [keys] (<= 40), language (one of the 9), wish (<= 300)}`
   -> `{text, language, facts, model}`; `POST /{id}/preview {extraMessage (<= 4000)}` -> `{to, cc, subject, html}`, the
   customer mail exactly as `QuoteService.send` would build it (sample link `.../offerte/voorbeeld`), nothing sent.
+- **Customer mail signature (2026-12-19)**. Quote preview and send take an optional `mailLanguage` for one
+  email, validated against the nine supported codes. The customer record, recipient, PDF and portal keep their
+  original settings. The subject, delivery terms, greeting and signature use the email language. The shared Qute
+  include `mail-signature.html` also signs invoices, credit notes, order messages, cancellations and invitations
+  in each mail's language. Its text and contact links work with images disabled. Run `MailSignatureCheck` on
+  the test classpath for previews and delivery through an in-memory mailer.
 - **Facts** (`QuoteAiFacts.of(orderId, namesIn)`, `@Transactional` reads only, a quote only, else 409): each
   `{key, group, label (NL), detail (NL), on (ticked at open), action, claude (the English sentence Claude gets)}`.
   `request` (website request, the intake date), `prices-first` (`sales_customer_request_message.prices_shown` false),

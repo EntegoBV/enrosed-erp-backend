@@ -83,7 +83,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     Template orderMailTemplate;
 
     @ConfigProperty(name = "enrosed.website.base-url", defaultValue = "https://enrosed.com")
-    String websiteBaseUrl;
+    String websiteBaseUrl = "https://enrosed.com";
 
     /** The documents, to name the invoice a credit note corrects; optional so direct construction in tests keeps working. */
     @jakarta.inject.Inject
@@ -153,6 +153,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
 
         String body = quoteMailTemplate
                 .data("languageCode", language.code())
+                .data("websiteUrl", websiteHome(language))
                 .data("logoUrl", BRAND_LOGO_URL)
                 .data("order", order)
                 .data("customer", customer)
@@ -289,7 +290,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
                                         AdvanceAgreement advanceAgreement) {
         boolean allKnown = deliveryLines.stream().allMatch(DeliveryLine::known);
 
-        /* The mail leaves in the customer's language, just like the PDF. */
+        /* The customer view carries any language chosen for this mail only. */
         Language language = customer.language();
         Map<String, String> text = DocumentText.of(language);
         /* A website order went out as an order: the customer is told this is its adjusted
@@ -298,6 +299,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
 
         String body = quoteMailTemplate
                 .data("languageCode", language.code())
+                .data("websiteUrl", websiteHome(language))
                 .data("logoUrl", BRAND_LOGO_URL)
                 .data("order", order)
                 .data("customer", customer)
@@ -534,7 +536,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         String body = cancellationMailTemplate
                 .data("languageCode", language.code())
                 .data("logoUrl", BRAND_LOGO_URL)
-                .data("websiteUrl", websiteBaseUrl)
+                .data("websiteUrl", websiteHome(language))
                 .data("customer", customer)
                 .data("kicker", order.number())
                 .data("title", text.get(webOrder ? "mailOrderCancelledTitle"
@@ -628,7 +630,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         return orderMailTemplate
                 .data("languageCode", language.code())
                 .data("logoUrl", BRAND_LOGO_URL)
-                .data("websiteUrl", websiteBaseUrl)
+                .data("websiteUrl", websiteHome(language))
                 .data("kicker", text.get("mailOrderKicker").formatted(mail.number()))
                 .data("title", text.get(received ? "mailOrderReceivedTitle" : "mailOrderProcessingTitle"))
                 .data("contact", notBlank(mail.contactName()) ? mail.contactName().strip() : null)
@@ -669,10 +671,13 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
     }
 
     /** The website page in the customer's language: English lives at the root, the others under their code. */
-    String websitePage(Language language, String page) {
+    private String websiteHome(Language language) {
         String base = websiteBaseUrl.replaceAll("/+$", "");
-        String code = language.code().toLowerCase(java.util.Locale.ROOT);
-        return base + ("en".equals(code) ? "" : "/" + code) + "/" + page + "/";
+        return base + (language == Language.EN ? "/" : "/" + language.code() + "/");
+    }
+
+    String websitePage(Language language, String page) {
+        return websiteHome(language) + page + "/";
     }
 
     private void deliverWithoutAttachment(String to, String cc, String subject, String body, String number) {
@@ -750,7 +755,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         return accountInviteTemplate
                 .data("languageCode", language.code())
                 .data("logoUrl", BRAND_LOGO_URL)
-                .data("websiteUrl", websiteBaseUrl)
+                .data("websiteUrl", websiteHome(language))
                 .data("kicker", text.get("mailAccountInviteKicker"))
                 .data("title", text.get(first ? "mailAccountInviteTitle" : "mailAccountInviteTitleNewLink"))
                 .data("contact", notBlank(invitation.contactName()) ? invitation.contactName().strip() : null)

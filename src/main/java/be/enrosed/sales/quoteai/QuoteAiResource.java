@@ -2,6 +2,7 @@ package be.enrosed.sales.quoteai;
 
 import be.enrosed.sales.application.QuoteService;
 import be.enrosed.sales.application.port.out.QuoteMailer;
+import be.enrosed.shared.Language;
 import be.enrosed.shared.security.AdminIdentityProvider;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
@@ -32,8 +33,21 @@ public class QuoteAiResource {
     /** `available` is false without the key or with the feature off. */
     public record Status(boolean available) {}
 
-    /** The extra words as they would go out: at most 4000 characters; empty or null = the mail as today. */
-    public record PreviewRequest(String extraMessage) {}
+    /** The extra words and optional language of the mail, as on the final send. */
+    public record PreviewRequest(String extraMessage, String mailLanguage) {
+        public PreviewRequest(String extraMessage) {
+            this(extraMessage, null);
+        }
+    }
+
+    /** Preview and send accept the same languages as the writer. Older clients omit the override. */
+    public static Language mailLanguage(String code) {
+        try {
+            return Language.requireSupported(code, null);
+        } catch (IllegalArgumentException unknown) {
+            throw QuoteAiService.refusal(400, QuoteAiService.BAD_LANGUAGE);
+        }
+    }
 
     @Inject QuoteAiService service;
     @Inject QuoteService quotes;
@@ -63,6 +77,6 @@ public class QuoteAiResource {
     public QuoteMailer.Preview preview(@PathParam("id") long id, PreviewRequest request) {
         String extra = request == null ? null : request.extraMessage();
         if (extra != null && extra.length() > QuoteAiService.MAX_TEXT) throw new BadRequestException("Het extra bericht is te lang (maximaal 4000 tekens)");
-        return quotes.previewQuoteMail(id, extra);
+        return quotes.previewQuoteMail(id, extra, request == null ? null : mailLanguage(request.mailLanguage()));
     }
 }

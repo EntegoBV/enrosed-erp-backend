@@ -573,6 +573,13 @@ public class QuoteService {
      */
     @Transactional
     public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted, String extraMessage) {
+        return send(orderId, personalMessage, belowMinimumAccepted, extraMessage, null);
+    }
+
+    /** The language selected on the AI sheet belongs to this quote email. The PDF keeps the customer's language. */
+    @Transactional
+    public SalesOrder send(long orderId, String personalMessage, boolean belowMinimumAccepted, String extraMessage,
+                           Language mailLanguage) {
         String extra = extraMessage == null || extraMessage.isBlank() ? null : extraMessage.strip();
         requireMessageLength(extra);
         SalesOrder order = salesOrders.get(orderId);
@@ -615,16 +622,17 @@ public class QuoteService {
         String portalUrl = portalUrl(token);
 
         QuoteDocumentRenderer.Document document = renderer.render(order, priced, customer, portalUrl);
-        MailParts parts = mailParts(order, priced, customer);
+        Customer mailCustomer = customer.withMailLanguage(mailLanguage);
+        MailParts parts = mailParts(order, priced, mailCustomer);
         List<QuoteMailer.DeliveryLine> deliveryLines = parts.deliveryLines();
         DeliveryTermsState terms = parts.terms();
         FreightState freightState = parts.freight();
 
         if (extra == null) {
-            mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
+            mailer.sendQuote(order, mailCustomer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
                     mailSummary(order, priced));
         } else {
-            mailer.sendQuote(order, customer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
+            mailer.sendQuote(order, mailCustomer, portalUrl, document, personalMessage, deliveryLines, parts.notice(),
                     mailSummary(order, priced), extra);
         }
         /* The customer of a website order approves these figures and no others. */
@@ -701,6 +709,11 @@ public class QuoteService {
      */
     @Transactional
     public QuoteMailer.Preview previewQuoteMail(long orderId, String extraMessage) {
+        return previewQuoteMail(orderId, extraMessage, null);
+    }
+
+    @Transactional
+    public QuoteMailer.Preview previewQuoteMail(long orderId, String extraMessage, Language mailLanguage) {
         SalesOrder order = salesOrders.get(orderId);
         if (order.isClaimDocument()) throw new BusinessRuleException("Een voorbeeld met AI kan alleen bij een offerte");
         if (order.customerId() == null) throw new BusinessRuleException("Koppel eerst een klant aan de offerte");
@@ -709,9 +722,10 @@ public class QuoteService {
             throw new BusinessRuleException("Klant " + customer.company() + " heeft geen e-mailadres");
         }
         PricedOrder priced = salesOrders.price(order);
-        MailParts parts = mailParts(order, priced, customer);
+        Customer mailCustomer = customer.withMailLanguage(mailLanguage);
+        MailParts parts = mailParts(order, priced, mailCustomer);
         String extra = extraMessage == null || extraMessage.isBlank() ? null : extraMessage.strip();
-        QuoteMailer.Preview preview = mailer.previewQuote(order, customer, portalUrl("voorbeeld"), null, extra,
+        QuoteMailer.Preview preview = mailer.previewQuote(order, mailCustomer, portalUrl("voorbeeld"), null, extra,
                 parts.deliveryLines(), parts.notice(), mailSummary(order, priced));
         if (preview == null) throw new BusinessRuleException("Een voorbeeld van de mail kan hier niet gemaakt worden");
         return preview;

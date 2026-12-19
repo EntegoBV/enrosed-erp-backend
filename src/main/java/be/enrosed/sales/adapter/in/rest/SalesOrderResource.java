@@ -12,6 +12,7 @@ import be.enrosed.shared.Language;
 import be.enrosed.sales.domain.QuoteRevision;
 import be.enrosed.sales.domain.DocumentType;
 import be.enrosed.sales.domain.SalesOrder;
+import be.enrosed.sales.quoteai.QuoteAiResource;
 import be.enrosed.shared.security.AdminIdentityProvider;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.ws.rs.*;
@@ -58,9 +59,13 @@ public class SalesOrderResource {
     /**
      * {@code belowMinimumAccepted}: staff answered "Toch versturen" to a quote or invoice under the minimum order.
      * {@code extraMessage} ("Versturen met AI", a quote only): the extra words staff kept, printed after the mail's
-     * opening sentence; absent, as from an older screen, the mail is the one it always was.
+     * opening sentence. The optional {@code mailLanguage} applies to this quote email only.
      */
-    public record SendRequest(String message, Boolean belowMinimumAccepted, String extraMessage) {
+    public record SendRequest(String message, Boolean belowMinimumAccepted, String extraMessage, String mailLanguage) {
+        public SendRequest(String message, Boolean belowMinimumAccepted, String extraMessage) {
+            this(message, belowMinimumAccepted, extraMessage, null);
+        }
+
         public SendRequest(String message, Boolean belowMinimumAccepted) {
             this(message, belowMinimumAccepted, null);
         }
@@ -853,7 +858,8 @@ public class SalesOrderResource {
     public OrderView send(@PathParam("id") long id, SendRequest request) {
         SalesOrder sent = quotes.send(id, request == null ? null : request.message(),
                 request != null && Boolean.TRUE.equals(request.belowMinimumAccepted()),
-                request == null ? null : request.extraMessage());
+                request == null ? null : request.extraMessage(),
+                request == null ? null : QuoteAiResource.mailLanguage(request.mailLanguage()));
         return view(sent);
     }
 

@@ -97,6 +97,14 @@ public record Customer(
         return language == null ? Language.NL : language;
     }
 
+    /** A view for a single mail. The customer's saved preference remains the default. */
+    public Customer withMailLanguage(Language mailLanguage) {
+        if (mailLanguage == null || mailLanguage == language()) return this;
+        return new Customer(id, company, contact, email, phone, vatNumber, countryCode, mailLanguage, address,
+                postalCode, city, incoterm, paymentTerms, notes, createdAt, partner, partnerSharePct,
+                partnerCostPct, fiscalRepresentative, invoiceNote, crmStatus, touchpoints);
+    }
+
     /** The same customer delivered at another address: what a website order's freight is priced on. */
     public Customer withDeliveryAddress(String address, String postalCode, String city) {
         return new Customer(id, company, contact, email, phone, vatNumber, countryCode, language, address,
