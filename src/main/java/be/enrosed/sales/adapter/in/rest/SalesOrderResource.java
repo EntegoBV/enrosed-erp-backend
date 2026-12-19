@@ -47,6 +47,7 @@ public class SalesOrderResource {
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerService customers;
     @jakarta.inject.Inject be.enrosed.sales.application.CustomerAddressTakeover addressTakeover;
     @jakarta.inject.Inject be.enrosed.sales.application.SalesLoadRecords loadRecords;
+    @jakarta.inject.Inject be.enrosed.sales.application.PalletScans palletScans;
     @jakarta.inject.Inject jakarta.enterprise.inject.Instance<be.enrosed.sales.application.SalesListPreloads> listPreloads;
 
     public SalesOrderResource(SalesOrderService salesOrders, QuoteService quotes) {
@@ -934,6 +935,18 @@ public class SalesOrderResource {
     }
 
     /* ---- laadindeling (load record): what was really loaded; never changes the order ---------------- */
+
+    /** Warehouse progress against the effective packing slip. Reading never starts a round. */
+    @GET @Path("/{id}/pallet-scan")
+    public Response palletScan(@PathParam("id") long id) {
+        return Response.ok(palletScans.get(id)).header("Cache-Control", "no-store").build();
+    }
+
+    @POST @Path("/{id}/pallet-scan")
+    public be.enrosed.sales.application.PalletScans.View confirmCarton(@PathParam("id") long id,
+            be.enrosed.sales.application.PalletScans.Input input) {
+        return palletScans.apply(id, input);
+    }
 
     /** 200 with the laadindeling, 204 when none. */
     @GET @Path("/{id}/load-record")

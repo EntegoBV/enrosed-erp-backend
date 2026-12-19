@@ -6817,3 +6817,22 @@ No earlier transient advice can be reconstructed. Company checks now retain
 the last completed run for an exact matching existing customer or a retained
 non-spam inquiry or non-rejected login. Older attempts and unlinked results
 are purged after 14 days. Opening the dossier never starts paid web research.
+
+## Pallet scanning (2026-12-19)
+
+Staff use GET and POST `/api/sales-orders/{id}/pallet-scan`. GET returns the effective packing-slip layout
+from `QuoteService.slipUnits`, a plan identifier, round, totals, progress per unit and product, and the last
+confirmed action. Only order articles are loaded for the scanner. No changes to the packing rule, freight,
+stock, shipment, quote, 3D load record or website order state. Credit notes, loose cartons and partner advances
+have no picking plan. An incomplete layout cannot be marked complete.
+
+Each SCAN, MANUAL or UNDO changes one carton. The client supplies a fresh requestId (UUID), planId, round,
+position (one-based), productId and the line's lastId as base. SCAN also sends the outer EAN-13 or ITF-14.
+The server validates the code, the selected unit, capacity and any required confirmedPieces. The same requestId
+is used on a network retry. A change to the same line requires a refresh. Independent lines can progress
+concurrently. RESTART after a plan change requires the latest overall revision as base. Earlier rounds are kept.
+
+`sales_pallet_scan` is an append-only event table. The additive, rerunnable migration
+`docs/migrations/2026-12-19/sales-pallet-scan-postgresql.sql` is wired into the production image and migration
+runner. The order row is locked via the same read-only lock as the load record. Run `PalletScanCheck` on
+the test classpath for label, assignment and changed-layout checks.

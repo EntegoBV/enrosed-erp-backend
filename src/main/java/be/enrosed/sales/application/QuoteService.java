@@ -243,7 +243,7 @@ public class QuoteService {
         java.util.Map<String, String> text = be.enrosed.shared.DocumentText.of(language);
         String karType = kar ? text.get("karType") : null;
         /* "Zonder pallets": nothing is on a pallet, so every product comes once, in the one list below. */
-        java.util.List<SlipUnit> units = options.packingSlipPlain() ? java.util.List.of() : slipUnits(order);
+        java.util.List<SlipUnit> units = options.packingSlipPlain() ? java.util.List.of() : slipUnits(order, null);
         for (int i = 0; i < units.size(); i++) {
             SlipUnit unit = units.get(i);
             java.util.List<QuoteDocumentRenderer.PackingItem> items = new java.util.ArrayList<>();
@@ -325,7 +325,7 @@ public class QuoteService {
     }
 
     /** One pallet or kar the pakbon prints, whatever it comes from. */
-    private record SlipUnit(String label, String type, Integer heightCm, java.util.List<OrderPallet.Item> items) {}
+    record SlipUnit(String label, String type, Integer heightCm, java.util.List<OrderPallet.Item> items) {}
 
     /**
      * Where the pakbon's pallets come from, the first that applies (2026-12-10, laadindeling round):
@@ -338,9 +338,9 @@ public class QuoteService {
      * pallets carry (2026-12-10, ENR-2026-0043: saved on 5 pallets, the order then grew to 6 and the pakbon
      * left 22 omdozen out). One that no longer does is kept, but the pakbon prints the order's pallets.</p>
      */
-    private java.util.List<SlipUnit> slipUnits(SalesOrder order) {
+    java.util.List<SlipUnit> slipUnits(SalesOrder order, Map<Long, Product> loaded) {
         if (order.loadMode() != LoadMode.PALLETS) return java.util.List.of();
-        java.util.List<SlipUnit> planned = plannedUnits(order);
+        java.util.List<SlipUnit> planned = plannedUnits(order, loaded);
         var record = loadRecords == null || !loadRecords.isResolvable() || order.id() == null
                 ? java.util.Optional.<SalesLoadRecords.View>empty() : loadRecords.get().find(order.id());
         if (record.isPresent() && !record.get().units().isEmpty()
@@ -399,7 +399,7 @@ public class QuoteService {
     }
 
     /** The order's own pallets for the pakbon: its hand pallets, else the server's automatic ones. */
-    private java.util.List<SlipUnit> plannedUnits(SalesOrder order) {
+    private java.util.List<SlipUnit> plannedUnits(SalesOrder order, Map<Long, Product> loaded) {
         if (!order.pallets().isEmpty()) {
             return order.pallets().stream()
                     .map(pallet -> new SlipUnit(pallet.label(), pallet.type(), pallet.heightCm(), pallet.items()))
@@ -412,7 +412,7 @@ public class QuoteService {
         String type = palletWord(order.palletProfileOrNull());
         java.util.List<PricedOrder.AutoPallet> automatic;
         try {
-            automatic = salesOrders.price(order).totals().autoPallets();
+            automatic = loaded == null ? salesOrders.price(order).totals().autoPallets() : salesOrders.scanPallets(order, loaded);
         } catch (RuntimeException unpriceable) {
             /* A document that cannot be priced right now still gets its pakbon, as before: plain lines. */
             automatic = java.util.List.of();
@@ -469,7 +469,7 @@ public class QuoteService {
     }
 
     /** On a Deense kar a unit still called "Pallet n" (the ERP's automatic name) prints as "Kar n"; an own name stays. */
-    private static String asKarLabel(String label) {
+    static String asKarLabel(String label) {
         var automatic = OrderPallet.AUTOMATIC_LABEL.matcher(label.strip());
         return automatic.matches() && "Pallet".equals(automatic.group(1)) ? "Kar " + automatic.group(2) : label;
     }

@@ -344,6 +344,13 @@ public class SalesOrderService {
         return priceSplit(order, splitOrders != null && splitOrders.isResolvable() ? splitOrders.get().pricing(order) : null);
     }
 
+    /** A scanner already loaded the order's articles in one read. Keep the same calculator without loading
+     * the entire catalogue again for every carton. Only the resulting layout leaves the service. */
+    List<PricedOrder.AutoPallet> scanPallets(SalesOrder order, Map<Long, Product> articles) {
+        var terms = splitOrders != null && splitOrders.isResolvable() ? splitOrders.get().pricing(order) : null;
+        return priceSplit(order, terms, null, false, null, articles).totals().autoPallets();
+    }
+
     /**
      * The rule this document counts its automatic pallets by. A stored document has the one it was
      * made with, and only the id says which: a draft of it, or any copy of the record rebuilt in
@@ -474,9 +481,14 @@ public class SalesOrderService {
 
     private PricedOrder priceSplit(SalesOrder order, SalesSplitPricing splitPricing, PageLookups page, boolean staffHints,
                                    PalletCountRule givenRule) {
-        splitPricing = SalesSplits.activePricing(order, splitPricing);
         Map<Long, Product> byId = page != null ? page.products()
                 : products.list().stream().collect(Collectors.toMap(Product::id, Function.identity()));
+        return priceSplit(order, splitPricing, page, staffHints, givenRule, byId);
+    }
+
+    private PricedOrder priceSplit(SalesOrder order, SalesSplitPricing splitPricing, PageLookups page, boolean staffHints,
+                                   PalletCountRule givenRule, Map<Long, Product> byId) {
+        splitPricing = SalesSplits.activePricing(order, splitPricing);
         Country country = page == null ? countries.find(order.countryCode())
                 : page.countries().computeIfAbsent(String.valueOf(order.countryCode()),
                         code -> Optional.ofNullable(countries.find(order.countryCode()))).orElse(null);

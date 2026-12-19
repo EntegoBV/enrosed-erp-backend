@@ -187,6 +187,7 @@ COPY docs/migrations/2026-12-19/company-research-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-19/inbox-sales-archive-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-19/carrier-markup-postgresql.sql ./migrations/
 COPY docs/migrations/2026-12-19/customer-insight-postgresql.sql ./migrations/
+COPY docs/migrations/2026-12-19/sales-pallet-scan-postgresql.sql ./migrations/
 RUN chmod 0555 ./scripts/run-postgresql-schema-migrations.sh
 
 # Retain image-heavy PDF export headroom while allowing the idle heap to shrink
