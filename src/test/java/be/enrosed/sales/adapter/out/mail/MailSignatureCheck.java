@@ -119,7 +119,19 @@ public final class MailSignatureCheck {
         check(doc.text().contains(CONTACT) && html.contains("Camille &amp; Alex"), label + " contact escaping");
         check(doc.select("div.signature").size() == 1, label + " signature count");
         Element signature = doc.selectFirst("div.signature");
-        check(signature.text().contains("ENROSED BV"), label + " brand");
+        check(signature.select("p").stream().anyMatch(p -> "ENROSED".equals(p.text()))
+                && !signature.text().contains("ENROSED BV"), label + " brand");
+        var rows = signature.select("table table tr");
+        check(rows.size() == 3, label + " separate contact rows");
+        var icons = List.of("phone", "mail", "globe");
+        var contacts = List.of("tel:+32470024207", "mailto:hello@enrosed.com", home);
+        for (int i = 0; i < rows.size(); i++) {
+            var row = rows.get(i);
+            check(row.select("img[src='" + SITE + "/brand/mail/" + icons.get(i) + ".png'][alt='']").size() == 1,
+                    label + " icon " + icons.get(i));
+            var link = row.selectFirst("a[href='" + contacts.get(i) + "']");
+            check(link != null && !link.text().isBlank(), label + " readable contact " + i);
+        }
         String role = words.get("mailSignatureRole");
         check(role != null && !role.isBlank() && signature.text().contains(role), label + " translated role");
         String closing = words.get("mailClosing");
