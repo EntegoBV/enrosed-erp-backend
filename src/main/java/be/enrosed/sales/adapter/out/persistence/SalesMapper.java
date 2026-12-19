@@ -118,7 +118,7 @@ final class SalesMapper {
                 entity.partnerPurchaseOrderId, entity.partnerSharePct, Boolean.TRUE.equals(entity.partnerSettlement),
                 entity.salesChannel, entity.purpose, entity.sourcePurchaseOrderId, entity.paymentPlan,
                 entity.creditedInvoiceId, CreditReason.of(entity.creditReason), entity.goodsReturnedAt,
-                entity.palletSpillCm);
+                entity.palletSpillCm, entity.freightMarkup);
     }
 
     private static PickupLocationSnapshot pickupSnapshot(SalesOrderEntity entity) {
@@ -164,6 +164,7 @@ final class SalesMapper {
         entity.freightRatePerCbmEur = order.freightRatePerCbmEur();
         entity.freightCarrierId = order.freightCarrierId();
         entity.freightCarrierExtraEur = order.freightCarrierExtraEur();
+        entity.freightMarkup = order.freightMarkup();
         entity.docType = order.docType();
         entity.invoiceDueDate = order.invoiceDueDate();
         entity.paidAt = order.paidAt();

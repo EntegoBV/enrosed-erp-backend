@@ -7,6 +7,7 @@ import be.enrosed.catalog.domain.Product;
 import be.enrosed.sales.domain.*;
 import be.enrosed.shared.Language;
 import be.enrosed.shared.Money;
+import be.enrosed.shipping.domain.CarrierQuote;
 import jakarta.enterprise.context.ApplicationScoped;
 
 import java.math.BigDecimal;
@@ -146,6 +147,10 @@ public class SalesPricingCalculator {
     }
 
     public PricedOrder price(SalesOrder order, Map<Long, Product> productsById, Context context) {
+        return price(order, productsById, context, false);
+    }
+
+    PricedOrder price(SalesOrder order, Map<Long, Product> productsById, Context context, boolean staffDetail) {
 
         SalesSplitPricing split = context.splitPricing();
         if (split != null && (split.lines().size() != order.lines().size()
@@ -361,6 +366,7 @@ public class SalesPricingCalculator {
         BigDecimal handling = BigDecimal.ZERO;
         boolean freightIsMinimum = false;
         String carrierFreightIssue = null;
+        CarrierQuote carrierQuote = null;
 
         boolean hasShipment = cartonsTotal > 0;
         if (country != null && hasShipment && !automaticDiscountsExcluded(order)) handling = Money.nz(country.handling());
@@ -402,10 +408,10 @@ public class SalesPricingCalculator {
                 } else if (palletsForFreight <= 0) {
                     carrierFreightIssue = "De staffel rekent per pallet; dit order heeft er geen";
                 } else {
-                    be.enrosed.shipping.domain.CarrierQuote quote =
+                    CarrierQuote quote =
                             be.enrosed.shipping.domain.CarrierPricing.quote(carrier,
                                     order.countryCode(), postcode, palletsForFreight, kind,
-                                    weightTotal);
+                                    weightTotal, order.freightMarkup());
                     if (quote == null) {
                         carrierFreightIssue = carrier.lane(order.countryCode()) == null
                                 ? carrier.name() + " heeft geen tarief voor dit land"
@@ -414,6 +420,8 @@ public class SalesPricingCalculator {
                     } else {
                         /* The internal top-up dissolves into the customer's
                            freight amount; our screens show it separately. */
+                        if (staffDetail && split == null && order.freight() != FreightState.TE_BEPALEN)
+                            carrierQuote = quote;
                         freight = quote.totalEur()
                                 .add(Money.nz(order.freightCarrierExtraEur()));
                     }
@@ -534,7 +542,7 @@ public class SalesPricingCalculator {
         for (int index = 0; index < lines.size(); index++) {
             finalLines.add(lines.get(index).withFinalMargin(finalCosts.get(index), finalNets.get(index)));
         }
-        return new PricedOrder(finalLines, totals, validation, extraLines);
+        return new PricedOrder(finalLines, totals, validation, extraLines, service ? null : carrierQuote);
     }
 
     /**

@@ -1,6 +1,7 @@
 package be.enrosed.sales.domain;
 
 import be.enrosed.catalog.domain.OrderStep;
+import be.enrosed.shipping.domain.CarrierQuote;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.math.BigDecimal;
@@ -9,7 +10,13 @@ import java.util.List;
 /** Volledig doorgerekende verkooporder. */
 public record PricedOrder(List<Line> lines, Totals totals, Validation validation,
                           /** The free lines as priced: description, quantity, unit price and their total. */
-                          List<ExtraLine> extraLines) {
+                          List<ExtraLine> extraLines,
+                          /** Only the staff detail receives the breakdown used to price this document. */
+                          @JsonInclude(JsonInclude.Include.NON_NULL) CarrierQuote carrierQuote) {
+
+    public PricedOrder(List<Line> lines, Totals totals, Validation validation, List<ExtraLine> extraLines) {
+        this(lines, totals, validation, extraLines, null);
+    }
 
     /** Compatibility for callers written before the free lines existed. */
     public PricedOrder(List<Line> lines, Totals totals, Validation validation) {

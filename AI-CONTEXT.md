@@ -2787,6 +2787,20 @@ Bijkomende kosten, and the Bankkosten/Koersverschil cost of `keepDifferenceAs` s
 - DELETE `…/links` is unchanged (the ERP's 'Splitsing aanpassen' still uses it: it links the same payments again).
 - No schema change.
 
+## ENROSED freight markup by carrier (2026-12-19)
+
+The staff-only `PUT /api/carriers/{id}/markup` updates the schedule under a row lock and checks
+`previous` against the stored markup. Ordinary tariff edits leave the schedule alone. Each percentage
+applies only to its slice of the shipment's total carrier cost including diesel, percentage and fixed
+lane charges. Round the sum once to cents, then add any manual order extra and handling separately.
+The customer sees the combined freight. Only the staff detail receives `priced.carrierQuote`.
+
+The additive migration `docs/migrations/2026-12-19/carrier-markup-postgresql.sql` leaves old rows
+untouched. A null `freight_markup` means zero automatic markup. Sales documents keep a private copy
+of the schedule when made or when switching to a carrier. Preview and save take this from the server.
+An invoice from a quote keeps its source schedule. A duplicate starts with today's. This freezes
+only the markup rules. The underlying carrier tariff follows the existing live lookup.
+
 ## Automatische pallettelling: strikt of gemengd (2026-11-04)
 
 Emre: "Ja, gemengd tellen". Without hand-built pallets the freight (COUNTRY_PALLET, CARRIER), the PDF, the portal and

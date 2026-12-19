@@ -1,5 +1,7 @@
 package be.enrosed.shipping.adapter.out.persistence;
 
+import be.enrosed.shared.BusinessRuleException;
+import be.enrosed.shared.NotFoundException;
 import be.enrosed.shipping.adapter.out.persistence.ShippingEntities.CarrierEntity;
 import be.enrosed.shipping.adapter.out.persistence.ShippingEntities.CarrierLaneEntity;
 import be.enrosed.shipping.adapter.out.persistence.ShippingEntities.CarrierTierEntity;
@@ -7,9 +9,11 @@ import be.enrosed.shipping.adapter.out.persistence.ShippingEntities.CarrierZoneE
 import be.enrosed.shipping.application.CarrierRepository;
 import be.enrosed.shipping.domain.Carrier;
 import be.enrosed.shipping.domain.CarrierLane;
+import be.enrosed.shipping.domain.CarrierMarkup;
 import be.enrosed.shipping.domain.CarrierTier;
 import be.enrosed.shipping.domain.CarrierZone;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.persistence.LockModeType;
 import jakarta.transaction.Transactional;
 
 import java.math.BigDecimal;
@@ -45,16 +49,39 @@ public class PanacheCarrierRepository implements CarrierRepository {
                 .firstResultOptional().map(this::toDomain);
     }
 
+    private CarrierEntity locked(long id) {
+        CarrierEntity entity = CarrierEntity.findById(id, LockModeType.PESSIMISTIC_WRITE);
+        if (entity == null) throw new NotFoundException("Verzendorganisatie", id);
+        return entity;
+    }
+
+    /** A margin-only edit never replaces any of the supplier's zones or tier rows. */
+    @Override
+    @Transactional
+    public Carrier saveMarkup(long id, CarrierMarkup expected, CarrierMarkup markup) {
+        CarrierEntity entity = locked(id);
+        if (!expected.equals(markupOf(entity))) {
+            throw new BusinessRuleException("De ENROSED-marge is intussen gewijzigd. Vernieuw de pagina en controleer de schijven.");
+        }
+        entity.markup = markup;
+        be.enrosed.shared.http.RequestReads.forget(reads);
+        return toDomain(entity);
+    }
+
+    private static CarrierMarkup markupOf(CarrierEntity entity) {
+        return entity.markup == null ? CarrierMarkup.NONE : entity.markup;
+    }
+
     @Override
     @Transactional
     public Carrier save(Carrier carrier) {
-        CarrierEntity entity = carrier.id() == null
-                ? new CarrierEntity() : CarrierEntity.findById(carrier.id());
-        if (entity == null) entity = new CarrierEntity();
+        CarrierEntity entity = carrier.id() == null ? new CarrierEntity() : locked(carrier.id());
         entity.name = carrier.name();
         entity.fullName = carrier.fullName();
         entity.active = carrier.active();
         entity.dieselSurchargePct = carrier.dieselSurchargePct();
+        // Existing tariffs and margins are edited independently, including from older clients.
+        if (carrier.id() == null) entity.markup = carrier.markup();
         entity.validUntil = carrier.validUntil();
         entity.notes = carrier.notes();
         entity.persist();
@@ -141,7 +168,7 @@ public class PanacheCarrierRepository implements CarrierRepository {
                     lane.surchargeFixedEur, lane.surchargeNote, zones, tiers));
         }
         return new Carrier(entity.id, entity.name, entity.fullName, entity.active,
-                entity.dieselSurchargePct, entity.validUntil, entity.notes, lanes);
+                entity.dieselSurchargePct, entity.validUntil, entity.notes, lanes, markupOf(entity));
     }
 
     private static List<BigDecimal> parsePrices(String csv) {

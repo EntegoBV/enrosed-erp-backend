@@ -582,7 +582,7 @@ public class PublicQuoteService {
                                   Customer customer, SalesOrder changing) {
         return prepare(new PreviewRequest(language, fulfillment, customer.vatNumber(),
                         destination, items, pickupLocationId), false,
-                new OrderPricing(customer, keptUnitPrices(changing), keptPriceSources(changing),
+                new OrderPricing(customer, changing, keptUnitPrices(changing), keptPriceSources(changing),
                         changing == null ? PalletCountRule.forNew() : salesOrders.palletRule(changing),
                         /* A change keeps the stored order's height and spill (a save keeps them too); its document
                            is a europallet. A new order counts on the standard pallet, standard spill included, as
@@ -818,6 +818,8 @@ public class PublicQuoteService {
                 .toList();
         SalesOrder estimate = draft(country.code(), carrier, strategy, fulfillment, lines,
                 estimateCustomer, freightState);
+        if (carrier != null && order != null && SalesOrderService.keepsCarrier(order.changing(), carrier.id()))
+            estimate = estimate.withFreightMarkup(order.changing().freightMarkup());
         Map<Long, Product> byId = preparedItems.stream()
                 .map(item -> item.product).collect(Collectors.toMap(Product::id, Function.identity()));
         /* The estimate of a request or a new order counts its pallets as a new document does (forNew, PACKED
@@ -1095,7 +1097,8 @@ public class PublicQuoteService {
                 DeliveryTermsState.VOLLEDIG, freightState, null,
                 LoadMode.PALLETS, profile, null,
                 strategy, null, carrier == null ? null : carrier.id(), null,
-                DocumentType.OFFERTE, null, null, null, null, lines, List.of());
+                DocumentType.OFFERTE, null, null, null, null, lines, List.of())
+                .withFreightMarkup(carrier == null ? null : carrier.markup());
     }
 
     /**
@@ -1208,7 +1211,7 @@ public class PublicQuoteService {
      * source of each, the rule its pallets count by and the pallet it stacks on: the stored
      * order's rule and height for a change, a new document's rule (forNew) and the standard pallet for a new order.
      */
-    private record OrderPricing(Customer customer, Map<Long, BigDecimal> keptUnitPrices, Map<Long, String> keptSources,
+    private record OrderPricing(Customer customer, SalesOrder changing, Map<Long, BigDecimal> keptUnitPrices, Map<Long, String> keptSources,
                                 PalletCountRule palletRule, PalletSpec pallet) {}
 
     /**

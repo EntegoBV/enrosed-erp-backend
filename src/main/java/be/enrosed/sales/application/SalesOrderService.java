@@ -9,6 +9,8 @@ import be.enrosed.catalog.domain.StockBatchContext;
 import be.enrosed.sales.application.ShipmentCorrectionRequired.Change;
 import be.enrosed.sales.application.port.out.SalesRepositories;
 import be.enrosed.sales.domain.*;
+import be.enrosed.shipping.domain.Carrier;
+import be.enrosed.shipping.domain.CarrierMarkup;
 import be.enrosed.sourcing.domain.LandedCost;
 import be.enrosed.sourcing.domain.OtherCost;
 import be.enrosed.sourcing.domain.PurchaseOrder;
@@ -210,7 +212,27 @@ public class SalesOrderService {
         List<SalesOrderLine> lines = exact ? withStoredOrderSteps(chosen, stored.lines()) : stepsForEdit(stored, chosen, false);
         /* Under the stored document's id, whatever id the client sent: the draft counts its pallets
            by that document's rule and shows its links. Its lines get the prices a save would pin. */
-        return withPriceSources(stored, normalized.withLinesAndPallets(lines, normalized.pallets()).withId(stored.id()));
+        return withCarrierMarkup(stored, withPriceSources(stored,
+                normalized.withLinesAndPallets(lines, normalized.pallets()).withId(stored.id())));
+    }
+
+    /**
+     * The server owns the schedule. Keeping a carrier keeps the document's terms, including
+     * no markup on legacy orders. Picking a carrier anew takes today's terms. The planner's
+     * preview, a normal save and the two freight-only saves all make the same choice.
+     */
+    private SalesOrder withCarrierMarkup(SalesOrder stored, SalesOrder proposed) {
+        Long id = proposed.freightCarrierId();
+        if (proposed.freightPricingStrategy() != FreightPricingStrategy.CARRIER || id == null)
+            return proposed.withFreightMarkup(CarrierMarkup.NONE);
+        if (keepsCarrier(stored, id)) return proposed.withFreightMarkup(stored.freightMarkup());
+        return proposed.withFreightMarkup(shippingCarriers.findById(id)
+                .map(Carrier::markup).orElse(CarrierMarkup.NONE));
+    }
+
+    static boolean keepsCarrier(SalesOrder stored, Long id) {
+        return stored != null && stored.freightPricingStrategy() == FreightPricingStrategy.CARRIER
+                && Objects.equals(stored.freightCarrierId(), id);
     }
 
     public void captureCustomerRequest(long id) {
@@ -468,7 +490,7 @@ public class SalesOrderService {
                 page == null ? tiers.list(TierScope.ORDER) : page.orderTiers(),
                 vatOf(order, country, customer, splitPricing),
                 carrier, splitPricing, palletRule, staffHints ? priceHints(order, byId) : null, minimumExempt(order),
-                leftConceptFor(order, byId, page)));
+                leftConceptFor(order, byId, page)), staffHints);
     }
 
     /**
@@ -667,10 +689,8 @@ public class SalesOrderService {
         LocalDate today = LocalDate.now();
         /* The staffel of the shipping organisation is the house standard;
            without one configured, the country tariff steps in. */
-        Long defaultCarrierId = shippingCarriers.findAll().stream()
-                .filter(be.enrosed.shipping.domain.Carrier::active)
-                .map(be.enrosed.shipping.domain.Carrier::id)
-                .findFirst().orElse(null);
+        Carrier defaultCarrier = shippingCarriers.findAll().stream().filter(Carrier::active).findFirst().orElse(null);
+        Long defaultCarrierId = defaultCarrier == null ? null : defaultCarrier.id();
         SalesOrder draft = new SalesOrder(
                 /* A concept invoice has no number yet: it gets one when it leaves (numberOnLeave). */
                 null, invoice ? null : nextNumber(),
@@ -688,6 +708,7 @@ public class SalesOrderService {
                 docType, invoice ? BusinessDays.add(today, 30) : null, null, null, null,
                 List.of(), List.of())
                 .withSalesChannel(staffAction ? null : "WEBSITE")
+                .withFreightMarkup(defaultCarrier == null ? CarrierMarkup.NONE : defaultCarrier.markup())
                 /* And the spill it is made with (2 cm since 2026-11-26), the website's request and order included. */
                 .withPalletSpillCm(settings.standardSpillCm());
         validateForSave(draft);
@@ -800,7 +821,8 @@ public class SalesOrderService {
                 .withSalesChannel(source.rawSalesChannel())
                 .withPurpose(source.purpose(), source.linkedPurchaseOrderId(), source.paymentPlan())
                 /* The quote's spill as stored, none staying none: the invoice counts the floor its quote counted. */
-                .withPalletSpillCm(source.palletSpillCm());
+                .withPalletSpillCm(source.palletSpillCm())
+                .withFreightMarkup(source.freightMarkup());
         validatePartnerAdvanceReservation(invoice, null);
         /* The hand layout is copied as the quote stands, never brought in line here as a save and
            Overnemen do: a layout its lines outgrew (an omdoos content changed after acceptance) is
@@ -1048,10 +1070,8 @@ public class SalesOrderService {
                         + " % van het inkooptotaal inclusief Enrosed-kosten en aparte kosten. Na de veiling volgt een afzonderlijke resultaatverrekening met "
                         + pct(share) + " % winstdeling."
                 : "Offerte gemaakt vanuit inkooporder " + containerReference(container) + (atCost ? " aan kostprijs." : ".");
-        Long defaultCarrierId = shippingCarriers.findAll().stream()
-                .filter(be.enrosed.shipping.domain.Carrier::active)
-                .map(be.enrosed.shipping.domain.Carrier::id)
-                .findFirst().orElse(null);
+        Carrier defaultCarrier = shippingCarriers.findAll().stream().filter(Carrier::active).findFirst().orElse(null);
+        Long defaultCarrierId = defaultCarrier == null ? null : defaultCarrier.id();
         ActorRef creator = currentActor();
         LocalDate today = LocalDate.now();
         SalesOrder draft = new SalesOrder(
@@ -1072,6 +1092,7 @@ public class SalesOrderService {
                 .withExtraLines(extras)
                 .withPartnerDeal(partner ? container.id() : null, share)
                 .withSalesChannel(channel)
+                .withFreightMarkup(atCost || defaultCarrier == null ? CarrierMarkup.NONE : defaultCarrier.markup())
                 .withPurpose(partner ? SalesPurpose.PARTNER_ADVANCE : SalesPurpose.STANDARD, container.id(),
                         request.paymentPlan() != null ? request.paymentPlan()
                                 : partner ? SalesPaymentPlan.THIRD_TWO_THIRDS_PRODUCTION : SalesPaymentPlan.FULL)
@@ -2536,6 +2557,7 @@ public class SalesOrderService {
                         changes.paymentPlanOrNull() == null ? current.paymentPlan() : changes.paymentPlan())
                 /* This rebuild carries nothing by itself: the spill settled above, or the document loses it here. */
                 .withPalletSpillCm(palletSpill);
+        updated = withCarrierMarkup(current, updated);
         /* The customer's own path (a website order) and the website's intake price their lines
            themselves; a staff save settles where each price comes from. */
         if (!byCustomer && settlesPrices) updated = withPriceSources(current, updated);
@@ -2751,6 +2773,7 @@ public class SalesOrderService {
                 current.paidAt(), current.sourceQuoteId(), current.goodsShippedAt(), current.lines(), request.pallets())
                 .carrying(current)
                 .withPalletSpillCm(palletSpill);
+        updated = withCarrierMarkup(current, updated);
         if (splitOrders != null && splitOrders.isResolvable()) splitOrders.get().requireUpdate(current, updated);
         requireNonNegative(request.manualFreightEur(), "Handmatige vracht");
         requireNonNegative(request.freightRatePerCbmEur(), "CBM-vrachttarief");
@@ -2918,6 +2941,7 @@ public class SalesOrderService {
         if (freightCarrierId != null) {
             updated = withCarrier(updated, freightCarrierId);
         }
+        updated = withCarrierMarkup(current, updated);
         validateNarrowFreightUpdate(updated);
         validatePartnerAdvanceReservation(updated, null);
         SalesOrder saved = orders.save(updated);
@@ -3202,7 +3226,7 @@ public class SalesOrderService {
                 /* The source's stored spill; a source without one takes today's standard unless its hand pallets go along (copySpill). */
                 .withPalletSpillCm(copySpill(source));
         /* A copy is a new concept: never an agreed price that ended or changed unit since. */
-        duplicate = withTodaysCustomerPrices(duplicate);
+        duplicate = withCarrierMarkup(null, withTodaysCustomerPrices(duplicate));
         validateForSave(duplicate);
         validatePartnerAdvanceReservation(duplicate, null);
         /* A copy is a new concept: it counts as a new document does (forNew, PACKED since 2026-11-25), whatever its source counts. */
@@ -3567,7 +3591,7 @@ public class SalesOrderService {
                 original.purpose(), original.linkedPurchaseOrderId(), SalesPaymentPlan.FULL,
                 original.id(), reason, null,
                 /* The invoice's spill as stored, none staying none. */
-                original.palletSpillCm());
+                original.palletSpillCm(), CarrierMarkup.NONE);
         validateForSave(creditNote);
         requireWithinCreditCap(original, creditNote);
         /* A credit note counts as the invoice it corrects. */
@@ -3727,7 +3751,7 @@ public class SalesOrderService {
                 stored.purpose(), stored.linkedPurchaseOrderId(), SalesPaymentPlan.FULL,
                 stored.creditedInvoiceId(), stored.creditReason(), stored.goodsReturnedAt(),
                 /* As update settled it: the stored one unless the save sent a number. */
-                updated.palletSpillCm());
+                updated.palletSpillCm(), CarrierMarkup.NONE);
     }
 
     /**

@@ -209,4 +209,5 @@ exec psql \
     --file=/app/migrations/planner-mail-postgresql.sql \
     --file=/app/migrations/shared-files-postgresql.sql \
     --file=/app/migrations/website-stock-postgresql.sql \
-    --file=/app/migrations/company-research-postgresql.sql
+    --file=/app/migrations/company-research-postgresql.sql \
+    --file=/app/migrations/carrier-markup-postgresql.sql

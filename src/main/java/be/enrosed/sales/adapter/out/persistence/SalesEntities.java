@@ -257,6 +257,9 @@ public final class SalesEntities {
         public Long freightCarrierId;
         @Column(precision = 19, scale = 2)
         public BigDecimal freightCarrierExtraEur;
+        @Convert(converter = be.enrosed.shipping.adapter.out.persistence.CarrierMarkupConverter.class)
+        @Column(name = "freight_markup", columnDefinition = "text")
+        public be.enrosed.shipping.domain.CarrierMarkup freightMarkup;
         @Enumerated(EnumType.STRING)
         @Column(length = 16)
         public be.enrosed.sales.domain.DocumentType docType;

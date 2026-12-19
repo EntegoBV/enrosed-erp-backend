@@ -29,6 +29,12 @@ public final class CarrierPricing {
 
     public static CarrierQuote quote(Carrier carrier, String countryCode, String postcode,
                                      int pallets, PalletKind kind, BigDecimal weightKg) {
+        return carrier == null ? null : quote(carrier, countryCode, postcode, pallets, kind, weightKg, carrier.markup());
+    }
+
+    /** Sales documents use the schedule they took when this carrier was selected. */
+    public static CarrierQuote quote(Carrier carrier, String countryCode, String postcode,
+                                     int pallets, PalletKind kind, BigDecimal weightKg, CarrierMarkup schedule) {
         if (carrier == null) return null;
         CarrierLane lane = carrier.lane(countryCode);
         if (lane == null || lane.zones().isEmpty() || lane.tiers().isEmpty()) return null;
@@ -48,16 +54,27 @@ public final class CarrierPricing {
         BigDecimal base = tier.prices().get(zoneIndex);
         if (base == null) return null;
 
+        Charges charges = charges(carrier, lane, base, schedule);
+        return new CarrierQuote(Money.money(base), Money.nz(carrier.dieselSurchargePct()), charges.dieselEur(),
+                Money.nz(lane.surchargePct()), charges.laneEur(), Money.money(lane.surchargeFixedEur()),
+                charges.carrierCostEur(), charges.markupEur(), charges.totalEur(), zone.zone().name(),
+                label(tier, kind), zone.exact(), lane.surchargeNote());
+    }
+
+    /** A tariff cell in the staff table and the cell selected for a real shipment must always agree. */
+    public record Charges(BigDecimal dieselEur, BigDecimal laneEur, BigDecimal carrierCostEur,
+                          BigDecimal markupEur, BigDecimal totalEur) {}
+
+    public static Charges charges(Carrier carrier, CarrierLane lane, BigDecimal base, CarrierMarkup schedule) {
         BigDecimal dieselPct = Money.nz(carrier.dieselSurchargePct());
         BigDecimal diesel = pct(base, dieselPct);
         BigDecimal lanePct = Money.nz(lane.surchargePct());
         BigDecimal laneEur = pct(base, lanePct);
         BigDecimal fixed = Money.nz(lane.surchargeFixedEur());
-        BigDecimal total = base.add(diesel).add(laneEur).add(fixed);
+        BigDecimal cost = Money.money(base.add(diesel).add(laneEur).add(fixed));
+        BigDecimal markup = schedule.amount(cost);
 
-        return new CarrierQuote(Money.money(base), dieselPct, diesel, lanePct, laneEur,
-                Money.money(fixed), Money.money(total), zone.zone().name(), label(tier, kind),
-                zone.exact(), lane.surchargeNote());
+        return new Charges(diesel, laneEur, cost, markup, cost.add(markup));
     }
 
     private record ZoneMatch(CarrierZone zone, boolean exact) {}

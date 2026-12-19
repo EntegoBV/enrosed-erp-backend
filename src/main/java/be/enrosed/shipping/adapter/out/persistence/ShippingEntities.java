@@ -35,6 +35,9 @@ public final class ShippingEntities {
         public boolean active = true;
         @Column(precision = 19, scale = 2)
         public BigDecimal dieselSurchargePct;
+        @jakarta.persistence.Convert(converter = CarrierMarkupConverter.class)
+        @Column(name = "freight_markup", columnDefinition = "text")
+        public be.enrosed.shipping.domain.CarrierMarkup markup;
         public LocalDate validUntil;
         @Column(length = 4000)
         public String notes;

@@ -4,6 +4,7 @@ import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shipping.application.CarrierRepository;
 import be.enrosed.shipping.domain.Carrier;
 import be.enrosed.shipping.domain.CarrierLane;
+import be.enrosed.shipping.domain.CarrierMarkup;
 import be.enrosed.shipping.domain.CarrierPricing;
 import be.enrosed.shipping.domain.CarrierQuote;
 import be.enrosed.shipping.domain.CarrierTier;
@@ -43,9 +44,13 @@ public class CarrierResource {
     public record LaneDto(Long id, String countryCode, BigDecimal surchargePct,
                           BigDecimal surchargeFixedEur, String surchargeNote,
                           List<ZoneDto> zones, List<TierDto> tiers) {}
+    public record MarkupDto(Boolean enabled, List<CarrierMarkup.Band> bands) {
+        CarrierMarkup checked() { return CarrierMarkup.checked(enabled, bands); }
+    }
+    public record MarkupChange(MarkupDto previous, MarkupDto markup) {}
     public record CarrierDto(Long id, String name, String fullName, Boolean active,
                              BigDecimal dieselSurchargePct, LocalDate validUntil, String notes,
-                             List<LaneDto> lanes) {}
+                             List<LaneDto> lanes, MarkupDto markup) {}
 
     @GET
     public List<CarrierDto> list() {
@@ -63,9 +68,18 @@ public class CarrierResource {
     @PUT
     @Path("/{id}")
     public CarrierDto update(@PathParam("id") long id, CarrierDto dto) {
-        carriers.findById(id).orElseThrow(
-                () -> new be.enrosed.shared.NotFoundException("Verzendorganisatie", id));
+        if (dto == null || dto.name() == null || dto.name().isBlank()) {
+            throw new BusinessRuleException("Geef de verzendorganisatie een naam");
+        }
         return toDto(carriers.save(fromDto(id, dto)));
+    }
+
+    @PUT
+    @Path("/{id}/markup")
+    public CarrierDto updateMarkup(@PathParam("id") long id, MarkupChange change) {
+        if (change == null || change.previous() == null || change.markup() == null)
+            throw new BusinessRuleException("Controleer de huidige en de nieuwe ENROSED-marge.");
+        return toDto(carriers.saveMarkup(id, change.previous().checked(), change.markup().checked()));
     }
 
     @DELETE
@@ -74,21 +88,32 @@ public class CarrierResource {
         carriers.delete(id);
     }
 
-    public record QuoteDto(BigDecimal baseEur, BigDecimal dieselPct, BigDecimal dieselEur,
-                           BigDecimal surchargePct, BigDecimal surchargePctEur,
-                           BigDecimal surchargeFixedEur, BigDecimal totalEur,
-                           String zoneName, String tierLabel, boolean postcodeMatched,
-                           String surchargeNote) {}
+    public record CellDto(BigDecimal carrierCostEur, BigDecimal markupEur, BigDecimal totalEur) {}
 
-    /** Prices one hypothetical shipment; the order editor shows the breakdown. */
+    /** Keep the extra columns off the shared carrier list. A replaced lane has a new id. */
+    @GET
+    @Path("/{id}/lanes/{laneId}/prices")
+    public List<List<CellDto>> prices(@PathParam("id") long id, @PathParam("laneId") long laneId) {
+        Carrier carrier = carriers.findById(id).orElseThrow(
+                () -> new be.enrosed.shared.NotFoundException("Verzendorganisatie", id));
+        CarrierLane lane = carrier.lanes().stream().filter(l -> Long.valueOf(laneId).equals(l.id())).findFirst()
+                .orElseThrow(() -> new BusinessRuleException("De staffel is gewijzigd. Vernieuw de pagina."));
+        return lane.tiers().stream().map(tier -> tier.prices().stream().map(base -> {
+            if (base == null) return null;
+            var price = CarrierPricing.charges(carrier, lane, base, carrier.markup());
+            return new CellDto(price.carrierCostEur(), price.markupEur(), price.totalEur());
+        }).toList()).toList();
+    }
+
+    /** One hypothetical shipment at today's rates. The order editor uses its document's own breakdown. */
     @GET
     @Path("/{id}/quote")
-    public QuoteDto quote(@PathParam("id") long id,
-                          @QueryParam("country") String country,
-                          @QueryParam("postcode") String postcode,
-                          @QueryParam("pallets") int pallets,
-                          @QueryParam("palletType") String palletType,
-                          @QueryParam("weightKg") BigDecimal weightKg) {
+    public CarrierQuote quote(@PathParam("id") long id,
+                              @QueryParam("country") String country,
+                              @QueryParam("postcode") String postcode,
+                              @QueryParam("pallets") int pallets,
+                              @QueryParam("palletType") String palletType,
+                              @QueryParam("weightKg") BigDecimal weightKg) {
         Carrier carrier = carriers.findById(id).orElseThrow(
                 () -> new be.enrosed.shared.NotFoundException("Verzendorganisatie", id));
         CarrierPricing.PalletKind kind = "BLOCK".equalsIgnoreCase(palletType)
@@ -97,12 +122,7 @@ public class CarrierResource {
                 : "HALF".equalsIgnoreCase(palletType)
                         ? CarrierPricing.PalletKind.HALF_PALLET
                         : CarrierPricing.PalletKind.EUROPALLET;
-        CarrierQuote quote = CarrierPricing.quote(carrier, country, postcode, pallets, kind, weightKg);
-        if (quote == null) return null;
-        return new QuoteDto(quote.baseEur(), quote.dieselPct(), quote.dieselEur(),
-                quote.surchargePct(), quote.surchargePctEur(), quote.surchargeFixedEur(),
-                quote.totalEur(), quote.zoneName(), quote.tierLabel(), quote.postcodeMatched(),
-                quote.surchargeNote());
+        return CarrierPricing.quote(carrier, country, postcode, pallets, kind, weightKg);
     }
 
     private static CarrierDto toDto(Carrier carrier) {
@@ -116,7 +136,8 @@ public class CarrierResource {
                         lane.tiers().stream()
                                 .map(tier -> new TierDto(tier.id(), tier.epMax(), tier.bpMax(),
                                         tier.ldmMax(), tier.kgMax(), tier.prices()))
-                                .toList())).toList());
+                                .toList())).toList(),
+                new MarkupDto(carrier.markup().enabled(), carrier.markup().bands()));
     }
 
     private static Carrier fromDto(Long id, CarrierDto dto) {
@@ -127,7 +148,8 @@ public class CarrierResource {
                 .toList();
         return new Carrier(id, dto.name().trim(), dto.fullName(),
                 dto.active() == null || dto.active(), dto.dieselSurchargePct(),
-                dto.validUntil(), dto.notes(), lanes);
+                dto.validUntil(), dto.notes(), lanes,
+                id == null && dto.markup() != null ? dto.markup().checked() : CarrierMarkup.NONE);
     }
 
     private static List<CarrierZone> indexZones(List<ZoneDto> zones) {

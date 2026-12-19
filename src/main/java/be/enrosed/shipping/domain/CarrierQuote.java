@@ -10,6 +10,8 @@ public record CarrierQuote(
         BigDecimal surchargePct,
         BigDecimal surchargePctEur,
         BigDecimal surchargeFixedEur,
+        BigDecimal carrierCostEur,
+        BigDecimal markupEur,
         BigDecimal totalEur,
         String zoneName,
         /** Human description of the tier that matched, e.g. "t/m 5 europallets". */

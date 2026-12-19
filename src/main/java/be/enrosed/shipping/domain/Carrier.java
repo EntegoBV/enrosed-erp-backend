@@ -22,8 +22,14 @@ public record Carrier(
         BigDecimal dieselSurchargePct,
         LocalDate validUntil,
         String notes,
-        List<CarrierLane> lanes
+        List<CarrierLane> lanes,
+        CarrierMarkup markup
 ) {
+    public Carrier(Long id, String name, String fullName, boolean active, BigDecimal dieselSurchargePct,
+                   LocalDate validUntil, String notes, List<CarrierLane> lanes) {
+        this(id, name, fullName, active, dieselSurchargePct, validUntil, notes, lanes, CarrierMarkup.NONE);
+    }
+
     public List<CarrierLane> lanes() {
         return lanes == null ? List.of() : lanes;
     }
