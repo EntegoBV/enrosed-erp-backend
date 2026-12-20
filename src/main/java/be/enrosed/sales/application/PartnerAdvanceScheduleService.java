@@ -54,27 +54,132 @@ public class PartnerAdvanceScheduleService {
                            BigDecimal financingPct, BigDecimal externalCostEur, BigDecimal allocatedEur,
                            BigDecimal unallocatedEur, BigDecimal reservedOutsideScheduleEur, List<Row> rows,
                            boolean invoicingBlocked, String invoicingBlockedReason, PartnerAdvanceBasis.Kind financingBasis,
-                           BigDecimal financingBasisEur) {}
+                           BigDecimal financingBasisEur, CostChange costChange) {}
+
+    /** Each option moves the entire difference to just that term. The browser never supplies a price to store. */
+    public record CostTarget(Long rowId, Long invoiceId, String invoiceNumber, String label,
+                             BigDecimal previousAmountEur, BigDecimal amountEur) {}
+    public record CostChange(BigDecimal basisEur, BigDecimal agreedAmountEur, BigDecimal differenceEur,
+                             List<CostTarget> targets, String blockedReason) {}
+    public record CostConfirmation(Long partnerCustomerId, BigDecimal previousBasisEur, BigDecimal basisEur,
+                                   BigDecimal previousAgreedAmountEur, BigDecimal agreedAmountEur, CostTarget target) {}
 
     public Schedule get(long purchaseId) {
-        PurchaseOrder purchase = purchases.get(purchaseId);
+        return read(purchases.get(purchaseId), false);
+    }
+
+    /** Only the staff editor needs a fresh costing. Portfolio and settlement reads use the stored agreement. */
+    public Schedule forEditor(long purchaseId) {
+        return read(purchases.get(purchaseId), true);
+    }
+
+    private Schedule read(PurchaseOrder purchase, boolean preview) {
+        long purchaseId = purchase.id();
         var agreement = schedules.find(purchaseId);
         if (agreement == null) agreement = calculatedAgreement(purchase);
         var rows = schedules.rows(purchaseId);
         BigDecimal outside = outsideReservations(purchaseId, rows, null);
         BigDecimal allocated = sumRows(rows).add(outside);
+        boolean settled = hasSettlement(purchaseId);
+        List<Row> terms = rows.stream().map(row -> {
+            SalesOrder invoice = row.invoiceId() == null ? null : sales.get(row.invoiceId());
+            SalesPaymentSummary paid = invoice == null ? null : incoming.summary(invoice, sales.price(invoice));
+            return new Row(row.id(), row.label(), row.percentage(), row.amountEur(), row.dueDate(), row.invoiceId(),
+                    invoice == null ? null : invoice.number(), invoice == null ? null : invoice.status(),
+                    paid == null ? ZERO : paid.receivedEur(), paid == null ? ZERO : paid.remainingEur(),
+                    invoice != null && invoiceFixed(invoice), invoice != null && reopenedConcept(invoice));
+        }).toList();
         return new Schedule(purchaseId, agreement.partnerCustomerId(), agreement.agreedAmountEur(), agreement.financingPct(),
                 agreement.externalCostEur(), allocated, agreement.agreedAmountEur().subtract(allocated).max(ZERO), outside,
-                rows.stream().map(row -> {
-                    SalesOrder invoice = row.invoiceId() == null ? null : sales.get(row.invoiceId());
-                    SalesPaymentSummary paid = invoice == null ? null : incoming.summary(invoice, sales.price(invoice));
-                    return new Row(row.id(), row.label(), row.percentage(), row.amountEur(), row.dueDate(), row.invoiceId(),
-                            invoice == null ? null : invoice.number(), invoice == null ? null : invoice.status(),
-                            paid == null ? ZERO : paid.receivedEur(), paid == null ? ZERO : paid.remainingEur(),
-                            invoice != null && invoiceFixed(invoice), invoice != null && reopenedConcept(invoice));
-                }).toList(), hasSettlement(purchaseId), hasSettlement(purchaseId)
-                    ? "Er bestaat al een afrekening; nieuwe voorschotfacturen zijn niet meer mogelijk." : null,
-                agreement.financingBasis(), agreement.financingBasisEur());
+                terms, settled, settled ? "Er bestaat al een afrekening; nieuwe voorschotfacturen zijn niet meer mogelijk." : null,
+                agreement.financingBasis(), agreement.financingBasisEur(),
+                preview && !settled ? costChange(purchase, agreement, terms, allocated) : null);
+    }
+
+    private CostChange costChange(PurchaseOrder purchase, PartnerAdvanceSchedules.Agreement saved,
+                                  List<Row> rows, BigDecimal allocated) {
+        if (rows.isEmpty() || purchase.isArchived()
+                || saved.financingBasis() != PartnerAdvanceBasis.Kind.PURCHASE_TOTAL_WITH_SEPARATE_COSTS
+                || !Objects.equals(purchase.partnerCustomerId(), saved.partnerCustomerId())
+                || !same(purchase.partnerCostPctOrDefault(), saved.financingPct())) return null;
+        var current = calculatedAgreement(purchase);
+        BigDecimal difference = current.agreedAmountEur().subtract(saved.agreedAmountEur());
+        if (difference.signum() == 0) return null;
+        var open = rows.stream().filter(row -> !row.invoiceFixed()).toList();
+        var targets = open.stream().filter(row -> row.amountEur().add(difference).signum() > 0)
+                .map(row -> new CostTarget(row.id(), row.invoiceId(), row.invoiceNumber(), adjustedLabel(row),
+                        row.amountEur(), row.amountEur().add(difference))).toList();
+        String blocked = null;
+        if (allocated.compareTo(saved.agreedAmountEur()) > 0)
+            blocked = "De voorschotten overschrijden de opgeslagen afspraak. Controleer eerst de termijnen.";
+        else if (open.isEmpty())
+            blocked = "Alle termijnen staan vast. Alleen een concept zonder betaalhistoriek of creditnota kan het verschil overnemen.";
+        else if (targets.isEmpty())
+            blocked = "De daling past niet in één open termijn. Elke termijn moet minstens € 0,01 blijven.";
+        return new CostChange(current.financingBasisEur(), current.agreedAmountEur(), difference,
+                blocked == null ? targets : List.of(), blocked);
+    }
+
+    /** A preset fraction no longer describes the adjusted balance. Keep custom descriptions intact. */
+    private static String adjustedLabel(Row row) {
+        return switch (row.label()) {
+            case "2/3 na productie", "1/3 na productie", "70% na productie" -> "Na productie";
+            case "1/3 bij start productie", "30% bij start productie" -> "Bij start productie";
+            case "1/3 bij aankomst" -> "Bij aankomst";
+            default -> row.label();
+        };
+    }
+
+    /** Explicit cost adoption is separate from changing the split or recreating a plan. The purchase
+     * lock serialises the costing, reservations and partner documents. A stale confirmation never
+     * gets a different invoice or a different amount, including on a double submit. */
+    @Transactional
+    public Schedule applyCurrentCosts(long purchaseId, CostConfirmation confirmation) {
+        var purchase = purchases.lockForPartnerSettlement(purchaseId);
+        var plan = read(purchase, true);
+        var change = plan.costChange();
+        if (change == null || confirmation == null || confirmation.target() == null
+                || !Objects.equals(confirmation.partnerCustomerId(), plan.partnerCustomerId())
+                || !same(confirmation.previousBasisEur(), plan.financingBasisEur())
+                || !same(confirmation.previousAgreedAmountEur(), plan.agreedAmountEur())
+                || !same(confirmation.basisEur(), change.basisEur())
+                || !same(confirmation.agreedAmountEur(), change.agreedAmountEur())) throw staleCosts();
+        if (change.blockedReason() != null) throw new BusinessRuleException(change.blockedReason());
+        var expected = confirmation.target();
+        var target = change.targets().stream().filter(option -> option.rowId().equals(expected.rowId())
+                && Objects.equals(option.invoiceId(), expected.invoiceId())
+                && Objects.equals(option.invoiceNumber(), expected.invoiceNumber())
+                && option.label().equals(expected.label())
+                && same(option.previousAmountEur(), expected.previousAmountEur())
+                && same(option.amountEur(), expected.amountEur())).findFirst().orElseThrow(this::staleCosts);
+        var row = schedules.rows(purchaseId).stream().filter(value -> value.id().equals(target.rowId()))
+                .findFirst().orElseThrow(this::staleCosts);
+        if (row.invoiceId() != null) {
+            sales.lockDocumentForMutation(row.invoiceId());
+            var invoice = sales.get(row.invoiceId());
+            if (invoiceFixed(invoice) || invoice.isArchived() || !Objects.equals(invoice.customerId(), purchase.partnerCustomerId())
+                    || !invoice.lines().isEmpty() || invoice.extraLines().size() != 1
+                    || !same(sales.price(invoice).totals().total(), row.amountEur()))
+                throw new BusinessRuleException("Controleer de factuur. Ze komt niet meer overeen met deze voorschottermijn.");
+        }
+        // All other reservations, including amounts outside the plan and an unallocated balance, stay as they were.
+        requireWithin(change.agreedAmountEur(), plan.allocatedEur().subtract(row.amountEur()).add(target.amountEur()));
+        schedules.save(new PartnerAdvanceSchedules.Agreement(purchaseId, plan.partnerCustomerId(), change.basisEur(),
+                plan.financingPct(), change.agreedAmountEur(), plan.financingBasis()));
+        schedules.save(new PartnerAdvanceSchedules.Row(row.id(), purchaseId, row.position(), target.label(), null,
+                target.amountEur(), row.dueDate(), row.invoiceId()));
+        // Revise in place under the invoice lock, preserving the actual invoice due date even when overridden.
+        if (row.invoiceId() != null)
+            sales.reviseScheduledPartnerAdvance(purchase, row.invoiceId(), target.label(), target.amountEur(), null);
+        audit(purchase, "Inkoopbasis € " + euro(plan.financingBasisEur()) + " → € " + euro(change.basisEur())
+                + ", partnerbijdrage € " + euro(plan.agreedAmountEur()) + " → € " + euro(change.agreedAmountEur())
+                + ", " + (target.invoiceNumber() == null ? "termijn " + (row.position() + 1) : target.invoiceNumber())
+                + " € " + euro(row.amountEur()) + " → € " + euro(target.amountEur()));
+        return get(purchaseId);
+    }
+
+    private BusinessRuleException staleCosts() {
+        return new BusinessRuleException("De kosten, afspraak of factuur zijn intussen gewijzigd. Vernieuw het overzicht en controleer de bedragen opnieuw.");
     }
 
     public boolean hasRows(long purchaseId) { return !schedules.rows(purchaseId).isEmpty(); }
@@ -213,8 +318,11 @@ public class PartnerAdvanceScheduleService {
             BigDecimal amount = pct == null ? Money.money(input.amountEur())
                     : agreement.agreedAmountEur().multiply(pct).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
             if (amount.signum() <= 0) throw new BusinessRuleException("Elke voorschottermijn is minstens € 0,01");
-            if (previous != null && previous.invoiceId() != null && pct != null && same(previous.percentage(), pct))
-                amount = previous.amountEur(); // An issued residual cent belongs to this exact invoice.
+            if (previous != null && pct != null && same(previous.percentage(), pct)
+                    && (previous.invoiceId() != null || !request.recalculateAgreement()))
+                // A cost change can have put the entire difference on a different term. Preserve this
+                // term's original amount (including residual cents) when saving an unchanged percentage.
+                amount = previous.amountEur();
             replacement.add(new PartnerAdvanceSchedules.Row(input.id(), purchaseId, position++, label, pct, amount,
                     input.dueDate(), previous == null ? null : previous.invoiceId()));
         }

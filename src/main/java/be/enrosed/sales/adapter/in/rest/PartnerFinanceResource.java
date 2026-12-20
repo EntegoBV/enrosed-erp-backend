@@ -1,6 +1,7 @@
 package be.enrosed.sales.adapter.in.rest;
 
 import be.enrosed.sales.application.IncomingPaymentService;
+import be.enrosed.sales.application.PartnerAdvanceScheduleService;
 import be.enrosed.sales.application.PartnerFinancingService;
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.security.AdminIdentityProvider;
@@ -15,7 +16,7 @@ import java.util.List;
 public class PartnerFinanceResource {
     @Inject IncomingPaymentService incoming;
     @Inject PartnerFinancingService partner;
-    @Inject be.enrosed.sales.application.PartnerAdvanceScheduleService schedules;
+    @Inject PartnerAdvanceScheduleService schedules;
     @Inject be.enrosed.sales.application.SalesOrderService sales;
     @Inject be.enrosed.sales.application.PartnerAdvanceContents contents;
     @Inject be.enrosed.sales.application.PartnerContainerDeletionService deletion;
@@ -42,12 +43,18 @@ public class PartnerFinanceResource {
     public PartnerFinancingService.Summary get(@PathParam("id") long id) { return partner.get(id); }
 
     @GET @Path("/purchase-orders/{id}/partner-advance-schedule")
-    public be.enrosed.sales.application.PartnerAdvanceScheduleService.Schedule schedule(@PathParam("id") long id) {
-        return schedules.get(id);
+    public PartnerAdvanceScheduleService.Schedule schedule(@PathParam("id") long id) {
+        return schedules.forEditor(id);
     }
     @PUT @Path("/purchase-orders/{id}/partner-advance-schedule") @Consumes(MediaType.APPLICATION_JSON)
-    public be.enrosed.sales.application.PartnerAdvanceScheduleService.Schedule saveSchedule(@PathParam("id") long id,
-            be.enrosed.sales.application.PartnerAdvanceScheduleService.Request request) { return schedules.save(id, request); }
+    public PartnerAdvanceScheduleService.Schedule saveSchedule(@PathParam("id") long id,
+            PartnerAdvanceScheduleService.Request request) { return schedules.save(id, request); }
+
+    @POST @Path("/purchase-orders/{id}/partner-advance-schedule/apply-current-costs") @Consumes(MediaType.APPLICATION_JSON)
+    public PartnerAdvanceScheduleService.Schedule applyCurrentCosts(@PathParam("id") long id,
+            PartnerAdvanceScheduleService.CostConfirmation confirmation) {
+        return schedules.applyCurrentCosts(id, confirmation);
+    }
 
     @POST @Path("/purchase-orders/{id}/partner-advance-schedule/{rowId}/invoice")
     public SalesOrderResource.OrderView scheduleInvoice(@PathParam("id") long id, @PathParam("rowId") long rowId) {

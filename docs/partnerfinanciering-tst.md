@@ -4,7 +4,7 @@
 
 De partner stort aan ENROSED. ENROSED betaalt de externe containerkosten. Leg op de inkooporder drie zaken afzonderlijk vast:
 
-1. **Financieringsaandeel:** welk deel van de externe containerkosten de partner vooraf financiert, bijvoorbeeld 50% of 100%.
+1. **Financieringsaandeel** bepaalt welk deel van het inkooptotaal inclusief aparte kosten de partner vooraf financiert, bijvoorbeeld 50% of 100%.
 2. **Voorschottermijnen:** hoe die partnerbijdrage wordt gefactureerd, bijvoorbeeld 30% bij productiestart en 70% na productie. Iedere termijn wordt een afzonderlijke voorschotfactuur.
 3. **Resultaatsverdeling:** welk deel van de netto veilingwinst of het verlies voor ENROSED is, bijvoorbeeld 50%. Dit percentage staat los van de financiering.
 
@@ -35,7 +35,15 @@ Open **Inkoop > container > Betalingen**. Bewaar de voorschotplanning met een na
 
 Open bij elke mijlpaal de bijbehorende conceptfactuur en geef die uit. Voor een later toegevoegde termijn kun je rechtstreeks een conceptfactuur maken. Een termijnfactuur vraagt het volledige bedrag van die ene termijn; er komt niet opnieuw een 30/70- of derdenverdeling binnen die factuur. Uitgeven zonder e-mail blijft mogelijk. Verzending en de werkelijke ontvangst zijn afzonderlijke handelingen. Opnieuw openen of dezelfde aanmaak herhalen gebruikt de bestaande termijnfactuur.
 
-De afgesproken kostbasis wordt vastgelegd. Conceptfacturen reserveren hun termijnbedrag, zodat hetzelfde voorschot niet tweemaal kan worden aangemaakt. Nieuwe kosten wijzigen bestaande facturen niet stilzwijgend. Voor een wijziging van een termijn met een factuur verwijder je eerst de ongebruikte conceptfactuur. Niet-gefactureerde termijnen kunnen worden aangepast binnen het beschikbare restant. Uitgegeven facturen en geregistreerde betalingen blijven behouden.
+De afgesproken kostbasis wordt vastgelegd. Conceptfacturen reserveren hun termijnbedrag, zodat hetzelfde voorschot niet tweemaal kan worden aangemaakt. Met **Termijnen aanpassen** verdeel je de bestaande afspraak opnieuw. Een gekoppeld concept volgt zijn termijn en behoudt zijn nummer, ook na heropening.
+
+### Gewijzigde inkoopkosten overnemen
+
+Bewaar eerst de gewijzigde kosten op de inkooporder. Open **Inkoop → Partner → Voorschotfacturen**. Onder **Inkoopkosten gewijzigd** zie je de oude en de voorgestelde bijdrage. De berekening gebruikt het afgesproken financieringspercentage en het actuele inkooptotaal inclusief aparte kosten. Bij meerdere beschikbare termijnen kies je welke het hele verschil krijgt.
+
+Kies **Nieuwe kosten overnemen** en controleer het bedrag van de termijn. Met **Concept bijwerken** bewaar je de nieuwe afspraak en de gekoppelde conceptfactuur samen. Bij een termijn zonder factuur kies je **Termijn bijwerken**. De overige termijnen en betalingen blijven ongewijzigd. De actie geeft geen factuur uit en stuurt geen e-mail.
+
+Uitgegeven of betaalde facturen en concepten met betaalhistoriek of een creditnota staan vast. Na de eerste veilingafrekening of bij een historische externe kostenbasis is overnemen niet beschikbaar. Als de kosten of de gekozen factuur intussen wijzigen, vernieuw je de bedragen en controleer je het voorstel opnieuw.
 
 Vóór de eerste veilingafrekening moeten de ingeplande voorschotten zijn uitgegeven. Verwijder termijnen of ongebruikte conceptfacturen die niet meer bij de afspraak horen. Na het begin van de afrekening kunnen geen extra voorschotclaims meer worden toegevoegd; de afrekening verwerkt dan de resterende kost en het resultaat.
 

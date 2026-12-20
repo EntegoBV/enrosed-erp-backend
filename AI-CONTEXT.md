@@ -359,6 +359,13 @@ Dev DB: H2 file (`./data`, schema update). Prod: Postgres via PG* env vars
   events and the link summary keep the PO number for the audit trail as
   "PO-2026-011 (container/2026/002)" (`containerReference`). Stored lines
   of existing documents are never rewritten.
+- **Adopting changed purchase costs** (2026-12-20). The staff schedule GET adds an optional
+  `costChange` from the saved purchase total including separate costs. Only the explicit
+  `POST .../partner-advance-schedule/apply-current-costs` updates the agreement and a single
+  chosen open term by the exact rounded contribution difference. It checks the confirmed
+  amounts and document again under lock, preserves other terms, outside reservations and
+  payments, and revises a linked concept in place. No issuance or mail. Legacy bases and
+  settlements are excluded. The ordinary split PUT cannot reprice invoiced plans.
 - **Re-splitting a partner advance plan** (2026-09-30, reopened concepts
   2026-10-01): a schedule row is FIXED only when its invoice is not CONCEPT,
   has payment history (`hasHistory`, voided receipts and `paidAt` included)
