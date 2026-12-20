@@ -118,7 +118,7 @@ final class SalesMapper {
                 entity.partnerPurchaseOrderId, entity.partnerSharePct, Boolean.TRUE.equals(entity.partnerSettlement),
                 entity.salesChannel, entity.purpose, entity.sourcePurchaseOrderId, entity.paymentPlan,
                 entity.creditedInvoiceId, CreditReason.of(entity.creditReason), entity.goodsReturnedAt,
-                entity.palletSpillCm, entity.freightMarkup);
+                entity.palletSpillCm, entity.freightMarkup, entity.structuredReference);
     }
 
     private static PickupLocationSnapshot pickupSnapshot(SalesOrderEntity entity) {

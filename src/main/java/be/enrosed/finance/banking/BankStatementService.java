@@ -747,21 +747,79 @@ public class BankStatementService {
     }
 
     /** Invoices and credit notes alike; an open credit note only ever matches an outgoing line, through its refundable balance. */
-    public List<Match> suggestions(long id) {var row=get(id,false);return suggestions(orders.findAll().stream().filter(SalesOrder::isClaimDocument).toList(),row.amountEur,row.reference,row.account);}
-
-    private List<Match> suggestions(List<SalesOrder> invoices,BigDecimal amount,String reference,String account) {
-        List<Match> matches=new ArrayList<>();String text=PaymentReference.normalized(reference).toUpperCase(Locale.ROOT);
-        for(var invoice:invoices) {
-            if(Set.of(QuoteStatus.CONCEPT,QuoteStatus.GEANNULEERD,QuoteStatus.AFGEWEZEN,QuoteStatus.VERLOPEN).contains(invoice.status()))continue;
-            var summary=incoming.summary(invoice,sales.price(invoice));
-            BigDecimal open=amount.signum()>0?summary.remainingEur():summary.refundableEur();
-            int score=(invoice.number()!=null&&text.contains(PaymentReference.normalized(invoice.number()).toUpperCase(Locale.ROOT))?100:0)+(BankAmountMatch.matches(amount,open.multiply(BigDecimal.valueOf(amount.signum())))?20:0);
-            for(var payment:summary.payments())if(!payment.isOffset()&&BankAmountMatch.matches(amount,payment.amountEur())&&!paymentLinked(payment.id()))
-                matches.add(new Match(invoice.id(),invoice.number(),open,score+40,payment.id(),"Bestaande betaling koppelen: geen nieuwe boeking",payment.receivedAt(),payment.reference()));
-            String fresh=invoice.isCreditNote()?"Nieuwe terugbetaling op creditnota "+invoice.numberOrConcept():"Nieuwe "+(amount.signum()>0?"ontvangst":"terugbetaling")+" registreren";
-            if(open.signum()>0&&score>0)matches.add(new Match(invoice.id(),invoice.number(),open,score,null,fresh,null,null));
+    public List<Match> suggestions(long id) {
+        var row = get(id, false);
+        if (describe(row).allocated) return List.of();
+        BigDecimal amount = row.amountEur;
+        var invoices = orders.findAll().stream().filter(SalesOrder::isClaimDocument).toList();
+        if (amount.signum() > 0) {
+            var ogm = PaymentReference.read(row.reference);
+            if (ogm.present()) return structuredSuggestions(invoices, row, ogm.reference());
+        }
+        List<Match> matches = new ArrayList<>();
+        String text = PaymentReference.normalized(row.reference).toUpperCase(Locale.ROOT);
+        for (var invoice : invoices) {
+            if (!eligible(invoice)) continue;
+            var summary = incoming.summary(invoice, sales.price(invoice));
+            BigDecimal open = amount.signum() > 0 ? summary.remainingEur() : summary.refundableEur();
+            boolean named = invoice.number() != null && !invoice.number().isBlank()
+                    && text.contains(PaymentReference.normalized(invoice.number()).toUpperCase(Locale.ROOT));
+            int score = (named ? 100 : 0) + (BankAmountMatch.matches(amount, amount.signum() > 0 ? open : open.negate()) ? 20 : 0);
+            for (var payment : summary.payments()) {
+                if (!payment.isOffset() && BankAmountMatch.matches(amount, payment.amountEur()) && !paymentLinked(payment.id()))
+                    matches.add(new Match(invoice.id(), invoice.number(), open, score + 40, payment.id(),
+                            "Bestaande betaling koppelen: geen nieuwe boeking", payment.receivedAt(), payment.reference()));
+            }
+            String fresh = invoice.isCreditNote() ? "Nieuwe terugbetaling op creditnota " + invoice.numberOrConcept()
+                    : "Nieuwe " + (amount.signum() > 0 ? "ontvangst" : "terugbetaling") + " registreren";
+            if (open.signum() > 0 && score > 0)
+                matches.add(new Match(invoice.id(), invoice.number(), open, score, null, fresh, null, null));
         }
         return matches.stream().sorted(Comparator.comparingInt(Match::score).reversed()).limit(8).toList();
+    }
+
+    private static boolean eligible(SalesOrder invoice) {
+        return !Set.of(QuoteStatus.CONCEPT, QuoteStatus.GEANNULEERD, QuoteStatus.AFGEWEZEN,
+                QuoteStatus.VERLOPEN).contains(invoice.status());
+    }
+
+    /** Resolve an OGM before considering amounts. Never turn ambiguous evidence into a new receipt. */
+    private List<Match> structuredSuggestions(List<SalesOrder> invoices, BankStatementLineEntity row, String reference) {
+        if (reference == null) return List.of();
+        String text = row.reference.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "")
+                .replace(reference.replaceAll("[^0-9]", ""), " ");
+        SalesOrder target = null;
+        for (var invoice : invoices) {
+            if (!invoice.isInvoice()) continue;
+            if (reference.equals(invoice.structuredReference())) {
+                if (target != null || !eligible(invoice)) return List.of();
+                target = invoice;
+            } else if (invoice.number() != null) {
+                String number = invoice.number().toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
+                if (number.length() > 3 && text.contains(number)) return List.of();
+            }
+        }
+        if (target == null) return List.of();
+        var summary = incoming.summary(target, sales.price(target));
+        BigDecimal open = summary.remainingEur();
+        var pending = summary.payments().stream().filter(p -> !p.isOffset() && p.amountEur().signum() > 0
+                && p.id() != null && !paymentLinked(p.id())).toList();
+        if (!pending.isEmpty()) {
+            var matching = pending.stream().filter(p -> BankAmountMatch.matches(row.amountEur, p.amountEur())).toList();
+            if (matching.size() != 1) return List.of();
+            var payment = matching.getFirst();
+            var recorded = PaymentReference.read(payment.reference());
+            if (recorded.present() && !reference.equals(recorded.reference())) return List.of();
+            return List.of(new Match(target.id(), target.number(), open, 240, payment.id(),
+                    "Gestructureerde mededeling · bestaande betaling koppelen", payment.receivedAt(), payment.reference()));
+        }
+        if (open.signum() <= 0 || row.amountEur.subtract(open).compareTo(BankAmountMatch.MAX_DIFFERENCE) > 0)
+            return List.of();
+        boolean exact = row.amountEur.compareTo(open) == 0;
+        String action = exact ? "ontvangst registreren" : row.amountEur.compareTo(open) < 0
+                ? "deelbetaling controleren" : "centverschil controleren";
+        return List.of(new Match(target.id(), target.number(), open, exact ? 220 : 200, null,
+                "Gestructureerde mededeling · " + action, null, null));
     }
 
     @Transactional

@@ -72,6 +72,24 @@ hidden at a double-tap.
   - A credit price typed as the invoiced piece price rounded up (3,43 for 3.4205) means that exact
     price (`SalesOrderService.exactCreditPrice`, at creation and on every concept save).
 
+## Structured communications on sales invoices (2026-12-20)
+
+- `SalesOrderService.numberOnLeave` assigns the final number. On that first transition the locked
+  `OrderAdapter.save` also assigns `sales_order.structured_reference` to an invoice, including partner,
+  advance and final invoices. The migration adds a nullable unique field and leaves numbered documents
+  alone. Reopening, resending, instalments and changes to a number prefix keep the original value.
+  A quote, unnumbered draft or credit note never gets one. A new copy takes its own reference at issue.
+- `PaymentReference.forInvoice` adds 1,000,000,000 to the unique sales order id and appends the two
+  Belgian check digits (modulo 97, 0 becomes 97). `SalesOrder.structuredReference` is read-only.
+  `paymentReference()` keeps the old normalised invoice number on legacy documents. The customer PDF,
+  account copy, invoice email, reminders and Odoo test draft use the same reference. The Odoo marker
+  remains in `ref`. The external invoice workflow does not send anything on issue.
+- `BankStatementService.suggestions` checks the incoming communication before comparing amounts.
+  An ambiguous, invalid, conflicting or unknown OGM stays for review. Existing unlinked receipts
+  take precedence. The bank line keeps its own text. Suggestions do not allocate or mark paid.
+  Web and native ERP also compute suggestions locally. Keep all three readers in sync.
+  Supplier references remain as provided by the supplier.
+
 ## Website stock notices (2026-12-18)
 
 The staff-only `PUT /api/product-families/{id}/website-stock` changes the selected

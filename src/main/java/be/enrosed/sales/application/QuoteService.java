@@ -177,7 +177,17 @@ public class QuoteService {
                     : settled;
         }
         String iban = company.get().iban() == null || company.get().iban().isBlank() ? "-" : company.get().iban();
-        String reference = be.enrosed.shared.PaymentReference.normalized(order.number());
+        String reference = order.paymentReference();
+        if (order.structuredReference() != null) {
+            String amount = be.enrosed.shared.DocumentFormat.eur(claim);
+            boolean byPlan = order.paymentPlan() == SalesPaymentPlan.THIRD_TWO_THIRDS_PRODUCTION;
+            String instruction = "-".equals(iban) ? text.get("reminderOpenFull").formatted(amount)
+                    : byPlan ? text.get("paymentToAccountByPlan").formatted(amount, iban)
+                    : text.get("paymentToAccount").formatted(amount,
+                            be.enrosed.shared.DocumentText.date(order.invoiceDueDate(), customer.language()), iban);
+            if (byPlan) instruction += " " + text.get("paymentPlanProduction") + ".";
+            return instruction + " " + text.get("useStructuredReference").formatted(reference);
+        }
         if (order.paymentPlan() == SalesPaymentPlan.THIRD_TWO_THIRDS_PRODUCTION)
             return text.get("paymentInstructionByPlan").formatted(be.enrosed.shared.DocumentFormat.eur(claim), iban, reference)
                     + " " + text.get("paymentPlanProduction");

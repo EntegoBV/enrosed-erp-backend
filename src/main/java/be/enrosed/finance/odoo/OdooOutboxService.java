@@ -3,6 +3,7 @@ package be.enrosed.finance.odoo;
 import be.enrosed.sales.application.*;
 import be.enrosed.sales.domain.*;
 import be.enrosed.shared.company.CompanyProfileService;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.*;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -30,7 +31,9 @@ public class OdooOutboxService {
     public record Line(String description,BigDecimal quantity,BigDecimal unitPrice,BigDecimal discount,BigDecimal total) {}
     public record LocalPreview(String number,String moveType,String date,String dueDate,String customerName,String customerVat,
                                String vatTreatment,BigDecimal vatRate,BigDecimal net,BigDecimal vat,BigDecimal total,
-                               List<Line> lines,String legalMention,String creditReference) {}
+                               List<Line> lines,String legalMention,String creditReference,
+                               // Omit when absent to preserve the hashes of existing snapshots.
+                               @JsonInclude(JsonInclude.Include.NON_NULL) String structuredReference) {}
     public record Identity(String name,String vat,String country,String address,String zip,String city) {}
     public record LocalData(LocalPreview preview,Identity customer,Identity seller) {}
     public record Snapshot(LocalData local,String sourceHash,long partnerId,long companyId,long journalId,long accountId,long taxId,
@@ -44,7 +47,8 @@ public class OdooOutboxService {
     public record MutationRequest(String snapshotHash) {}
     private static final List<String> PARTNER_FIELDS=List.of("id","name","vat","country_code","street","street2","zip","city","company_id");
     private static final List<String> MOVE_FIELDS=List.of("id","name","ref","invoice_origin","company_id","partner_id","journal_id","currency_id",
-            "invoice_date","invoice_date_due","move_type","state","amount_untaxed","amount_tax","amount_total","peppol_move_state","reversed_entry_id");
+            "invoice_date","invoice_date_due","move_type","state","amount_untaxed","amount_tax","amount_total","peppol_move_state","reversed_entry_id",
+            "payment_reference");
 
     public View view(long id) {
         var saved=store.get(id);LocalData local=null;String problem=null;
@@ -203,7 +207,8 @@ public class OdooOutboxService {
         var profile=company.get();
         var preview=new LocalPreview(order.number(),order.isCreditNote()?"out_refund":"out_invoice",order.orderDate().toString(),
                 order.invoiceDueDate()==null?null:order.invoiceDueDate().toString(),customer.company(),customer.vatNumber(),totals.vatTreatment().name(),
-                totals.vatRatePct(),totals.total(),totals.vatAmount(),totals.totalInclVat(),List.copyOf(lines),totals.vatLegalMention(),creditReference);
+                totals.vatRatePct(),totals.total(),totals.vatAmount(),totals.totalInclVat(),List.copyOf(lines),totals.vatLegalMention(),creditReference,
+                order.isInvoice()?order.structuredReference():null);
         return new LocalData(preview,new Identity(customer.company(),customer.vatNumber(),customer.countryCode(),customer.address(),customer.postalCode(),customer.city()),
                 new Identity(profile.legalName(),profile.vatNumber(),profile.countryCode(),profile.addressLine(),profile.postalCode(),profile.city()));
     }
@@ -245,6 +250,7 @@ public class OdooOutboxService {
         values.put("company_id",snapshot.companyId);values.put("journal_id",snapshot.journalId);values.put("partner_id",snapshot.partnerId);
         values.put("currency_id",snapshot.currencyId);values.put("move_type",preview.moveType);values.put("name",preview.number);
         values.put("ref",saved.marker());values.put("invoice_origin",preview.number);values.put("invoice_date",preview.date);values.put("date",preview.date);
+        if(preview.structuredReference!=null)values.put("payment_reference",preview.structuredReference);
         values.put("invoice_payment_term_id",false);if(preview.dueDate!=null)values.put("invoice_date_due",preview.dueDate);
         if(snapshot.reversedEntryId!=null)values.put("reversed_entry_id",snapshot.reversedEntryId);
         String legal=preview.legalMention==null?"":preview.legalMention;
@@ -258,6 +264,7 @@ public class OdooOutboxService {
     void validateRemote(JsonNode remote,OdooOutboxStore.Saved saved,Snapshot snapshot,boolean draftRequired) {
         var preview=snapshot.local.preview;
         if(!text(remote,"name").equals(preview.number)||!text(remote,"ref").equals(saved.marker())||!text(remote,"invoice_origin").equals(preview.number)
+                ||preview.structuredReference!=null&&!preview.structuredReference.equals(text(remote,"payment_reference"))
                 ||relationId(remote.path("company_id"))!=snapshot.companyId||relationId(remote.path("partner_id"))!=snapshot.partnerId
                 ||relationId(remote.path("journal_id"))!=snapshot.journalId||relationId(remote.path("currency_id"))!=snapshot.currencyId
                 ||!text(remote,"invoice_date").equals(preview.date)||preview.dueDate!=null&&!text(remote,"invoice_date_due").equals(preview.dueDate)

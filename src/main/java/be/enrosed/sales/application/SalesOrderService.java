@@ -3614,7 +3614,7 @@ public class SalesOrderService {
                 original.purpose(), original.linkedPurchaseOrderId(), SalesPaymentPlan.FULL,
                 original.id(), reason, null,
                 /* The invoice's spill as stored, none staying none. */
-                original.palletSpillCm(), CarrierMarkup.NONE);
+                original.palletSpillCm(), CarrierMarkup.NONE, null);
         validateForSave(creditNote);
         requireWithinCreditCap(original, creditNote);
         /* A credit note counts as the invoice it corrects. */
@@ -3774,7 +3774,7 @@ public class SalesOrderService {
                 stored.purpose(), stored.linkedPurchaseOrderId(), SalesPaymentPlan.FULL,
                 stored.creditedInvoiceId(), stored.creditReason(), stored.goodsReturnedAt(),
                 /* As update settled it: the stored one unless the save sent a number. */
-                updated.palletSpillCm(), CarrierMarkup.NONE);
+                updated.palletSpillCm(), CarrierMarkup.NONE, null);
     }
 
     /**

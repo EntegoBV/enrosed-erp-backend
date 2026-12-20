@@ -211,11 +211,7 @@ final class InvoiceReadingChecks {
         Boolean valid = null;
         if (compact.startsWith("+++") || compact.startsWith("***") || compact.matches("\\d{3}/\\d{4}/\\d{5}")) {
             String digits = compact.replaceAll("\\D", "");
-            if (digits.length() != 12) valid = false;
-            else {
-                long first = Long.parseLong(digits.substring(0, 10)) % 97;
-                valid = (first == 0 ? 97 : first) == Long.parseLong(digits.substring(10));
-            }
+            valid = be.enrosed.shared.PaymentReference.validDigits(digits);
         } else if (compact.matches("RF\\d{2}[A-Z0-9]{1,21}")) {
             valid = mod97(compact.substring(4) + compact.substring(0, 4)) == 1;
         }

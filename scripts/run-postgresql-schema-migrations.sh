@@ -213,4 +213,5 @@ exec psql \
     --file=/app/migrations/inbox-sales-archive-postgresql.sql \
     --file=/app/migrations/carrier-markup-postgresql.sql \
     --file=/app/migrations/customer-insight-postgresql.sql \
-    --file=/app/migrations/sales-pallet-scan-postgresql.sql
+    --file=/app/migrations/sales-pallet-scan-postgresql.sql \
+    --file=/app/migrations/sales-structured-reference-postgresql.sql

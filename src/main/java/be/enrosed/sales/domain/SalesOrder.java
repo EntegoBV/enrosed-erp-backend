@@ -1,7 +1,10 @@
 package be.enrosed.sales.domain;
 
 import be.enrosed.shipping.domain.CarrierMarkup;
+import be.enrosed.shared.PaymentReference;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -173,7 +176,11 @@ public record SalesOrder(
          */
         BigDecimal palletSpillCm,
         /** Server-owned schedule taken when the carrier was chosen. Older documents keep no automatic markup. */
-        @JsonIgnore CarrierMarkup freightMarkup
+        @JsonIgnore CarrierMarkup freightMarkup,
+        /** Server-owned Belgian OGM assigned with the invoice number. Null on legacy documents. */
+        @JsonProperty(access = JsonProperty.Access.READ_ONLY)
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        String structuredReference
 ) {
     public SalesOrder {
         freightMarkup = freightMarkup == null ? CarrierMarkup.NONE : freightMarkup;
@@ -211,7 +218,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose,
-                sourcePurchaseOrderId, paymentPlan, null, null, null, null, CarrierMarkup.NONE);
+                sourcePurchaseOrderId, paymentPlan, null, null, null, null, CarrierMarkup.NONE, null);
     }
 
     /** Compatibility for callers written before invoice purposes and incoming instalments existed. */
@@ -301,7 +308,7 @@ public record SalesOrder(
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement,
                 value == null || value.isBlank() ? null : value.strip().toUpperCase(), purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /** Compatibility for callers written before the auction settlement flag existed. */
@@ -346,7 +353,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, true, salesChannel, SalesPurpose.PARTNER_SETTLEMENT, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /** Compatibility for callers written before partner deals existed. */
@@ -391,7 +398,7 @@ public record SalesOrder(
                 purchaseOrderId, sharePct, partnerSettlement, salesChannel,
                 purchaseOrderId == null ? SalesPurpose.STANDARD : partnerSettlement ? SalesPurpose.PARTNER_SETTLEMENT : SalesPurpose.PARTNER_ADVANCE,
                 purchaseOrderId == null ? sourcePurchaseOrderId : purchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     public boolean isPartnerDeal() {
@@ -435,7 +442,8 @@ public record SalesOrder(
                 creditedInvoiceId != null ? creditedInvoiceId : source.creditedInvoiceId,
                 creditReason != null ? creditReason : source.creditReason,
                 goodsReturnedAt != null ? goodsReturnedAt : source.goodsReturnedAt,
-                palletSpillCm != null ? palletSpillCm : source.palletSpillCm, source.freightMarkup);
+                palletSpillCm != null ? palletSpillCm : source.palletSpillCm, source.freightMarkup,
+                java.util.Objects.equals(id, source.id) ? source.structuredReference : null);
     }
 
     /** Compatibility for callers written before the free lines existed. */
@@ -478,7 +486,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, value, layout, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /** The same document under this number; a concept invoice or credit note gets its number only when it leaves. */
@@ -493,7 +501,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /** The same document dated {@code date}, its due date moved by as many days, so the payment term stays the same. */
@@ -510,7 +518,12 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, due, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
+    }
+
+    /** All customer-facing instructions use the same reference, also on reprints and reminders. */
+    public String paymentReference() {
+        return structuredReference != null ? structuredReference : PaymentReference.normalized(number);
     }
 
     /** True for an invoice or credit note that has not left yet and so carries no number. */
@@ -540,7 +553,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, null);
     }
 
     /** The same document with another total pallet height (cm, the wooden pallet included). */
@@ -555,7 +568,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /**
@@ -573,7 +586,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, value, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, value, freightMarkup, structuredReference);
     }
 
     public SalesOrder withFreightMarkup(CarrierMarkup value) {
@@ -587,7 +600,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, value);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, value, structuredReference);
     }
 
     public SalesOrder withExtraLines(List<SalesExtraLine> value) {
@@ -600,7 +613,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, value,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /** Compatibility for callers written before the archive existed. */
@@ -642,7 +655,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, value, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     public boolean isArchived() {
@@ -693,7 +706,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel,
-                purpose, sourcePurchaseOrderId, paymentPlan, creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                purpose, sourcePurchaseOrderId, paymentPlan, creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     public SalesOrder withPaymentState(QuoteStatus value, Instant at) {
@@ -706,7 +719,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, at, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel,
-                purpose, sourcePurchaseOrderId, paymentPlan, creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                purpose, sourcePurchaseOrderId, paymentPlan, creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     public SalesPurpose purpose() {
@@ -735,7 +748,7 @@ public record SalesOrder(
                 value == SalesPurpose.STANDARD ? null : partnerPurchaseOrderId,
                 value == SalesPurpose.STANDARD ? null : partnerSharePct,
                 value == SalesPurpose.PARTNER_SETTLEMENT, salesChannel, value, purchaseOrderId, plan,
-                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, goodsReturnedAt, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /** Every order that predates invoices is a quote. */
@@ -768,7 +781,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, docType, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                creditedInvoiceId, creditReason, value, palletSpillCm, freightMarkup);
+                creditedInvoiceId, creditReason, value, palletSpillCm, freightMarkup, structuredReference);
     }
 
     /** The same document as a credit note on that invoice, for that reason. */
@@ -782,7 +795,7 @@ public record SalesOrder(
                 freightCarrierExtraEur, DocumentType.CREDITNOTA, invoiceDueDate, paidAt, sourceQuoteId,
                 goodsShippedAt, lines, pallets, pickupLocation, archivedAt, extraLines,
                 partnerPurchaseOrderId, partnerSharePct, partnerSettlement, salesChannel, purpose, sourcePurchaseOrderId, paymentPlan,
-                invoiceId, reason, goodsReturnedAt, palletSpillCm, freightMarkup);
+                invoiceId, reason, goodsReturnedAt, palletSpillCm, freightMarkup, null);
     }
 
     public List<SalesOrderLine> lines() {

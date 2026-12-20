@@ -150,6 +150,8 @@ public final class SalesEntities {
         public Long id;
         @Column(unique = true)
         public String number;
+        @Column(name = "structured_reference", length = 20, unique = true)
+        public String structuredReference;
         public Long customerId;
         public String countryCode;
         public LocalDate orderDate;

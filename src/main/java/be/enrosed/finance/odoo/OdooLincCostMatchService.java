@@ -233,9 +233,7 @@ public class OdooLincCostMatchService {
     static String structuredReference(String value) {
         if (value == null || !value.matches("[+0-9/ .-]+")) return null;
         String digits = value.replaceAll("[^0-9]", "");
-        if (digits.length() != 12) return null;
-        long base = Long.parseLong(digits.substring(0, 10)); int check = Integer.parseInt(digits.substring(10));
-        return check == (base % 97 == 0 ? 97 : base % 97) ? digits : null;
+        return be.enrosed.shared.PaymentReference.validDigits(digits) ? digits : null;
     }
     static boolean containsStructured(String value, String reference) {
         if (value == null || reference == null) return false;

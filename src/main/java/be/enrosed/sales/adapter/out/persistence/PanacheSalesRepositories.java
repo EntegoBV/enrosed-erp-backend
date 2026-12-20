@@ -366,6 +366,12 @@ public final class PanacheSalesRepositories {
             lockById(order.id());
             SalesOrderEntity entity = dao.findById(order.id());
             if (entity == null) throw new be.enrosed.shared.NotFoundException("Document", order.id());
+            // Assign once under the invoice lock, before the first PDF or email is rendered.
+            // Never copy a reference from a request, a duplicate, or a previous document.
+            if (order.isInvoice() && !order.awaitsNumber() && entity.structuredReference == null
+                    && (entity.number == null || entity.number.isBlank())) {
+                entity.structuredReference = be.enrosed.shared.PaymentReference.forInvoice(entity.id);
+            }
             SalesMapper.apply(order, entity);
             dao.flush();
             be.enrosed.shared.http.RequestReads.forget(reads);

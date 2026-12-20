@@ -13,7 +13,6 @@ import be.enrosed.shared.DocumentFormat;
 import be.enrosed.shared.DocumentText;
 import be.enrosed.shared.Language;
 import be.enrosed.shared.NotFoundException;
-import be.enrosed.shared.PaymentReference;
 import be.enrosed.shared.company.CompanyProfile;
 import be.enrosed.shared.company.CompanyProfileService;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -107,7 +106,7 @@ public class PaymentReminders {
         String tone = days <= FRIENDLY ? "FRIENDLY" : days <= SECOND ? "SECOND" : "FIRM";
         int step = days <= FRIENDLY ? 1 : days <= SECOND ? 2 : 3;
         String number = order.number();
-        String reference = PaymentReference.normalized(number);
+        String reference = order.paymentReference();
 
         CompanyProfile profile = company.get();
         String iban = profile.iban() == null || profile.iban().isBlank() ? null : profile.iban().strip();
@@ -121,7 +120,12 @@ public class PaymentReminders {
                         DocumentText.date(due, language), days)).append("\n\n")
                 .append(part ? text.get("reminderOpenPart").formatted(DocumentFormat.eur(claim), DocumentFormat.eur(open))
                         : text.get("reminderOpenFull").formatted(DocumentFormat.eur(open)));
-        if (account != null) body.append(' ').append(text.get("reminderPayTo").formatted(account, reference));
+        if (order.structuredReference() != null) {
+            if (account != null) body.append(' ').append(text.get("reminderToAccount").formatted(account));
+            body.append('\n').append(text.get("useStructuredReference").formatted(reference));
+        } else if (account != null) {
+            body.append(' ').append(text.get("reminderPayTo").formatted(account, reference));
+        }
         body.append("\n\n").append(text.get("reminderAttached")).append(' ').append(text.get("reminderCrossed")).append("\n\n")
                 .append(text.get("mailClosing")).append(',');
 

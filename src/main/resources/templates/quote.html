@@ -219,6 +219,9 @@
     table.pay-grid { width: 100%; margin-top: 6px; border-collapse: collapse; }
     table.pay-grid td { padding: 2px 12px 2px 0; vertical-align: top; }
     table.pay-grid b { display: block; margin-top: 2px; font-size: 9.6pt; }
+    .structured-reference { margin-top: 6px; }
+    .structured-reference .label { display: inline; margin-right: 8px; }
+    .structured-reference b { white-space: nowrap; color: #8f2942; }
     .panel-sentence { margin: 7px 0 0; color: #453e39; font-size: 8.5pt; }
     .portal-link { margin-top: 5px; font-size: 8pt; word-wrap: break-word; }
     .portal-link a { color: #8f2942; }
@@ -608,13 +611,16 @@
         <td><span class="label">{t.toPay}</span><b class="accent">{claimAmount}</b></td>
         <td><span class="label">{t.dueDate}</span><b>{dueDateText}</b></td>
         <td><span class="label">IBAN</span><b>{iban}</b>{#if company.bic}<span class="muted">BIC {company.bic}</span>{/if}</td>
-        <td><span class="label">{t.reference}</span><b>{paymentReference}</b></td>
+        {#if !structuredReference}<td><span class="label">{t.reference}</span><b>{paymentReference}</b></td>{/if}
       </tr>
     </table>
+    {#if structuredReference}
+    <div class="structured-reference"><span class="label">{t.structuredReference}</span> <b>{paymentReference}</b></div>
+    {/if}
     {#if includePaymentDetails}
     {#if receivedAmount}<p class="panel-sentence">{t.paymentReceived}: {receivedAmount}</p>{/if}
     {#if refundedAmount}<p class="panel-sentence">{t.paymentRefunded}: {refundedAmount}</p>{/if}
-    <p class="panel-sentence">{paymentInstruction}</p>
+    {#if paymentInstruction}<p class="panel-sentence">{paymentInstruction}</p>{/if}
     {#for instalment in paymentSchedule}<p class="panel-sentence">{instalment}</p>{/for}
     {/if}
   </div>

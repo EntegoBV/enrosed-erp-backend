@@ -120,7 +120,7 @@ public class DocumentMails {
 
     @SuppressWarnings("unchecked")
     private Wanted sales(long id) {
-        List<Object[]> rows = em.createNativeQuery("select o.number, o.doctype, o.orderdate, o.status, q.number from sales_order o"
+        List<Object[]> rows = em.createNativeQuery("select o.number, o.doctype, o.orderdate, o.status, q.number, o.structured_reference from sales_order o"
                 + " left join sales_order q on q.id = o.sourcequoteid and q.deleted_at is null"
                 + " where o.id = :id and o.deleted_at is null").setParameter("id", id).getResultList();
         if (rows.isEmpty()) throw new NotFoundException("Document", id);
@@ -131,6 +131,12 @@ public class DocumentMails {
         boolean concept = "CONCEPT".equals(row[3]) && ("FACTUUR".equals(kind) || "CREDITNOTA".equals(kind));
         if (!concept) add(numbers, (String) row[0], "FACTUUR".equals(kind) ? "factuurnummer"
                 : "CREDITNOTA".equals(kind) ? "creditnotanummer" : "offertenummer");
+        if (!concept && "FACTUUR".equals(kind) && row[5] instanceof String reference) {
+            // Match both +++NNN/NNNN/NNNNN+++ and the twelve digits a bank may print instead.
+            String grouped = reference.replace("+", "");
+            add(numbers, grouped, "gestructureerde mededeling");
+            add(numbers, grouped.replace("/", ""), "gestructureerde mededeling");
+        }
         add(numbers, (String) row[4], "offertenummer");
         return new Wanted(numbers, id, MailBills.date(row[2]));
     }

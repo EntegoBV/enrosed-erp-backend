@@ -11,7 +11,6 @@ import be.enrosed.sales.domain.SalesOrder;
 import be.enrosed.shared.Brand;
 import be.enrosed.shared.DocumentText;
 import be.enrosed.shared.Language;
-import be.enrosed.shared.PaymentReference;
 import be.enrosed.shared.PdfFonts;
 import be.enrosed.shared.UnitNames;
 import be.enrosed.shared.company.CompanyProfileService;
@@ -288,7 +287,8 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         String dueDateText = DocumentText.date(order.invoiceDueDate(), language);
         /* A concept invoice or credit note has no number until it leaves: no reference to pay on yet. */
         boolean draftNumber = order.awaitsNumber();
-        String paymentReference = draftNumber ? "-" : PaymentReference.normalized(order.number());
+        boolean structured = order.isInvoice() && !draftNumber && order.structuredReference() != null;
+        String paymentReference = draftNumber ? "-" : order.paymentReference();
         String paymentInstruction = null;
         String iban = null;
         String claimAmount = null;
@@ -318,9 +318,13 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 if (receipts.refundedEur().signum() > 0) refundedAmount = DocumentFormat.eur(receipts.refundedEur());
             } else if (options.includeReceipts() && order.paidAt() != null) claim = java.math.BigDecimal.ZERO;
             claimAmount = DocumentFormat.eur(claim.max(java.math.BigDecimal.ZERO));
+            /* A structured reference has its own unbroken line. Do not repeat it in flowing text. */
             paymentInstruction = credit.signum() > 0 ? text.get("paymentCredit").formatted(DocumentFormat.eur(credit))
                     : overpaid.signum() > 0 ? text.get("paymentOverpaid").formatted(DocumentFormat.eur(overpaid))
                     : claim.signum() <= 0 ? text.get("paymentSettled")
+                    : draftNumber || (structured && "-".equals(iban)) ? null
+                    : structured && productionPlan ? text.get("paymentToAccountByPlan").formatted(claimAmount, iban)
+                    : structured ? text.get("paymentToAccount").formatted(claimAmount, dueDateText, iban)
                     : productionPlan ? text.get("paymentInstructionByPlan").formatted(claimAmount, iban, paymentReference)
                     : text.get("paymentInstruction").formatted(claimAmount, dueDateText, iban, paymentReference);
         }
@@ -342,7 +346,8 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 /* What the load goes on, by every count: "Karren" on a Deense kar, else "Pallets" as always. */
                 .data("loadUnits", loadUnits(order, text))
                 .data("languageCode", language.code())
-                .data("documentFooterSentence", text.get(invoice ? "invoiceFooter" : "footer"))
+                .data("documentFooterSentence", text.get(!invoice ? "footer"
+                        : structured || draftNumber ? "invoiceAmountFooter" : "invoiceFooter"))
                 .data("termsSentence", text.get(invoice ? "invoiceTermsSentence" : "termsSentence"))
                 .data("orderDateText", DocumentText.date(order.orderDate(), language))
                 .data("validUntilText", DocumentText.date(order.validUntil(), language))
@@ -401,6 +406,7 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 .data("orderNote", orderNote(order, options))
                 .data("dueDateText", dueDateText)
                 .data("paymentInstruction", paymentInstruction)
+                .data("structuredReference", structured)
                 .data("paymentReference", paymentReference)
                 .data("iban", iban)
                 .data("claimAmount", claimAmount)
