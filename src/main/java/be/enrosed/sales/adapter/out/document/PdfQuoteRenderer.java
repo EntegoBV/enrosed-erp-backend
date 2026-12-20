@@ -288,6 +288,9 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
         /* A concept invoice or credit note has no number until it leaves: no reference to pay on yet. */
         boolean draftNumber = order.awaitsNumber();
         boolean structured = order.isInvoice() && !draftNumber && order.structuredReference() != null;
+        // A credit note must not direct a customer to replace the original OGM with the invoice number.
+        boolean legacyPaymentFooter = !draftNumber && !structured
+                && (credited == null || credited.structuredReference() == null);
         String paymentReference = draftNumber ? "-" : order.paymentReference();
         String paymentInstruction = null;
         String iban = null;
@@ -347,7 +350,7 @@ public class PdfQuoteRenderer implements QuoteDocumentRenderer {
                 .data("loadUnits", loadUnits(order, text))
                 .data("languageCode", language.code())
                 .data("documentFooterSentence", text.get(!invoice ? "footer"
-                        : structured || draftNumber ? "invoiceAmountFooter" : "invoiceFooter"))
+                        : legacyPaymentFooter ? "invoiceFooter" : "invoiceAmountFooter"))
                 .data("termsSentence", text.get(invoice ? "invoiceTermsSentence" : "termsSentence"))
                 .data("orderDateText", DocumentText.date(order.orderDate(), language))
                 .data("validUntilText", DocumentText.date(order.validUntil(), language))
