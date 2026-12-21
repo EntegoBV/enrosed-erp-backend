@@ -18,7 +18,10 @@ import static be.enrosed.research.CompanyResearch.Kind;
 /** The caller supplies only a request ID. Never accept a search query, VAT number or website from a client. */
 @ApplicationScoped
 public class ResearchRequests {
-    record Subject(CompanyInput input, boolean open) {}
+    record Subject(CompanyInput input, boolean open, Long buyerId) {
+        Subject(CompanyInput input, boolean open) { this(input, open, null); }
+        String key() { return buyerId == null ? input.fingerprint() : input.customerKey(buyerId); }
+    }
     private final EntityManager em;
 
     public ResearchRequests(EntityManager em) { this.em = em; }
@@ -29,6 +32,7 @@ public class ResearchRequests {
             case LOGIN -> login(id);
             case CONTACT -> contact(id);
             case SALE -> sale(id);
+            case CUSTOMER -> customer(id);
         };
     }
 
@@ -57,25 +61,21 @@ public class ResearchRequests {
                 row.status == ContactInquiryStatus.NEW || row.status == ContactInquiryStatus.READ);
     }
 
-    /** No inference by name or email. Only a fully matching company, VAT number and country share a saved check. */
-    CompanyInput customer(long id) {
+    /** Existing customers can request their own check, even without an application, sale or VAT number. */
+    Subject customer(long id) {
         var row = em.find(SalesEntities.CustomerEntity.class, id);
-        return row == null ? null : buyer(row.company, row.countryCode, row.vatNumber, row.contact);
-    }
-
-    private static CompanyInput buyer(String company, String country, String vat, String contact) {
-        var input = CompanyInput.create(company, country, vat, contact, false);
-        return input.vat().problem() == null && !input.vat().countryMismatch() ? input : null;
+        if (row == null) throw new NotFoundException();
+        return new Subject(CompanyInput.create(row.company, row.countryCode, row.vatNumber, row.contact, false), true, id);
     }
 
     /** Retain one completed snapshot while its source exists. Read scalar fields only, never orders or attachments. */
     Set<String> retainedIdentities() {
         Set<String> keys = new HashSet<>();
         String entity = em.getMetamodel().entity(SalesEntities.CustomerEntity.class).getName();
-        for (Object[] row : em.createQuery("select c.company,c.countryCode,c.vatNumber,c.contact from " + entity
-                + " c where c.vatNumber is not null", Object[].class).getResultList()) {
-            CompanyInput input = buyer((String) row[0], (String) row[1], (String) row[2], (String) row[3]);
-            if (input != null) keys.add(input.fingerprint());
+        for (Object[] row : em.createQuery("select c.company,c.countryCode,c.vatNumber,c.contact,c.id from " + entity
+                + " c", Object[].class).getResultList()) {
+            CompanyInput input = CompanyInput.create((String) row[0], (String) row[1], (String) row[2], (String) row[3], false);
+            keys.add(input.customerKey((Long) row[4]));
         }
         for (Object[] row : em.createQuery("select r.companyName,r.companyCountryCode,r.vatNumber,r.contactName"
                 + " from CustomerLoginRequestEntity r where r.source <> 'NEW_LINK' and r.status <> 'REJECTED'",
@@ -102,6 +102,6 @@ public class ResearchRequests {
         if (buyer == null) return null;
         // A delivery can be in a different country. Only the buyer's own country belongs in this check.
         return new Subject(CompanyInput.create(buyer.company, buyer.countryCode, buyer.vatNumber, buyer.contact, false),
-                order.status == QuoteStatus.CONCEPT && order.archivedAt == null);
+                order.status == QuoteStatus.CONCEPT && order.archivedAt == null, order.customerId);
     }
 }

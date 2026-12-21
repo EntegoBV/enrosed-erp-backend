@@ -6885,3 +6885,25 @@ current packaging, saves through the normal sales service and transfers actual p
 order scan journal. A linked session remains read-only. The ordinary order and freight policy applies to
 that new order. No inventory posting, signature or shipment takes place. Run `PickSessionCheck` on the test
 classpath for the standalone counter and retry checks.
+
+## Customer company checks (2026-12-21)
+
+- Staff GET /api/company-research/CUSTOMER/{id} is local and returns NONE with an actionable basis even
+  without an application, a sale or a VAT number. Staff POST starts a check or refreshes the same saved
+  identity with ?refresh=true. VIES, register, AI and history data stay in the private research table.
+  No customer or tax rule changes. Automatic website intake and the existing global budget stay in place.
+- An eligible number plus matching company and country can reuse a check. Other records use a per-buyer key.
+  The newest completed check remains while linked. GET /api/company-research/CUSTOMER/{id}/previous returns
+  at most three earlier completed reports from the rolling 14-day window. Older JSON is still readable.
+- The register can supply a legal form, official address, identification, additional activities and up to
+  three published years of turnover, net result and equity. Conflicting identities suppress the profile,
+  figures and suggestions. A VAT number from a single matching Belgian register entry or a cited web excerpt
+  requires independent positive VIES verification of both number and name. The submitted verdict is unchanged.
+- AI segmentation of a cited registered office must match an official record. Postal code and street checks
+  also work without AI. No draft address or other contact details go to the model. The staff-only, separately
+  throttled POST /api/company-research/vat-preview accepts a draft company, countryCode and vatNumber for
+  immediate VIES verification. Only the number goes out. There is no draft storage or paid search.
+- On a draft, a Belgian register match can supply a missing VIES address even during an outage. A verified
+  French number can supply a registered office through the Annuaire. The number's VIES status stays separate.
+  A login approval that explicitly creates a customer accepts optional address, postalCode and city fields.
+  The existing access decision, staff confirmation and invitation logic stay unchanged.

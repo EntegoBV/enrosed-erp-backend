@@ -19,7 +19,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
+import java.util.TreeMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -118,6 +122,31 @@ public class CompanyRegisters {
         }
     }
 
+    /** A search result is a lead only. Reject partial/fuzzy names and ambiguity, and verify in VIES independently. */
+    Fact belgianNumber(CompanyInput company) {
+        if (!company.canSearchName() || !"BE".equals(company.country()) || company.vat().countryMismatch()) return null;
+        try {
+            String q = URLEncoder.encode(company.company(), StandardCharsets.UTF_8);
+            var results = get("https://api.busibee.be/enterprises?q=" + q + "&limit=20").path("data");
+            if (!results.isArray() || results.size() >= 20) return null;
+            Fact match = null;
+            for (var entry : results) {
+                if (!"MATCH".equals(CompanyInput.compare(company.company(), field(entry, "name", 220)))) continue;
+                if (match != null || !"active".equals(entry.path("status").asText())
+                        || !"BE".equals(entry.path("country").asText())) return null;
+                VatId vat = VatId.parse("BE", entry.path("vat_number").asText(null));
+                if (vat.problem() != null || vat.countryMismatch() || !vat.domestic().equals(entry.path("cbe_number").asText())) {
+                    return null;
+                }
+                match = new Fact(vat.number(), BELGIUM,
+                        "https://kbopub.economie.fgov.be/kbopub/zoeknummerform.html?nummer=" + vat.domestic());
+            }
+            return match;
+        } catch (IOException | RuntimeException failed) {
+            return null;
+        }
+    }
+
     private Filing belgium(String number) throws IOException {
         JsonNode data = get("https://api.busibee.be/enterprises/" + number).path("data");
         if (!number.equals(data.path("cbe_number").asText())) return Filing.unavailable(BELGIUM);
@@ -126,22 +155,26 @@ public class CompanyRegisters {
             url = "https://kbopub.economie.fgov.be/kbopub/zoeknummerform.html?nummer=" + number;
         }
         String activity = null;
+        List<String> others = new ArrayList<>();
         for (JsonNode code : data.path("activities")) {
-            if (code.path("is_primary").asBoolean(false)) {
-                String description = field(code, "description", 320);
-                String nace = field(code, "code", 8);
-                if (nace != null) description = activities.getProperty(nace, description);
-                if (description != null) activity = description + (nace == null ? "" : " · NACE-BEL " + nace);
-                break;
-            }
+            String description = field(code, "description", 320);
+            String nace = field(code, "code", 8);
+            if (nace != null) description = activities.getProperty(nace, description);
+            if (description == null) continue;
+            String label = description + (nace == null ? "" : " · NACE-BEL " + nace);
+            if (code.path("is_primary").asBoolean(false) && activity == null) activity = label;
+            else if (others.size() < 5 && !others.contains(label)) others.add(label);
         }
+        others.remove(activity);
         String situation = switch (data.path("status").asText()) {
             case "active" -> "ACTIVE";
             case "inactive", "stopped", "ceased" -> "INACTIVE";
             default -> null;
         };
         Registry register = new Registry("FOUND", BELGIUM, url, field(data, "name", 220), situation,
-                activity, date(data, "start_date"));
+                activity, date(data, "start_date"), "KBO " + number, belgianForm(data),
+                field(data, "address", 350), others);
+        var books = new TreeMap<Integer, Accounts>(Comparator.reverseOrder());
         Revenue newest = null;
         for (JsonNode year : data.path("financials")) {
             // In particular, never substitute gross_margin, operating_profit or a missing value for turnover.
@@ -151,8 +184,38 @@ public class CompanyRegisters {
             Revenue amount = Revenue.reported(decimal(turnover.path("value")), turnover.path("currency").asText(),
                     year(year.path("reporting_year").asText()), "NBB via Busibee", pdf);
             if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
+            addAccounts(books, year(year.path("reporting_year").asText()), amount,
+                    signedAmount(year.path("pnl")), signedAmount(year.path("equity")), "NBB via Busibee", pdf);
         }
-        return new Filing(register, newest);
+        return new Filing(register, newest, books.values().stream().limit(3).toList());
+    }
+
+    private static String belgianForm(JsonNode data) {
+        String form = field(data.path("juridical_form"), "name", 120);
+        if (form == null) return null;
+        return switch (form) {
+            case "Public limited company" -> "Naamloze vennootschap (NV)";
+            case "Private limited company" -> "Besloten vennootschap (BV)";
+            case "Cooperative company" -> "Coöperatieve vennootschap (CV)";
+            case "Non-profit association" -> "Vereniging zonder winstoogmerk (vzw)";
+            default -> form;
+        };
+    }
+
+    private static void addAccounts(Map<Integer, Accounts> books, int year, Revenue amount, String result,
+                                    String equity, String source, String url) {
+        if (year < 1900 || year > LocalDate.now().getYear() || (amount == null && result == null && equity == null)) return;
+        books.putIfAbsent(year, new Accounts(year, amount == null ? null : amount.amount(), result, equity, source, url));
+    }
+
+    private static String signedAmount(JsonNode amount) {
+        return "EUR".equals(amount.path("currency").asText()) ? euros(amount.path("value")) : null;
+    }
+
+    private static String euros(JsonNode node) {
+        BigDecimal value = decimal(node);
+        return value != null && value.precision() <= 19 && value.scale() >= -16 && value.scale() <= 6
+                ? be.enrosed.shared.DocumentFormat.eur(value) : null;
     }
 
     private Filing france(String siren) throws IOException {
@@ -167,13 +230,16 @@ public class CompanyRegisters {
             default -> null;
         };
         Registry register = new Registry("FOUND", FRANCE, url, field(data, "nom_complet", 220), situation,
-                code == null ? null : "NAF " + code, date(data, "date_creation"));
+                code == null ? null : "NAF " + code, date(data, "date_creation"), "SIREN " + siren, null,
+                field(data.path("siege"), "adresse", 350), null);
+        var books = new TreeMap<Integer, Accounts>(Comparator.reverseOrder());
         Revenue newest = null;
         for (var entry : data.path("finances").properties()) {
             Revenue amount = Revenue.reported(decimal(entry.getValue().path("ca")), "EUR", year(entry.getKey()), FRANCE, url);
             if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
+            addAccounts(books, year(entry.getKey()), amount, euros(entry.getValue().path("resultat_net")), null, FRANCE, url);
         }
-        return new Filing(register, newest);
+        return new Filing(register, newest, books.values().stream().limit(3).toList());
     }
 
     /** GLEIF is useful only for companies with an LEI. Never substitute the date the LEI was issued. */
@@ -219,7 +285,8 @@ public class CompanyRegisters {
         }
         String source = "NL".equals(country) && registeredAs != null && registeredAs.matches("\\d{8}")
                 ? "GLEIF · KVK " + registeredAs : GLEIF;
-        return new Filing(new Registry("FOUND", source, origin, registered, "ACTIVE", null, created), null);
+        return new Filing(new Registry("FOUND", source, origin, registered, "ACTIVE", null, created, "LEI " + lei,
+                null, null, null), null);
     }
 
     private static String compact(String value) {
@@ -253,7 +320,7 @@ public class CompanyRegisters {
     private static BigDecimal decimal(JsonNode node) {
         if (node.isNumber()) return node.decimalValue();
         String text = node.asText();
-        return text.matches("[0-9]{1,16}(?:\\.[0-9]{1,2})?") ? new BigDecimal(text) : null;
+        return text.matches("-?[0-9]{1,16}(?:\\.[0-9]{1,2})?") ? new BigDecimal(text) : null;
     }
 
     private static int year(String value) { return value.matches("\\d{4}") ? Integer.parseInt(value) : 0; }

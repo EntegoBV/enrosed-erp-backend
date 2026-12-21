@@ -110,7 +110,8 @@ public final class LoginRequestDtos {
                          AccountDtos.AccountView existingAccount) {}
 
     public record NewCustomer(String company, String vatNumber, String countryCode,
-                              String contact, String phone, String language) {}
+                              String contact, String phone, String language,
+                              String address, String postalCode, String city) {}
 
     /** Exactly one of customerId and newCustomer; ignored for a new-link request. */
     public record ApproveRequest(Long customerId, NewCustomer newCustomer,

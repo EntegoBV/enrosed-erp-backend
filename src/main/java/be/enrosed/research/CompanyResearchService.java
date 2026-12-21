@@ -107,8 +107,25 @@ public class CompanyResearchService {
         if (!enabled) return View.empty("OFF");
         var subject = requests.lookup(kind, id);
         if (subject == null) return View.empty("SKIPPED");
-        ResearchRun latest = latest(subject.input().fingerprint());
-        return latest == null ? View.empty(subject.open() ? "NONE" : "SKIPPED") : view(latest, subject.open());
+        ResearchRun latest = latest(subject.key());
+        View current = latest == null ? View.empty(subject.open() ? "NONE" : "SKIPPED") : view(latest, subject.open());
+        if (kind != Kind.CUSTOMER) return current;
+        if ("READY".equals(current.state()) && current.report() != null && current.startedAt().plus(REUSE).isBefore(Instant.now())) {
+            current = new View("READY", current.startedAt(), current.refreshAt(),
+                    current.report().withNote("Deze controle is ouder dan één dag. Controleer het btw-nummer opnieuw voor gebruik."));
+        }
+        return current.forCustomer(subject.input());
+    }
+
+    /** At most three prior checks from the normal retention window. Never start searches from history. */
+    @Transactional
+    public List<View> previous(long id) {
+        if (!enabled) return List.of();
+        var subject = requests.lookup(Kind.CUSTOMER, id);
+        return ResearchRun.<ResearchRun>find("fingerprint = ?1 and state = 'READY' and reportJson is not null"
+                + " and startedAt >= ?2 order by startedAt desc, id desc", subject.key(), Instant.now().minus(Duration.ofDays(14)))
+                .page(0, 4).list().stream().skip(1).map(row -> view(row, false))
+                .filter(row -> row.report() != null).toList();
     }
 
     public View start(Kind kind, long id, boolean refresh) {
@@ -146,7 +163,11 @@ public class CompanyResearchService {
         var subject = requests.lookup(kind, id);
         if (subject == null) return Claim.reuse(View.empty("SKIPPED"));
         CompanyInput input = subject.input();
-        String key = input.fingerprint();
+        String key = subject.key();
+        if (kind == Kind.CUSTOMER && input.vat().problem() != null
+                && (!input.canSearchName() || input.vat().countryMismatch())) {
+            return Claim.reuse(View.empty("NONE").forCustomer(input));
+        }
         Instant now = Instant.now();
         ResearchRun recent = latest(key);
         if (recent != null) {
@@ -168,7 +189,7 @@ public class CompanyResearchService {
         if (ResearchRun.count("startedAt >= ?1", now.minus(Duration.ofHours(1))) >= perHour
                 || ResearchRun.count("startedAt >= ?1", now.minus(Duration.ofDays(1))) >= perDay) {
             return Claim.reuse(recent == null ? View.empty("LIMITED")
-                    : new View("LIMITED", recent.startedAt, null, report(recent)));
+                    : new View("LIMITED", recent.startedAt, null, view(recent, false).report()));
         }
         ResearchRun row = new ResearchRun();
         row.fingerprint = key;
@@ -197,7 +218,7 @@ public class CompanyResearchService {
         try {
             Map<Long, String> keys = new HashMap<>();
             subjects.forEach((id, subject) -> {
-                if (subject != null && subject.open()) keys.put(id, subject.input().fingerprint());
+                if (subject != null && subject.open()) keys.put(id, subject.key());
             });
             if (keys.isEmpty()) return Map.of();
             var runs = ResearchRun.<ResearchRun>find("fingerprint in ?1 and startedAt >= ?2 order by id desc",
@@ -245,12 +266,12 @@ public class CompanyResearchService {
     /** A dossier only reads existing checks. Opening a customer cannot trigger an external query or charge. */
     public View savedForCustomer(long customerId) {
         if (!enabled) return null;
-        CompanyInput input = requests.customer(customerId);
-        if (input == null) return null;
-        ResearchRun prior = completed(input.fingerprint());
+        var subject = requests.customer(customerId);
+        CompanyInput input = subject.input();
+        ResearchRun prior = completed(subject.key());
         if (prior == null) return null;
         Report saved = report(prior);
-        if (saved == null || different(input, saved.vat(), saved.registry())) return null;
+        if (saved == null || conflict(input.company(), saved.vat(), saved.registry())) return null;
         if (prior.startedAt.plus(REUSE).isBefore(Instant.now())) {
             saved = saved.withNote("Dit is een eerdere bedrijfscheck. Controleer het btw-nummer opnieuw in VIES voor je het gebruikt.");
         }
@@ -284,7 +305,15 @@ public class CompanyResearchService {
     private Report report(ResearchRun row) {
         if (row.reportJson == null) return null;
         try {
-            return json.readValue(row.reportJson, Report.class);
+            Report saved = json.readValue(row.reportJson, Report.class);
+            // Old snapshots already contain the VIES reply. Offer a verified office without a new paid check.
+            if (saved != null && !saved.identityConflict() && saved.suggestion() == null && "VALID".equals(saved.vat().status())
+                    && saved.vat().address() != null && saved.vat().number() != null) {
+                CompanyInput original = CompanyInput.create(saved.company(), null, saved.vat().number(), null, false);
+                Suggestion offer = Address.suggest(original, saved.vat(), saved.registry(), null, null);
+                if (offer != null) return saved.withSuggestion(offer);
+            }
+            return saved;
         } catch (JsonProcessingException bad) {
             LOG.warn("Unreadable company research report");
             return null;
@@ -314,14 +343,33 @@ public class CompanyResearchService {
                 filing = registers.filing(input, vat);
             }
             if (filing.registry() != null && !save(id, combine(input, vat, filing, pending), "RUNNING")) return;
+            boolean searchNumber = CompanyWebSearch.canFindNumber(input, vat, filing);
+            Suggestion verified = null;
+            if (searchNumber && "BE".equals(input.country())) {
+                verified = verifyAlternative(input, registers.belgianNumber(input));
+                if (verified != null && !save(id, combine(input, vat, filing, pending).withSuggestion(verified), "RUNNING")) return;
+            }
             Web summary = web.research(input, vat, filing);
-            save(id, combine(input, vat, filing, summary), "READY");
+            Report result = combine(input, vat, filing, summary);
+            if (verified == null && searchNumber && summary.candidate() != null) {
+                verified = verifyAlternative(input, summary.candidate());
+            }
+            save(id, verified == null ? result : result.withSuggestion(verified), "READY");
             LOG.infof("Company research completed: VAT %s, register %s, web %s", vat.status(),
                     filing.registry() == null ? "-" : filing.registry().state(), summary.state());
         } catch (RuntimeException failed) {
             LOG.warnf("Company research interrupted (%s)", failed.getClass().getSimpleName());
             save(id, null, "FAILED");
         }
+    }
+
+    /** The model cannot declare a number valid or change the submitted details. Require an independent VIES match. */
+    private Suggestion verifyAlternative(CompanyInput input, Fact found) {
+        if (found == null || found.text().equals(input.vat().number())) return null;
+        CompanyInput candidate = CompanyInput.create(input.company(), input.country(), found.text(), null, false);
+        if (candidate.vat().problem() != null || candidate.vat().countryMismatch()) return null;
+        Vat checked = CompletableFuture.supplyAsync(() -> registers.check(candidate), vatChecks).join();
+        return Address.suggest(candidate, checked, null, null, found);
     }
 
     private boolean save(long id, Report report, String state) {

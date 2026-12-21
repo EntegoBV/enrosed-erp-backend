@@ -64,6 +64,16 @@ record CompanyInput(String company, String country, VatId vat, boolean fromMessa
         String input = String.join("\n", "v1", company.toUpperCase(Locale.ROOT), country,
                 String.valueOf(vat.number()), String.valueOf(vat.problem()), String.valueOf(fromMessage),
                 String.valueOf(canSearchName));
+        return digest(input);
+    }
+
+    /** A name without a reliable identifier must never join two different customer records. */
+    String customerKey(long customerId) {
+        String key = fingerprint();
+        return vat.problem() == null && !vat.countryMismatch() ? key : digest("customer/" + customerId + "/" + key);
+    }
+
+    private static String digest(String input) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException impossible) {

@@ -394,10 +394,15 @@ public class LoginRequestService {
         } catch (IllegalArgumentException exception) {
             throw new BadRequestException("Onbekende taal");
         }
+        var issues = new java.util.LinkedHashMap<String, String>();
+        optionalSingleLine(body.address(), 255, "address", issues);
+        optionalSingleLine(body.postalCode(), 32, "postalCode", issues);
+        optionalSingleLine(body.city(), 150, "city", issues);
+        if (!issues.isEmpty()) throw new BadRequestException("Controleer het adres, de postcode en de plaats.");
         return new Customer(null, strip(body.company()), strip(body.contact()), row.email,
                 strip(body.phone()), strip(body.vatNumber()),
                 blank(body.countryCode()) ? null : body.countryCode().strip().toUpperCase(Locale.ROOT),
-                language, null, null, null, null, null,
+                language, strip(body.address()), strip(body.postalCode()), strip(body.city()), null, null,
                 "Aangemaakt bij goedkeuring van login-aanvraag " + row.reference, null);
     }
 

@@ -35,7 +35,14 @@ public class CompanyResearchResource {
         return result(research.start(kind, id, refresh));
     }
 
-    private static Response result(View view) {
+    @GET
+    @Path("previous")
+    public Response previous(@PathParam("kind") Kind kind, @PathParam("id") long id) {
+        if (kind != Kind.CUSTOMER) throw new jakarta.ws.rs.NotFoundException();
+        return result(research.previous(id));
+    }
+
+    private static Response result(Object view) {
         return Response.ok(view).header("Cache-Control", "private, no-store").build();
     }
 }

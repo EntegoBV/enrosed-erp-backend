@@ -13,6 +13,9 @@ record VatId(String prefix, String domestic, String problem, boolean countryMism
         if (value == null || value.isBlank()) return new VatId("", "", "MISSING", false);
         if (!value.matches("[a-zA-Z0-9+*.\\p{Zs}\\t-]{1,32}")) return new VatId("", "", "FORMAT", false);
         String clean = value.toUpperCase(Locale.ROOT).replaceAll("[.\\p{Zs}\\t-]+", "");
+        if (clean.isBlank() || clean.matches("NVT|GEEN|NONE|ONBEKEND|NA|UNKNOWN|PARTICULIER")) {
+            return new VatId("", "", "MISSING", false);
+        }
         String code = declared;
         // A French national key can itself start with two letters.
         if (clean.matches("[A-Z]{2}.*") && !("FR".equals(declared) && clean.matches("[A-Z]{2}\\d{9}")
@@ -22,7 +25,8 @@ record VatId(String prefix, String domestic, String problem, boolean countryMism
         }
         boolean foreign = !declared.isBlank() && !declared.equals(code)
                 && !(declared.equals("GB") && code.equals("XI"));
-        if (!VIES.contains(code)) return new VatId(code, clean, code.isBlank() ? "FORMAT" : "UNSUPPORTED", foreign);
+        if (!VIES.contains(code)) return new VatId(code, clean,
+                code.isBlank() || !clean.matches(".*\\d.*") ? "FORMAT" : "UNSUPPORTED", foreign);
         if ("BE".equals(code) && clean.matches("\\d{9}")) clean = "0" + clean;
         String shape = switch (code) {
             case "AT" -> "U\\d{8}";

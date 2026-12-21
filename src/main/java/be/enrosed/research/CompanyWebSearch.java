@@ -60,9 +60,13 @@ public class CompanyWebSearch {
             query.put("bedrijf", input.company());
             if (!input.country().isBlank()) query.put("land", input.country());
             if (input.vat().problem() == null) query.put("btw", input.vat().number());
-            List<String> wanted = new ArrayList<>(List.of("ACTIVITEIT"));
+            List<String> wanted = new ArrayList<>(List.of("ACTIVITEIT", "MARKT"));
             if (filing.registry() == null || filing.registry().startDate() == null) wanted.add("OPGERICHT");
             if (filing.turnover() == null && input.vat().problem() == null) wanted.add("OMZET");
+            if (canFindNumber(input, vat, filing)) wanted.add("BTW");
+            if (vat.address() != null || filing.registry() != null && filing.registry().address() != null) {
+                wanted.add("ZETEL");
+            }
             query.put("velden", wanted);
             Message reply = ai.searchCompany(model, prompt, json.writeValueAsString(query));
             if (!StopReason.END_TURN.equals(reply.stopReason().orElse(null))) return Web.empty("UNAVAILABLE");
@@ -73,9 +77,16 @@ public class CompanyWebSearch {
         }
     }
 
+    static boolean canFindNumber(CompanyInput input, Vat vat, Filing filing) {
+        return input.canSearchName() && !input.country().isBlank() && !input.vat().countryMismatch()
+                && ("MISSING".equals(vat.status()) || "FORMAT".equals(vat.status()) || "INVALID".equals(vat.status()))
+                && (filing.registry() == null || !"FOUND".equals(filing.registry().state()));
+    }
+
     /** References are one-based indexes into the actual citations. Uncited generated prose is discarded entirely. */
     public record Selection(String activiteit, int activiteitBron, String oprichtingsjaar, int jaarBron,
-                            String omzet, String valuta, String boekjaar, int omzetBron) {}
+                            String omzet, String valuta, String boekjaar, int omzetBron, String markt, int marktBron,
+                            String btwNummer, int btwBron, String straat, String postcode, String plaats, int zetelBron) {}
     private record Excerpt(int nr, String bron, String titel, String tekst) {}
     private record Evidence(Excerpt excerpt, String url, boolean exactNumber) {
         String text() { return excerpt.tekst(); }
@@ -91,6 +102,12 @@ public class CompanyWebSearch {
             Vertaal ook Engelstalige bronnen. Begin met een werkwoord zoals "Verkoopt", "Levert", "Produceert" of
             "Baat ... uit". Benoem de producten of diensten en als de bron het vermeldt de doelgroep. Laat de
             bedrijfsnaam, personen, cijfers, contacten, links, oordelen en adviezen weg. Controleer de spelling.
+            Markt is één korte afzonderlijke zin over de klanten of de verkoopkanalen zoals winkels, groothandel
+            of webshop. Herhaal de activiteit niet. Nooit zelf een markt afleiden uit het product.
+            BtwNummer alleen indien BTW gevraagd en het volledige nummer van déze rechtspersoon inclusief landcode
+            letterlijk bij de naam vermeld is. Geen berekening, gissing of verbetering van cijfers.
+            Bij ZETEL mag je een geciteerd officieel vestigingsadres van deze rechtspersoon letterlijk splitsen in
+            straat met huisnummer, postcode en plaats. Geen winkels, correspondentieadressen of particuliere adressen.
             Vul uitsluitend de gevraagde velden in. Oprichtingsjaar is het jaar van oprichting van deze rechtspersoon.
             Omzet is de recentste echte jaaromzet, nooit winst, marge, groepsomzet, prognose of een schatting.
             Gebruik het exacte bedrag in eenheden, zonder duizendtalscheiding, met een decimale punt. Valuta als
@@ -126,13 +143,17 @@ public class CompanyWebSearch {
         Selection pick = ai.companyFacts(model, EXTRACT, json.writeValueAsString(query), Selection.class);
         Fact activity = null, founded = null;
         Revenue turnover = null;
-        Evidence what = at(sources, pick.activiteitBron());
-        if (what != null && pick.activiteit() != null) {
-            String content = pick.activiteit().strip();
-            if (content.length() >= 12 && content.length() <= 260
-                    && !content.matches("(?isu).*(?:\\d|@|https?:|www\\.|[<>\\[\\]{}|\\p{Cf}\\p{Cc}]|onbekend|"
-                    + "niet gevonden|onvoldoende informatie|geen informatie|\\b(?:btw|omzet|winst|opgericht)\\b).*")) {
-                activity = what.fact(content);
+        activity = description(at(sources, pick.activiteitBron()), pick.activiteit());
+        Fact market = description(at(sources, pick.marktBron()), pick.markt());
+        if (activity != null && market != null && activity.text().equalsIgnoreCase(market.text())) market = null;
+        Fact candidate = wanted.contains("BTW") ? candidate(input, at(sources, pick.btwBron()), pick.btwNummer()) : null;
+        Address address = null;
+        Evidence office = at(sources, pick.zetelBron());
+        if (wanted.contains("ZETEL") && office != null && pick.straat() != null && pick.postcode() != null
+                && pick.plaats() != null && !pick.straat().isBlank() && !pick.plaats().isBlank()) {
+            String stated = CompanyInput.nameKey(pick.straat() + " " + pick.postcode() + " " + pick.plaats());
+            if (!stated.isBlank() && CompanyInput.nameKey(office.text()).contains(stated)) {
+                address = new Address(pick.straat().strip(), pick.postcode().strip(), pick.plaats().strip());
             }
         }
         Evidence when = at(sources, pick.jaarBron());
@@ -145,8 +166,32 @@ public class CompanyWebSearch {
         if (financials != null && wanted.contains("OMZET") && financials.exactNumber()) {
             turnover = revenue(pick, financials.text(), financials.excerpt().bron(), financials.url());
         }
-        if (activity == null && founded == null && turnover == null) return Web.empty("NO_MATCH");
-        return new Web("FOUND", activity, founded, turnover);
+        String state = activity == null && founded == null && turnover == null && market == null && candidate == null
+                ? "NO_MATCH" : "FOUND";
+        return new Web(state, activity, founded, turnover, market, candidate, address);
+    }
+
+    private static Fact description(Evidence evidence, String raw) {
+        if (evidence == null || raw == null) return null;
+        String content = raw.strip();
+        if (content.length() < 12 || content.length() > 260
+                || content.matches("(?isu).*(?:\\d|@|https?:|www\\.|[<>\\[\\]{}|\\p{Cf}\\p{Cc}]|onbekend|"
+                + "niet gevonden|onvoldoende informatie|geen informatie|\\b(?:btw|omzet|winst|opgericht)\\b).*")) return null;
+        return evidence.fact(content);
+    }
+
+    private static Fact candidate(CompanyInput input, Evidence source, String raw) {
+        if (source == null || raw == null) return null;
+        VatId proposed = VatId.parse(input.country(), raw);
+        if (proposed.problem() != null || proposed.countryMismatch() || proposed.number().equals(input.vat().number())) return null;
+        String evidence = source.text().toUpperCase(Locale.ROOT);
+        String token = String.join("[.\\s-]*", proposed.number().chars()
+                .mapToObj(ch -> Pattern.quote(Character.toString(ch))).toList());
+        if (!Pattern.compile("(?<![A-Z0-9])" + token + "(?![A-Z0-9])").matcher(evidence).find()
+                || !CompanyInput.nameKey(source.excerpt().titel() + " " + evidence).contains(CompanyInput.nameKey(input.company()))) {
+            return null;
+        }
+        return source.fact(proposed.number());
     }
 
     private static Evidence at(List<Evidence> sources, int number) {

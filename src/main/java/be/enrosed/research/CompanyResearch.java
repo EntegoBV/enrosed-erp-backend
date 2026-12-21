@@ -13,25 +13,69 @@ import java.util.List;
 public final class CompanyResearch {
     private CompanyResearch() {}
 
-    public enum Kind { LOGIN, CONTACT, SALE }
+    public enum Kind { LOGIN, CONTACT, SALE, CUSTOMER }
     public record Hint(String label, boolean attention) {}
-    public record View(String state, Instant startedAt, Instant refreshAt, Report report) {
+    /** Only the identifiers on the stored customer, never the address, e-mail, phone or contact person. */
+    public record Basis(String company, String country, String number, String issue, boolean countryMismatch,
+                        boolean canSearchName) {
+        static Basis of(CompanyInput input) {
+            return new Basis(input.company(), input.country(), input.vat().number(), input.vat().problem(),
+                    input.vat().countryMismatch(), input.canSearchName() && !input.vat().countryMismatch());
+        }
+    }
+    public record View(String state, Instant startedAt, Instant refreshAt, Report report, Basis basis) {
+        View(String state, Instant startedAt, Instant refreshAt, Report report) {
+            this(state, startedAt, refreshAt, report, null);
+        }
         static View empty(String state) { return new View(state, null, null, null); }
+        View forCustomer(CompanyInput input) { return new View(state, startedAt, refreshAt, report, Basis.of(input)); }
     }
 
     /** The submitted name is always shown beside information relating to the number. */
     public record Report(String company, Vat vat, Registry registry, String aiState,
-                         Fact activity, Fact founded, Revenue turnover, List<String> warnings) {
+                         Fact activity, Fact founded, Revenue turnover, List<String> warnings,
+                         Fact market, List<Accounts> accounts, Suggestion suggestion, boolean identityConflict) {
+        public Report {
+            // Records stored before these fields were added still deserialize. Redact old conflicting matches too.
+            accounts = accounts == null ? List.of() : List.copyOf(accounts);
+            identityConflict = conflict(company, vat, registry);
+            if (identityConflict) {
+                if (registry != null) {
+                    registry = new Registry(registry.state(), registry.source(), registry.url(), registry.name(), null,
+                            null, null, registry.registration(), null, null, null);
+                }
+                market = null;
+                activity = null;
+                founded = null;
+                turnover = null;
+                accounts = List.of();
+                suggestion = null;
+            }
+        }
+        Report withSuggestion(Suggestion alternative) {
+            return new Report(company, vat, registry, aiState, activity, founded, turnover, warnings,
+                    market, accounts, alternative, identityConflict);
+        }
         Report withNote(String message) {
             var notes = new ArrayList<>(warnings);
             notes.addFirst(message);
-            return new Report(company, vat, registry, aiState, activity, founded, turnover, List.copyOf(notes));
+            return new Report(company, vat, registry, aiState, activity, founded, turnover, List.copyOf(notes),
+                    market, accounts, suggestion, identityConflict);
         }
     }
     public record Vat(String status, String number, String name, String address, Instant checkedAt,
                       String nameMatch, boolean countryMismatch, boolean fromMessage) {}
     public record Registry(String state, String source, String url, String name, String situation,
-                           String activity, String startDate) {}
+                           String activity, String startDate, String registration, String legalForm,
+                           String address, List<String> otherActivities) {
+        public Registry {
+            otherActivities = otherActivities == null ? List.of() : List.copyOf(otherActivities);
+        }
+    }
+    public record Accounts(int year, String turnover, String netResult, String equity, String source, String url) {}
+    public record Suggestion(String company, String vatNumber, String countryCode, String address, String postalCode,
+                             String city, String source, String url, Instant checkedAt, boolean alternative, Fact foundBy) {}
+    public record Preview(Vat vat, Suggestion suggestion) {}
     public record Fact(String text, String source, String url) {}
     public record Revenue(String amount, int year, String source, String url) {
         static Revenue reported(BigDecimal amount, String currency, int year, String source, String url) {
@@ -47,19 +91,25 @@ public final class CompanyResearch {
         }
     }
 
-    record Filing(Registry registry, Revenue turnover) {
+    record Filing(Registry registry, Revenue turnover, List<Accounts> accounts) {
+        Filing(Registry registry, Revenue turnover) { this(registry, turnover, List.of()); }
         static Filing unavailable(String source) {
-            return new Filing(new Registry("UNAVAILABLE", source, null, null, null, null, null), null);
+            return new Filing(new Registry("UNAVAILABLE", source, null, null, null, null, null, null, null, null, null), null);
         }
         static Filing none() { return new Filing(null, null); }
     }
-    record Web(String state, Fact activity, Fact founded, Revenue turnover) {
-        static Web empty(String state) { return new Web(state, null, null, null); }
+    record Web(String state, Fact activity, Fact founded, Revenue turnover, Fact market, Fact candidate, Address citedAddress) {
+        static Web empty(String state) { return new Web(state, null, null, null, null, null, null); }
     }
 
     static boolean different(CompanyInput input, Vat vat, Registry registry) {
         return "DIFFERENT".equals(vat.nameMatch())
                 || registry != null && "DIFFERENT".equals(CompanyInput.compare(input.company(), registry.name()));
+    }
+
+    static boolean conflict(String name, Vat vat, Registry registry) {
+        return vat.countryMismatch() || "DIFFERENT".equals(vat.nameMatch())
+                || registry != null && "DIFFERENT".equals(CompanyInput.compare(name, registry.name()));
     }
 
     static Report combine(CompanyInput input, Vat vat, Filing filing, Web web) {
@@ -68,12 +118,13 @@ public final class CompanyResearch {
         if (vat.fromMessage()) notes.add("Btw-nummer herkend in het bericht. Controleer het met de aanvrager.");
         if (vat.countryMismatch()) notes.add("Het btw-land wijkt af van het opgegeven bedrijfsland.");
         if (different(input, vat, register)) {
-            notes.add("De naam bij dit nummer wijkt af van de aanvraag. Controleer de handelsnaam en de aanvrager.");
+            notes.add("De naam bij dit nummer wijkt af van de opgegeven bedrijfsnaam. Controleer of het om dezelfde onderneming gaat.");
         } else if ("VALID".equals(vat.status()) && "UNKNOWN".equals(vat.nameMatch())) {
             notes.add("VIES bevestigt het nummer zonder de bedrijfsnaam te bevestigen.");
         }
+        if ("MISSING".equals(vat.status())) notes.add("Er is geen btw-nummer opgegeven. Een naam alleen bewijst de identiteit niet.");
         if ("FORMAT".equals(vat.status())) {
-            notes.add("Controleer de landcode, lengte en cijfers van het btw-nummer. VIES is nog niet geraadpleegd.");
+            notes.add("Controleer de landcode, lengte en cijfers van het btw-nummer. Het opgegeven nummer kon niet naar VIES.");
         }
         if ("UNSUPPORTED".equals(vat.status())) notes.add("Dit btw-land valt buiten VIES. Controleer het nummer bij de lokale belastingdienst.");
         if ("INVALID".equals(vat.status())) {
@@ -83,17 +134,18 @@ public final class CompanyResearch {
         if (register != null && "UNAVAILABLE".equals(register.state())) {
             notes.add(register.source() + " is tijdelijk niet bereikbaar.");
         }
-        if (register != null && "INACTIVE".equals(register.situation())) {
+        if (!conflict(input.company(), vat, register) && register != null && "INACTIVE".equals(register.situation())) {
             notes.add("Volgens het register is deze onderneming niet actief.");
         }
-        if (web.activity() != null || web.founded() != null || web.turnover() != null) {
+        if (web.activity() != null || web.market() != null || web.founded() != null || web.turnover() != null) {
             if (!"VALID".equals(vat.status()) && (register == null || register.name() == null)) {
-                notes.add("Mogelijke naamsgenoot. Controleer de bron voordat je deze gegevens gebruikt.");
+                notes.add("Het webonderzoek is op naam uitgevoerd. Controleer de bron om naamgenoten uit te sluiten.");
             }
         }
         Fact founded = register != null && register.startDate() != null
                 ? new Fact(register.startDate().substring(0, 4), register.source(), register.url()) : web.founded();
         return new Report(input.company(), vat, register, web.state(), web.activity(), founded,
-                filing.turnover() != null ? filing.turnover() : web.turnover(), List.copyOf(notes));
+                filing.turnover() != null ? filing.turnover() : web.turnover(), List.copyOf(notes), web.market(),
+                filing.accounts(), Address.suggest(input, vat, register, web.citedAddress(), null), conflict(input.company(), vat, register));
     }
 }
