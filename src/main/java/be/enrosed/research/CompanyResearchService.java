@@ -183,7 +183,23 @@ public class CompanyResearchService {
 
     public View start(Kind kind, long id, boolean refresh) {
         if (!enabled) return View.empty("OFF");
-        Claim claim = claim(kind, id, refresh);
+        return schedule(claim(kind, id, refresh));
+    }
+
+    /** A deliberate staff action. Polling only reads, even if a run disappeared after a restart. */
+    public View draft(CompanyInput input, boolean poll, boolean refresh) {
+        if (!enabled) return View.empty("OFF");
+        var subject = new ResearchRequests.Subject(input, true);
+        if (poll) return QuarkusTransaction.requiringNew().call(() -> readDraft(subject));
+        return schedule(claim(Kind.CUSTOMER, 0, refresh, subject));
+    }
+
+    private View readDraft(ResearchRequests.Subject subject) {
+        ResearchRun latest = latest(subject);
+        return latest == null ? View.empty("NONE") : view(latest, true, subject);
+    }
+
+    private View schedule(Claim claim) {
         if (claim.runId() != null) {
             try {
                 workers.execute(() -> perform(claim));
@@ -196,15 +212,20 @@ public class CompanyResearchService {
     }
 
     /** Serialize the short check-and-reserve through commit, including the global rolling limits. */
-    private synchronized Claim claim(Kind kind, long id, boolean refresh) {
+    private Claim claim(Kind kind, long id, boolean refresh) {
+        return claim(kind, id, refresh, null);
+    }
+
+    private synchronized Claim claim(Kind kind, long id, boolean refresh, ResearchRequests.Subject draft) {
         try {
-            return QuarkusTransaction.requiringNew().call(() -> reserve(kind, id, refresh));
+            return QuarkusTransaction.requiringNew().call(() ->
+                    reserve(kind, draft == null ? requests.lookup(kind, id) : draft, refresh));
         } catch (RuntimeException failed) {
             // A second replica can have won the unique active_key during a rolling release.
             for (Throwable cause = failed; cause != null; cause = cause.getCause()) {
                 if (cause instanceof NotFoundException missing) throw missing;
                 if (cause instanceof org.hibernate.exception.ConstraintViolationException) {
-                    return Claim.reuse(QuarkusTransaction.requiringNew().call(() -> get(kind, id)));
+                    return Claim.reuse(QuarkusTransaction.requiringNew().call(() -> draft == null ? get(kind, id) : readDraft(draft)));
                 }
                 if (cause == cause.getCause()) break;
             }
@@ -212,8 +233,7 @@ public class CompanyResearchService {
         }
     }
 
-    private Claim reserve(Kind kind, long id, boolean refresh) {
-        var subject = requests.lookup(kind, id);
+    private Claim reserve(Kind kind, ResearchRequests.Subject subject, boolean refresh) {
         if (subject == null) return Claim.reuse(View.empty("SKIPPED"));
         CompanyInput input = subject.input();
         String key = subject.key();
@@ -484,7 +504,12 @@ public class CompanyResearchService {
                             + " order by startedAt desc, id desc", row.fingerprint).page(0, 3).list();
                     for (var previous : prior) {
                         Report old = report(previous);
-                        if (old == null || old.identityConflict()) break;
+                        if (old == null) break;
+                        if (next.identityConflict()) {
+                            next = SavedResearch.retainHolder(next, old, previous.startedAt);
+                            break;
+                        }
+                        if (old.identityConflict()) break;
                         next = SavedResearch.fillGaps(next, old, previous.startedAt);
                     }
                 }

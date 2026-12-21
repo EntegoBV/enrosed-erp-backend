@@ -298,6 +298,19 @@ public class LoginRequestService {
      */
     @Transactional
     public Approved approve(long id, LoginRequestDtos.ApproveRequest body) {
+        return approve(id, body, false);
+    }
+
+    public record CopyApproval(LoginRequestDtos.LoginRequestView request, AccountDtos.LinkCopy copy) {}
+
+    /** A separate command, so an older deployment can never interpret copy as a mail request. */
+    @Transactional
+    public CopyApproval approveForCopy(long id, LoginRequestDtos.ApproveRequest body) {
+        Approved result = approve(id, body, true);
+        return new CopyApproval(result.request(), accounts.forClipboard(result.grant()));
+    }
+
+    private Approved approve(long id, LoginRequestDtos.ApproveRequest body, boolean copy) {
         CustomerLoginRequestEntity row = lockPending(id);
         CustomerAccountService.Grant grant;
         long customerId;
@@ -313,7 +326,7 @@ public class LoginRequestService {
             }
             customerId = account.customerId;
             company = companyOf(customerId);
-            grant = accounts.reissue(account.id);
+            grant = accounts.renewForApproval(account.id, row.customerId, row.email, copy);
         } else {
             boolean existingCustomer = body != null && body.customerId() != null;
             boolean newCustomer = body != null && body.newCustomer() != null;
@@ -344,7 +357,8 @@ public class LoginRequestService {
             }
             customerId = customer.id();
             company = customer.company();
-            grant = accounts.grant(customerId, row.email, row.contactName, Language.of(row.language));
+            grant = accounts.grant(customerId, row.email, row.contactName, Language.of(row.language),
+                    copy ? CustomerAccountService.GrantMode.APPROVAL_COPY : CustomerAccountService.GrantMode.MAIL);
         }
         Instant now = clock.instant();
         row.status = LoginRequestWriter.APPROVED;
@@ -355,6 +369,7 @@ public class LoginRequestService {
         row.updatedAt = now;
         activity.record(ActivityLogService.ACTION_STATUS_CHANGED, ACTIVITY_ENTITY,
                 String.valueOf(customerId), company, "Websitelogin goedgekeurd voor " + row.email
+                        + (copy ? " · inloglink aangemaakt zonder mail" : "")
                         + (mismatchConfirmed ? " (wijkt af van het e-mailadres van de klant;"
                         + " uitdrukkelijk bevestigd)" : ""));
         LOG.infof("Login-aanvraag %d: goedgekeurd, websitelogin %d", row.id, grant.accountId());

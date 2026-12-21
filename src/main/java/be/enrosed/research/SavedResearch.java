@@ -18,6 +18,10 @@ final class SavedResearch {
         if (data == null || data.identityConflict() || data.vat().fromMessage()) return null;
         Suggestion suggestion = data.suggestion();
         String number = null;
+        if (data.company().isBlank() && "VALID".equals(data.vat().status()) && data.vat().name() != null) {
+            // A number-only draft can follow the exact holder returned by VIES into the saved customer.
+            return CompanyInput.create(data.vat().name(), null, data.vat().number(), null, false).confirmedKey();
+        }
         if (suggestion != null && suggestion.alternative() && suggestion.checkedAt() != null
                 && "MATCH".equals(CompanyInput.compare(data.company(), suggestion.company()))) {
             number = suggestion.vatNumber();
@@ -72,11 +76,40 @@ final class SavedResearch {
                     use("Verkoopkanalen", info.channels(), before.channels(), prior, previousDate, carried),
                     use("Werkgebied", info.reach(), before.reach(), prior, previousDate, carried),
                     info.nameActivity(), activity == null ? info.modelActivity() : null,
-                    info.opportunity(), info.question(), info.byName(), info.accountsSearched());
+                    info.opportunity(), info.question(), info.byName(), info.accountsSearched(),
+                    profile(info.profile(), before.profile(), prior, previousDate, carried), null);
         }
         if (carried.equals(now.retained())) return now;
         return new Report(now.company(), now.vat(), now.registry(), now.aiState(), activity, founded, turnover,
                 now.warnings(), market, books, now.suggestion(), false, info, carried);
+    }
+
+    /** Separate history for a differing legal name. Only the exact same, still verified holder may be shown. */
+    static Report retainHolder(Report now, Report prior, Instant previousDate) {
+        if (!now.identityConflict() || !prior.identityConflict() || now.vat().countryMismatch() || now.vat().fromMessage()
+                || !"VALID".equals(now.vat().status()) || !"MATCH".equals(CompanyInput.compare(now.vat().name(), prior.vat().name()))
+                || prior.analysis() == null || prior.analysis().holder() == null || now.analysis() != null && now.analysis().holder() != null
+                || !prior.analysis().holder().number().equals(now.vat().number())) return now;
+        Analysis current = now.analysis();
+        if (current == null) current = new Analysis(null, null, null, null, null, null, null, true, false, null, null);
+        var original = prior.retained().stream().filter(entry -> entry.field().equals("Btw-houder")).findFirst()
+                .orElse(new Retained("Btw-houder", previousDate));
+        return new Report(now.company(), now.vat(), now.registry(), now.aiState(), null, null, null, now.warnings(),
+                null, List.of(), null, true, current.withHolder(prior.analysis().holder()), List.of(original));
+    }
+
+    private static Profile profile(Profile now, Profile old, Report prior, Instant at, List<Retained> kept) {
+        if (old == null) return now;
+        if (now == null) return use("Online profiel", null, old, prior, at, kept);
+        var links = now.links();
+        if (links.isEmpty() && !old.links().isEmpty()) links = use("Online kanalen", null, old.links(), prior, at, kept);
+        return new Profile(use("Positionering", now.positioning(), old.positioning(), prior, at, kept),
+                use("Doelgroep", now.audience(), old.audience(), prior, at, kept),
+                use("Online profiel", now.online(), old.online(), prior, at, kept), links,
+                now.context(), now.consideration(), now.nextStep(), now.searched(),
+                use("Activiteitscode", now.classification(), old.classification(), prior, at, kept),
+                use("Inschrijving", now.registration(), old.registration(), prior, at, kept),
+                use("Rechtsvorm", now.legalForm(), old.legalForm(), prior, at, kept));
     }
 
     private static boolean sameRegistration(Registry left, Registry right) {

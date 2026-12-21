@@ -40,7 +40,7 @@ import java.util.function.Supplier;
  * password the customer chooses and the server-side sessions.
  *
  * Staff never see, type or reset a password. Raw tokens exist only in the answer to the
- * customer and in the Grant on its way to the mailer; the database holds their SHA-256.
+ * customer, the mailer or an explicit staff copy. Only a token's hash reaches storage.
  * Granting never sends mail: a resource calls deliver after the granting transaction has
  * committed, so a rollback can never leave a live link in a mailbox.
  */
@@ -69,7 +69,7 @@ public class CustomerAccountService {
     static final Semaphore BCRYPT = new Semaphore(4);
 
     /**
-     * Raw token leaves this record only towards the mailer. Never serialise it. kind is decided
+     * Raw token only for the mailer or a manual hand-off. Never serialise a Grant. kind is decided
      * inside the granting transaction from the account as it was before the change.
      */
     public record Grant(long accountId, String rawToken, Instant expiresAt,
@@ -91,6 +91,8 @@ public class CustomerAccountService {
     private final int sessionTtlDays;
     private final int sessionIdleDays;
     private final int inviteTtlDays;
+    @ConfigProperty(name = "enrosed.website.base-url", defaultValue = "https://enrosed.com")
+    String website = "https://enrosed.com";
     /* Compared against when no usable login exists, so every attempt costs one bcrypt. */
     private final String dummyHash;
     private Clock clock = Clock.systemUTC();
@@ -137,6 +139,12 @@ public class CustomerAccountService {
      */
     @Transactional
     public Grant grant(long customerId, String email, String contactName, Language language) {
+        return grant(customerId, email, contactName, language, GrantMode.MAIL);
+    }
+
+    enum GrantMode { MAIL, FIRST_COPY, APPROVAL_COPY }
+
+    Grant grant(long customerId, String email, String contactName, Language language, GrantMode mode) {
         String normalized = AccountEmails.normalize(email);
         if (normalized == null) throw new BusinessRuleException("Vul een geldig e-mailadres in");
         Customer customer = customer(customerId);
@@ -145,6 +153,9 @@ public class CustomerAccountService {
         CustomerAccountEntity account = CustomerAccountEntity.<CustomerAccountEntity>find("email", normalized)
                 .withLock(LockModeType.PESSIMISTIC_WRITE).list().stream().findFirst().orElse(null);
         CustomerAccountMailer.Kind kind;
+        if (mode == GrantMode.FIRST_COPY && account != null) {
+            throw new BusinessRuleException("Dit adres heeft al een login. Open de klant opnieuw en controleer de login.");
+        }
         if (account == null) {
             account = new CustomerAccountEntity();
             account.customerId = customerId;
@@ -171,7 +182,7 @@ public class CustomerAccountService {
             kind = kindOfNewLink(account);
         }
         account.updatedAt = now;
-        return issue(account, kind, now);
+        return issue(account, kind, now, mode != GrantMode.MAIL);
     }
 
     /** A fresh link for an existing login; a withdrawn one becomes an invitation again. */
@@ -187,7 +198,7 @@ public class CustomerAccountService {
             kind = kindOfNewLink(account);
         }
         account.updatedAt = now;
-        return issue(account, kind, now);
+        return issue(account, kind, now, false);
     }
 
     /**
@@ -207,6 +218,54 @@ public class CustomerAccountService {
         activity.record(ActivityLogService.ACTION_STATUS_CHANGED, ACTIVITY_ENTITY,
                 String.valueOf(customerId), customer.company(), "Websitelogin gegeven aan " + normalized);
         return grant;
+    }
+
+    /**
+     * Check both the owner and the address under the same lock as withdrawal or redemption.
+     * A stale tab must never get a link for a login that has since moved to a different customer.
+     */
+    @Transactional
+    public AccountDtos.LinkCopy copyByStaff(AccountDtos.CopyRequest request) {
+        Customer customer = customer(request.customerId());
+        CustomerAccountEntity account;
+        Grant grant;
+        if (request.accountId() == null) {
+            grant = grant(request.customerId(), request.email(), customer.contact(), customer.language(), GrantMode.FIRST_COPY);
+            account = account(grant.accountId());
+        } else {
+            account = lockedAccount(request.accountId());
+            if (!Objects.equals(account.customerId, request.customerId())
+                    || !account.email.equals(AccountEmails.normalize(request.email()))
+                    || !(INVITED.equals(account.status) || ACTIVE.equals(account.status))) {
+                throw new BusinessRuleException("De login is gewijzigd of ingetrokken. Open de klant opnieuw.");
+            }
+            grant = issue(account, kindOfNewLink(account), clock.instant(), true);
+        }
+        activity.record(request.accountId() == null ? ActivityLogService.ACTION_STATUS_CHANGED : ActivityLogService.ACTION_UPDATED,
+                ACTIVITY_ENTITY, String.valueOf(account.customerId), customer.company(),
+                (request.accountId() == null ? "Websitelogin gegeven en eenmalige" : "Eenmalige")
+                        + " inloglink aangemaakt voor " + account.email + " (zonder e-mail)");
+        return forClipboard(grant);
+    }
+
+    /** Resolve the already requested login while it is locked. A withdrawal must win over a stale request. */
+    Grant renewForApproval(long accountId, Long customerId, String email, boolean copy) {
+        var account = lockedAccount(accountId);
+        if (!Objects.equals(account.customerId, customerId) || !account.email.equals(AccountEmails.normalize(email))
+                || !(ACTIVE.equals(account.status) || INVITED.equals(account.status))) {
+            throw new BusinessRuleException("De login is gewijzigd of ingetrokken. Controleer de aanvraag opnieuw.");
+        }
+        account.updatedAt = clock.instant();
+        return issue(account, kindOfNewLink(account), account.updatedAt, copy);
+    }
+
+    AccountDtos.LinkCopy forClipboard(Grant grant) {
+        CustomerAccountEntity account = account(grant.accountId());
+        if (!website.matches("https://[a-zA-Z0-9.-]+(?::[0-9]+)?/*")) {
+            throw new BusinessRuleException("Controleer het beveiligde websiteadres in de instellingen.");
+        }
+        String url = CustomerAccountMailer.activationLink(website, Language.of(account.language), grant.rawToken());
+        return new AccountDtos.LinkCopy(toView(account), url, grant.expiresAt());
     }
 
     /** "Nieuwe link sturen" by staff, with its line in the customer's logbook. */
@@ -327,7 +386,7 @@ public class CustomerAccountService {
     private AccountDtos.AccountView toView(CustomerAccountEntity account) {
         Instant now = clock.instant();
         CustomerAccountTokenEntity link = CustomerAccountTokenEntity
-                .find("accountId = ?1 and usedAt is null order by id desc", account.id).firstResult();
+                .find("accountId = ?1 and usedAt is null order by expiresAt desc, id desc", account.id).firstResult();
         long activeSessions = CustomerSessionEntity.count(
                 "accountId = ?1 and expiresAt > ?2 and lastSeenAt > ?3",
                 account.id, now, now.minus(Duration.ofDays(sessionIdleDays)));
@@ -630,13 +689,15 @@ public class CustomerAccountService {
     }
 
     /** One live link per login: earlier ones stop working the moment a new one is made. */
-    private Grant issue(CustomerAccountEntity account, CustomerAccountMailer.Kind kind, Instant now) {
-        CustomerAccountTokenEntity.delete("accountId", account.id);
+    private Grant issue(CustomerAccountEntity account, CustomerAccountMailer.Kind kind, Instant now, boolean manualCopy) {
+        if (manualCopy) CustomerAccountTokenEntity.delete("accountId = ?1 and manualCopy = true", account.id);
+        else CustomerAccountTokenEntity.delete("accountId", account.id);
         String raw = AccountTokens.newInvitationToken();
         CustomerAccountTokenEntity token = new CustomerAccountTokenEntity();
         token.accountId = account.id;
         token.tokenHash = AccountTokens.hash(raw);
-        token.expiresAt = now.plus(Duration.ofDays(inviteTtlDays));
+        token.manualCopy = manualCopy;
+        token.expiresAt = now.plus(manualCopy ? Duration.ofHours(1) : Duration.ofDays(inviteTtlDays));
         token.createdAt = now;
         token.createdBy = actor.name();
         token.persist();

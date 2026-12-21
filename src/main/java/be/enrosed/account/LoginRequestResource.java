@@ -76,6 +76,22 @@ public class LoginRequestResource {
     }
 
     @POST
+    @Path("/{id}/approve-copy")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response approveForCopy(@PathParam("id") long id, LoginRequestDtos.ApproveRequest body) {
+        try {
+            var result = requests.approveForCopy(id, body);
+            housekeeping.purge();
+            return noStore(Response.ok(result));
+        } catch (RuntimeException failure) {
+            if (CustomerAccountService.isDuplicateLogin(failure)) {
+                throw new BusinessRuleException(CustomerAccountService.DUPLICATE_LOGIN);
+            }
+            throw failure;
+        }
+    }
+
+    @POST
     @Path("/{id}/reject")
     @Consumes(MediaType.APPLICATION_JSON)
     public Response reject(@PathParam("id") long id, LoginRequestDtos.RejectRequest body) {

@@ -40,6 +40,25 @@ record Address(String street, String postalCode, String city) {
                 useRegister ? registry.url() : VIES, vat.checkedAt(), alternative != null, alternative);
     }
 
+    /**
+     * A different name is not proof of an alias. Keep this out of the automatic suggestion field
+     * (including for older clients). Only the VIES office may be reviewed, never the number or name.
+     */
+    static Suggestion review(Vat vat) {
+        if (vat == null || vat.fromMessage() || vat.countryMismatch() || !"VALID".equals(vat.status())
+                || !"DIFFERENT".equals(vat.nameMatch()) || vat.name() == null || vat.checkedAt() == null) return null;
+        VatId id = VatId.parse("", vat.number());
+        if (id.problem() != null || !vat.number().equals(id.number())) return null;
+        String country = switch (id.prefix()) {
+            case "EL" -> "GR";
+            case "XI" -> "GB";
+            default -> id.prefix();
+        };
+        Address address = parse(country, vat.address(), null);
+        return address == null ? null : new Suggestion(null, null, country, address.street(), address.postalCode(),
+                address.city(), "EU VIES", VIES, vat.checkedAt(), false, null);
+    }
+
     /** If the model helped split an address, every token in order must match a verified public record. */
     static Address parse(String country, String raw, Address cited) {
         if (raw == null || raw.length() > 350) return null;
@@ -59,6 +78,11 @@ record Address(String street, String postalCode, String city) {
         String text = raw.strip().replaceAll("\\s+", " ");
         if ("FR".equals(country)) text = text.replaceFirst("^\\.\\s+", "");
         if ("BE".equals(country)) text = text.replaceFirst("(?iu),\\s*(belgium|belgië|belgique|belgien|BE)$", "");
+        // Italian last lines end in CAP + locality + province, sometimes in parentheses.
+        if ("IT".equals(country)) {
+            text = text.replaceFirst("(?iu)\\s*,?\\s+(?:ITALIA|ITALY)$", "")
+                    .replaceFirst("(?iu)(\\b\\d{5}\\s+\\p{L}.*?)\\s+(?:\\([A-Z]{2}\\)|[A-Z]{2})$", "$1");
+        }
         if (cited != null && cited.plausible(code) && cited.key().equals(compact(text))) return cited.formatted(country);
         var match = Pattern.compile("^(.+?)\\s*,?\\s+(?:(?:" + country + ")-)?(" + code + ")\\s+(.+)$",
                 Pattern.CASE_INSENSITIVE).matcher(text);

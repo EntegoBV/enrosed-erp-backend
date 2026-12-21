@@ -69,6 +69,23 @@ public class CustomerLoginResource {
         return noStore(Response.ok(delivered(accounts.reissueByStaff(id))));
     }
 
+    /** Creates a single-use link for manual hand-off. No mail and no persistent plaintext URL. */
+    @POST
+    @Path("/copy-link")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public Response copy(AccountDtos.CopyRequest request) {
+        if (request == null || request.customerId() == null || request.customerId() <= 0
+                || request.email() == null || request.email().isBlank()) throw new BadRequestException();
+        try {
+            return noStore(Response.ok(accounts.copyByStaff(request)));
+        } catch (RuntimeException failure) {
+            if (CustomerAccountService.isDuplicateLogin(failure)) {
+                throw new BusinessRuleException(CustomerAccountService.DUPLICATE_LOGIN);
+            }
+            throw failure;
+        }
+    }
+
     @POST
     @Path("/{id}/withdraw")
     public Response withdraw(@PathParam("id") long id) {

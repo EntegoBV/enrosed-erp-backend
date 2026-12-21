@@ -55,7 +55,7 @@ public class VatPreviewResource {
                 suggestion = Address.suggest(input, vat, registry, null, null);
             }
         }
-        return Response.ok(new Preview(vat, suggestion)).header("Cache-Control", "private, no-store").build();
+        return Response.ok(new Preview(vat, suggestion, Address.review(vat))).header("Cache-Control", "private, no-store").build();
     }
 
     private boolean tooLong(String value, int max) {

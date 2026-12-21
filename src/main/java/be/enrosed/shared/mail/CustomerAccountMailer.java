@@ -17,6 +17,12 @@ public interface CustomerAccountMailer {
     record Invitation(String to, Language language, String contactName, String company, String token,
                       int validDays, Kind kind) {}
 
+    /** The fragment is visible to the website and never sent in the URL of its HTTP request. */
+    static String activationLink(String website, Language language, String token) {
+        return website.replaceAll("/+$", "") + (language == Language.EN ? "/" : "/" + language.code() + "/")
+                + "account/#activate=" + token;
+    }
+
     /** Throws BusinessRuleException when the mail could not leave. */
     void sendInvitation(Invitation invitation);
 }

@@ -6949,3 +6949,39 @@ contains up to three dated Staatsblad publications with official PDF links and a
 invoice flag when explicitly listed. No names of directors or technical contacts are retained. The French
 Annuaire can supply the number of open establishments and the net margin. All added fields are optional for
 older snapshots. These additions use the existing registry responses without additional provider requests.
+
+## Staff copy of a website invitation (2026-12-21)
+
+The admin-only POST /api/customer-logins/copy-link expects customerId, the login email and accountId.
+Omit accountId only for an explicitly confirmed first grant to an unused address. A stale, moved or disabled
+login cannot be copied. POST /api/login-requests/{id}/approve-copy uses the normal approval transaction,
+including the mismatch decision, and returns request and copy. These endpoints never send mail. The older
+invitation commands keep their mail workflow. Both responses are no-store. Never log the body or persist a URL.
+The link uses the normal localized account page with a fragment. A manual copy expires after one hour and
+replaces an older copy. Copying preserves the mailed link. A new mail, redemption or withdrawal invalidates
+all earlier tokens. The nullable manual_copy column is documented in customer-link-copy-postgresql.sql.
+
+## Draft company research, trade names and online presence (2026-12-21)
+
+POST /api/company-research/draft is an explicit staff lookup of company, countryCode and vatNumber. Poll with
+?poll=true using the same body. It shares the usual persistent cache, queue, running lease and cost limits.
+Only a deliberate ?refresh=true renews a saved result. The number-only vat-preview stays separate and free of
+AI. Keep names that contain contact details, unsafe text or identity conflicts out of the verified alias index.
+A number-only draft can follow an exact VIES-confirmed holder into a completed record. The original form fields
+are never sent to a provider. The three web searches cover the public business, its online channels and
+published financials or a separately researched VAT holder. Provider citations supply links. Model knowledge
+is labelled as interpretation and cannot verify an amount, date, online account, address or registration.
+
+On name disagreement the verified office is returned as reviewAddress only. Older consumers of suggestion
+remain protected. Clients must confirm ownership before applying address fields. No name or VAT replacement,
+cross-country copying or automated matching of aliases. The filing identity and financial exclusion remain.
+Italian province abbreviations stay in the published source and are removed from the town in the proposal.
+
+GET and POST /api/company-research/CUSTOMER/{id}/sources, DELETE .../sources/{sourceId} manage staff-reviewed
+public references for that customer and identity, independently of refresh and history. No server fetch of those
+URLs and no model access to staff comments. Reference changes are audited and removed with the customer.
+The additive customer-research-sources-postgresql.sql migration describes the new table and index.
+
+A staff-supplied office on a NUMBER reference can also return officeProposal when all address
+components parse in the customer's VAT country. This read-only property is never part of the automatic
+suggestion. Both office choices require the currently checked VIES holder and explicit review.

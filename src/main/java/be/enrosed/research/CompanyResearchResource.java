@@ -28,6 +28,21 @@ public class CompanyResearchResource {
         return result(research.customerStatuses());
     }
 
+    /** The same quota and persistent evidence as the saved form, without receiving contact or address fields. */
+    @POST
+    @Path("draft")
+    @jakarta.ws.rs.Consumes(MediaType.APPLICATION_JSON)
+    public Response draft(VatPreviewResource.Draft draft, @QueryParam("poll") boolean poll,
+                          @QueryParam("refresh") boolean refresh) {
+        if (draft == null || draft.company() != null && draft.company().length() > 110
+                || draft.countryCode() == null || !draft.countryCode().matches("[A-Za-z]{2}")
+                || draft.vatNumber() != null && draft.vatNumber().length() > 32) throw new jakarta.ws.rs.BadRequestException();
+        CompanyInput input = CompanyInput.create(draft.company(), draft.countryCode(), draft.vatNumber(), null, false);
+        if (input.vat().countryMismatch() || !input.canSearchName() && !input.company().isBlank()
+                || !input.canSearchName() && input.vat().problem() != null) return result(View.empty("SKIPPED"));
+        return result(research.draft(input, poll, refresh));
+    }
+
     /** Polling never starts a lookup. */
     @GET
     @Path("{kind}/{id}")

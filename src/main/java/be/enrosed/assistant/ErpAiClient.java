@@ -110,7 +110,7 @@ public class ErpAiClient {
     /** Only the cited public excerpts are available in this second, tool-free step. */
     public <T> T companyFacts(String searchModel, String system, String excerpts, Class<T> format) {
         if (!available()) throw new AiFailed();
-        var params = MessageCreateParams.builder().model(searchModel).maxTokens(1800)
+        var params = MessageCreateParams.builder().model(searchModel).maxTokens(2800)
                 .system(system).addUserMessage(excerpts)
                 .outputConfig(StructuredOutputConfig.<T>builder().format(format)
                         .effort(BetaOutputConfig.Effort.LOW).build()).build();
