@@ -10,6 +10,8 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.persistence.EntityManager;
 import jakarta.ws.rs.NotFoundException;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -18,6 +20,7 @@ import static be.enrosed.research.CompanyResearch.Kind;
 /** The caller supplies only a request ID. Never accept a search query, VAT number or website from a client. */
 @ApplicationScoped
 public class ResearchRequests {
+    record Keys(String direct, String confirmed) {}
     record Subject(CompanyInput input, boolean open, Long buyerId) {
         Subject(CompanyInput input, boolean open) { this(input, open, null); }
         String key() { return buyerId == null ? input.fingerprint() : input.customerKey(buyerId); }
@@ -68,15 +71,22 @@ public class ResearchRequests {
         return new Subject(CompanyInput.create(row.company, row.countryCode, row.vatNumber, row.contact, false), true, id);
     }
 
-    /** Retain one completed snapshot while its source exists. Read scalar fields only, never orders or attachments. */
-    Set<String> retainedIdentities() {
-        Set<String> keys = new HashSet<>();
+    /** Read identifiers only. No orders, addresses or attachments. */
+    Map<Long, Keys> customerIdentities() {
+        Map<Long, Keys> keys = new HashMap<>();
         String entity = em.getMetamodel().entity(SalesEntities.CustomerEntity.class).getName();
         for (Object[] row : em.createQuery("select c.company,c.countryCode,c.vatNumber,c.contact,c.id from " + entity
                 + " c", Object[].class).getResultList()) {
             CompanyInput input = CompanyInput.create((String) row[0], (String) row[1], (String) row[2], (String) row[3], false);
-            keys.add(input.customerKey((Long) row[4]));
+            Long id = (Long) row[4];
+            keys.put(id, new Keys(input.customerKey(id), input.confirmedKey()));
         }
+        return keys;
+    }
+
+    /** Other sources retain a single snapshot while their original request is linked. */
+    Set<String> retainedIdentities() {
+        Set<String> keys = new HashSet<>();
         for (Object[] row : em.createQuery("select r.companyName,r.companyCountryCode,r.vatNumber,r.contactName"
                 + " from CustomerLoginRequestEntity r where r.source <> 'NEW_LINK' and r.status <> 'REJECTED'",
                 Object[].class).getResultList()) {

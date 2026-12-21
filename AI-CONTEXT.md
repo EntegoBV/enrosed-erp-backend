@@ -6914,3 +6914,29 @@ classpath for the standalone counter and retry checks.
   French number can supply a registered office through the Annuaire. The number's VIES status stays separate.
   A login approval that explicitly creates a customer accepts optional address, postalCode and city fields.
   The existing access decision, staff confirmation and invitation logic stay unchanged.
+
+## Durable company dossiers and extended research (2026-12-21)
+
+Supersedes automatic refresh after a day. Reopening a completed report, even via POST on a website request,
+does not start any provider call. The VAT freshness warning starts after 24 hours. An explicit refresh
+still observes the rolling limits. Up to four completed reports are retained per linked customer
+identity. A retained request without a customer keeps the last one. Extra or unlinked attempts expire
+after 14 days. The staff-only GET /api/company-research/customers returns IDs, last completion timestamps
+and running flags, with no report JSON or external calls.
+
+The additive docs/migrations/2026-12-21/company-research-confirmed-postgresql.sql adds an indexed nullable
+confirmed_key. This key is only derived for a full VIES number and name match. The existing original keys
+remain intact. A bounded startup pass can restore confirmed keys from earlier stored VIES evidence without
+web access. After accepting an independently verified number or legal name, the corrected identity can
+reuse the original timestamp and public facts without inheriting the submitted typo. Unconfirmed lookups
+remain local to that customer. A name conflict cannot transfer an office, registration activity, financial
+figure or alternative number. A web profile on name and country alone is explicitly separated.
+
+The three-search limit is allocated between public profile and missing register/financial evidence.
+A matched Belgian or French register can overlap web research with VIES. A French register match in the
+absence of VIES requires the number in the register itself. The web profile separates sources for offer,
+market, channels and geography from a tentative commercial interpretation. Model-only recognition may
+suggest an activity but never a date, amount, registration or valid VAT verdict. Published rounded amounts
+keep the source precision. Only consecutive 12-month reports in the same currency have a turnover change.
+A partial refresh can preserve earlier public facts with their source dates. No stale VAT verdict, address,
+active status or alternative is promoted to a new result.

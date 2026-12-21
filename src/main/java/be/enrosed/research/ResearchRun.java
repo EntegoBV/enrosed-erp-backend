@@ -15,6 +15,7 @@ import java.time.Instant;
 @Entity
 @Table(name = "company_research_run", indexes = {
         @Index(name = "idx_research_identity", columnList = "fingerprint,started_at"),
+        @Index(name = "idx_research_confirmed", columnList = "confirmed_key,started_at"),
         @Index(name = "idx_research_started", columnList = "started_at")
 })
 public class ResearchRun extends PanacheEntityBase {
@@ -22,6 +23,9 @@ public class ResearchRun extends PanacheEntityBase {
     public Long id;
     @Column(nullable = false, length = 64)
     public String fingerprint;
+    /** A fully confirmed legal name and VAT number can reconnect the report after staff accept a correction. */
+    @Column(name = "confirmed_key", length = 64)
+    public String confirmedKey;
     /** Released on completion or after an expired lease. Prevents two workers researching the same company. */
     @Column(name = "active_key", unique = true, length = 64)
     public String activeKey;

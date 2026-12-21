@@ -73,6 +73,11 @@ record CompanyInput(String company, String country, VatId vat, boolean fromMessa
         return vat.problem() == null && !vat.countryMismatch() ? key : digest("customer/" + customerId + "/" + key);
     }
 
+    String confirmedKey() {
+        if (fromMessage || !canSearchName || vat.problem() != null || vat.countryMismatch()) return null;
+        return digest("confirmed/v1/" + vat.number() + "/" + nameKey(company));
+    }
+
     private static String digest(String input) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8)));

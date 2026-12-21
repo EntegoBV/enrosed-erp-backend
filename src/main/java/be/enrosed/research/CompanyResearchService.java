@@ -46,7 +46,7 @@ import static be.enrosed.research.CompanyResearch.*;
 public class CompanyResearchService {
     private static final Logger LOG = Logger.getLogger(CompanyResearchService.class);
     private static final Duration LEASE = Duration.ofMinutes(3);
-    private static final Duration REUSE = Duration.ofHours(24);
+    private static final Duration FRESH_VAT = Duration.ofHours(24);
     private static final Duration BACKOFF = Duration.ofMinutes(10);
     private static final Duration COOLDOWN = Duration.ofSeconds(30);
 
@@ -58,6 +58,7 @@ public class CompanyResearchService {
     @ConfigProperty(name = "enrosed.research.per-hour", defaultValue = "15") int perHour;
     @ConfigProperty(name = "enrosed.research.per-day", defaultValue = "60") int perDay;
 
+    private final ExecutorService earlyProfiles = Executors.newVirtualThreadPerTaskExecutor();
     private final ExecutorService vatChecks = Executors.newSingleThreadExecutor(
             Thread.ofPlatform().name("company-vies").daemon(true).factory());
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(3, 3, 0, TimeUnit.SECONDS,
@@ -68,7 +69,32 @@ public class CompanyResearchService {
     }
 
     @PreDestroy
-    void shutdown() { workers.shutdownNow(); vatChecks.shutdownNow(); }
+    void shutdown() { workers.shutdownNow(); vatChecks.shutdownNow(); earlyProfiles.shutdownNow(); }
+
+    /** Adopt the verified lookup key for reports written before it existed, without replaying a single search. */
+    void restoreLinks(@Observes io.quarkus.runtime.StartupEvent ready) {
+        if (!enabled) return;
+        workers.execute(() -> {
+            try {
+                long after = 0;
+                while (!Thread.currentThread().isInterrupted()) {
+                    long cursor = after;
+                    after = QuarkusTransaction.requiringNew().call(() -> {
+                        var rows = ResearchRun.<ResearchRun>find("id > ?1 and confirmedKey is null and state = 'READY'"
+                                + " and reportJson is not null order by id", cursor).page(0, 100).list();
+                        for (var row : rows) {
+                            String key = SavedResearch.confirmedKey(report(row));
+                            if (key != null) row.confirmedKey = key;
+                        }
+                        return rows.size() == 100 ? rows.getLast().id : 0L;
+                    });
+                    if (after == 0) break;
+                }
+            } catch (RuntimeException failed) {
+                LOG.warnf("Could not link old research reports (%s)", failed.getClass().getSimpleName());
+            }
+        });
+    }
 
     void login(@Observes(during = TransactionPhase.AFTER_SUCCESS) LoginRequestReceived event) {
         if (!event.changed()) prepare(Kind.LOGIN, event.id());
@@ -107,24 +133,51 @@ public class CompanyResearchService {
         if (!enabled) return View.empty("OFF");
         var subject = requests.lookup(kind, id);
         if (subject == null) return View.empty("SKIPPED");
-        ResearchRun latest = latest(subject.key());
-        View current = latest == null ? View.empty(subject.open() ? "NONE" : "SKIPPED") : view(latest, subject.open());
+        ResearchRun latest = latest(subject);
+        View current = latest == null ? View.empty(subject.open() ? "NONE" : "SKIPPED") : view(latest, subject.open(), subject);
         if (kind != Kind.CUSTOMER) return current;
-        if ("READY".equals(current.state()) && current.report() != null && current.startedAt().plus(REUSE).isBefore(Instant.now())) {
-            current = new View("READY", current.startedAt(), current.refreshAt(),
-                    current.report().withNote("Deze controle is ouder dan één dag. Controleer het btw-nummer opnieuw voor gebruik."));
-        }
         return current.forCustomer(subject.input());
     }
 
-    /** At most three prior checks from the normal retention window. Never start searches from history. */
+    /** Fetch index metadata only, in two reads regardless of the number of customers. No report text or external calls. */
+    @Transactional
+    public List<CustomerStatus> customerStatuses() {
+        if (!enabled) return List.of();
+        var customers = requests.customerIdentities();
+        if (customers.isEmpty()) return List.of();
+        var rows = ResearchRun.getEntityManager().createQuery("select r.fingerprint,r.state,max(r.startedAt),r.confirmedKey from ResearchRun r"
+                + " where (r.state = 'READY' and r.reportJson is not null) or (r.activeKey is not null and r.startedAt >= ?1)"
+                + " group by r.fingerprint,r.state,r.confirmedKey", Object[].class)
+                .setParameter(1, Instant.now().minus(LEASE)).getResultList();
+        Map<String, Instant> times = new HashMap<>();
+        var running = new HashSet<String>();
+        for (Object[] row : rows) {
+            if ("READY".equals(row[1])) {
+                times.merge((String) row[0], (Instant) row[2], CompanyResearchService::newer);
+                if (row[3] != null) times.merge((String) row[3], (Instant) row[2], CompanyResearchService::newer);
+            } else running.add((String) row[0]);
+        }
+        var result = new java.util.ArrayList<CustomerStatus>();
+        customers.forEach((id, key) -> {
+            Instant saved = newer(times.get(key.direct()), times.get(key.confirmed()));
+            boolean active = running.contains(key.direct());
+            if (saved != null || active) result.add(new CustomerStatus(id, saved, active));
+        });
+        return result;
+    }
+
+    private static Instant newer(Instant first, Instant second) {
+        return second == null || first != null && first.isAfter(second) ? first : second;
+    }
+
+    /** Keep three prior completed checks for a linked dossier. Never start a search from history. */
     @Transactional
     public List<View> previous(long id) {
         if (!enabled) return List.of();
         var subject = requests.lookup(Kind.CUSTOMER, id);
-        return ResearchRun.<ResearchRun>find("fingerprint = ?1 and state = 'READY' and reportJson is not null"
-                + " and startedAt >= ?2 order by startedAt desc, id desc", subject.key(), Instant.now().minus(Duration.ofDays(14)))
-                .page(0, 4).list().stream().skip(1).map(row -> view(row, false))
+        return ResearchRun.<ResearchRun>find("(fingerprint = ?1 or confirmedKey = ?2) and state = 'READY' and reportJson is not null"
+                + " order by startedAt desc, id desc", subject.key(), subject.input().confirmedKey())
+                .page(0, 4).list().stream().skip(1).map(row -> view(row, false, subject))
                 .filter(row -> row.report() != null).toList();
     }
 
@@ -169,15 +222,13 @@ public class CompanyResearchService {
             return Claim.reuse(View.empty("NONE").forCustomer(input));
         }
         Instant now = Instant.now();
-        ResearchRun recent = latest(key);
+        ResearchRun recent = latest(subject);
         if (recent != null) {
-            View view = view(recent, subject.open());
+            View view = view(recent, subject.open(), subject);
             if (!subject.open() || "RUNNING".equals(view.state())) return Claim.reuse(view);
-            boolean unavailable = "FAILED".equals(view.state()) || view.report() == null
-                    || "UNAVAILABLE".equals(view.report().vat().status())
-                    || "UNAVAILABLE".equals(view.report().aiState())
-                    || view.report().registry() != null && "UNAVAILABLE".equals(view.report().registry().state());
-            Duration ttl = refresh ? COOLDOWN : unavailable ? BACKOFF : REUSE;
+            // A completed investigation never expires on opening. Only a deliberate update can spend again.
+            if (!refresh && "READY".equals(view.state()) && view.report() != null) return Claim.reuse(view);
+            Duration ttl = refresh ? COOLDOWN : BACKOFF;
             boolean expiredLease = recent.activeKey != null;
             if (!expiredLease && recent.startedAt.plus(ttl).isAfter(now)) return Claim.reuse(view);
             if (expiredLease) {
@@ -189,7 +240,7 @@ public class CompanyResearchService {
         if (ResearchRun.count("startedAt >= ?1", now.minus(Duration.ofHours(1))) >= perHour
                 || ResearchRun.count("startedAt >= ?1", now.minus(Duration.ofDays(1))) >= perDay) {
             return Claim.reuse(recent == null ? View.empty("LIMITED")
-                    : new View("LIMITED", recent.startedAt, null, view(recent, false).report()));
+                    : new View("LIMITED", recent.startedAt, null, view(recent, false, subject).report()));
         }
         ResearchRun row = new ResearchRun();
         row.fingerprint = key;
@@ -197,7 +248,7 @@ public class CompanyResearchService {
         row.state = "RUNNING";
         row.startedAt = now;
         row.persistAndFlush();
-        return new Claim(view(row, true), row.id, input);
+        return new Claim(view(row, true, subject), row.id, input);
     }
 
     public Map<Long, Hint> loginHints(List<CustomerLoginRequestEntity> rows) {
@@ -222,7 +273,7 @@ public class CompanyResearchService {
             });
             if (keys.isEmpty()) return Map.of();
             var runs = ResearchRun.<ResearchRun>find("fingerprint in ?1 and startedAt >= ?2 order by id desc",
-                    new HashSet<>(keys.values()), Instant.now().minus(REUSE)).list();
+                    new HashSet<>(keys.values()), Instant.now().minus(FRESH_VAT)).list();
             Map<String, Hint> found = new HashMap<>();
             for (var run : runs) {
                 if (found.containsKey(run.fingerprint)) continue;
@@ -259,8 +310,9 @@ public class CompanyResearchService {
         };
     }
 
-    private ResearchRun latest(String fingerprint) {
-        return ResearchRun.<ResearchRun>find("fingerprint = ?1 order by startedAt desc, id desc", fingerprint).firstResult();
+    private ResearchRun latest(ResearchRequests.Subject subject) {
+        return ResearchRun.<ResearchRun>find("fingerprint = ?1 or confirmedKey = ?2 order by startedAt desc, id desc",
+                subject.key(), subject.input().confirmedKey()).firstResult();
     }
 
     /** A dossier only reads existing checks. Opening a customer cannot trigger an external query or charge. */
@@ -268,27 +320,32 @@ public class CompanyResearchService {
         if (!enabled) return null;
         var subject = requests.customer(customerId);
         CompanyInput input = subject.input();
-        ResearchRun prior = completed(subject.key());
+        ResearchRun prior = completed(subject);
         if (prior == null) return null;
-        Report saved = report(prior);
+        Report saved = matching(prior, subject);
         if (saved == null || conflict(input.company(), saved.vat(), saved.registry())) return null;
-        if (prior.startedAt.plus(REUSE).isBefore(Instant.now())) {
+        if (prior.startedAt.plus(FRESH_VAT).isBefore(Instant.now())) {
             saved = saved.withNote("Dit is een eerdere bedrijfscheck. Controleer het btw-nummer opnieuw in VIES voor je het gebruikt.");
         }
         return new View("READY", prior.startedAt, null, saved);
     }
 
-    private ResearchRun completed(String key) {
-        return ResearchRun.<ResearchRun>find("fingerprint = ?1 and state = 'READY' and reportJson is not null"
-                + " order by startedAt desc, id desc", key).firstResult();
+    private ResearchRun completed(ResearchRequests.Subject subject) {
+        return ResearchRun.<ResearchRun>find("(fingerprint = ?1 or confirmedKey = ?2) and state = 'READY' and reportJson is not null"
+                + " order by startedAt desc, id desc", subject.key(), subject.input().confirmedKey()).firstResult();
     }
 
-    private View view(ResearchRun row, boolean open) {
+    private Report matching(ResearchRun row, ResearchRequests.Subject subject) {
+        Report data = report(row);
+        return data == null || subject.key().equals(row.fingerprint) ? data : SavedResearch.forConfirmed(data, subject.input());
+    }
+
+    private View view(ResearchRun row, boolean open, ResearchRequests.Subject subject) {
         boolean expired = row.activeKey != null && row.startedAt.plus(LEASE).isBefore(Instant.now());
         if (row.activeKey != null || "FAILED".equals(row.state)) {
-            ResearchRun previous = completed(row.fingerprint);
+            ResearchRun previous = completed(subject);
             if (previous != null) {
-                Report prior = report(previous);
+                Report prior = matching(previous, subject);
                 if (prior != null) {
                     Report saved = prior.withNote(expired || "FAILED".equals(row.state)
                             ? "De nieuwe controle is niet gelukt. Dit is het vorige resultaat."
@@ -298,8 +355,11 @@ public class CompanyResearchService {
                 }
             }
         }
-        return new View(expired ? "FAILED" : row.state, row.startedAt, open ? row.startedAt.plus(COOLDOWN) : null,
-                report(row));
+        Report result = matching(row, subject);
+        if (result != null && "READY".equals(row.state) && row.startedAt.plus(FRESH_VAT).isBefore(Instant.now())) {
+            result = result.withNote("Dit is een bewaard rapport. Controleer het btw-nummer opnieuw voor gebruik.");
+        }
+        return new View(expired ? "FAILED" : row.state, row.startedAt, open ? row.startedAt.plus(COOLDOWN) : null, result);
     }
 
     private Report report(ResearchRun row) {
@@ -327,14 +387,26 @@ public class CompanyResearchService {
             Web pending = Web.empty("PENDING");
             Vat vat;
             Filing filing;
-            if ("BE".equals(input.vat().prefix()) && input.vat().problem() == null) {
+            CompletableFuture<Web> early = null;
+            if (("BE".equals(input.vat().prefix()) || "FR".equals(input.vat().prefix())) && input.vat().problem() == null) {
                 // A slow national VAT service should not prevent the annual accounts appearing immediately.
                 var checking = CompletableFuture.supplyAsync(() -> registers.check(input), vatChecks);
                 Vat waiting = new Vat("PENDING", input.vat().number(), null, null, null,
                         "UNKNOWN", input.vat().countryMismatch(), input.fromMessage());
                 filing = registers.filing(input, waiting);
-                if (!checking.isDone() && !save(id, combine(input, waiting, filing, pending), "RUNNING")) return;
+                if (!checking.isDone()) {
+                    if (!save(id, combine(input, waiting, filing, pending), "RUNNING")) return;
+                    if (!waiting.countryMismatch() && filing.registry() != null
+                            && "MATCH".equals(CompanyInput.compare(input.company(), filing.registry().name()))) {
+                        // This registry already matches both number and name. The final VIES reply still gates disclosure.
+                        Filing matched = filing;
+                        early = CompletableFuture.supplyAsync(() -> web.research(input, waiting, matched), earlyProfiles);
+                    }
+                }
                 vat = checking.join();
+                if (filing.registry() == null && "FR".equals(input.vat().prefix()) && "VALID".equals(vat.status())) {
+                    filing = registers.filing(input, vat);
+                }
             } else {
                 vat = input.vat().problem() == null
                         ? CompletableFuture.supplyAsync(() -> registers.check(input), vatChecks).join()
@@ -344,17 +416,22 @@ public class CompanyResearchService {
             }
             if (filing.registry() != null && !save(id, combine(input, vat, filing, pending), "RUNNING")) return;
             boolean searchNumber = CompanyWebSearch.canFindNumber(input, vat, filing);
-            Suggestion verified = null;
-            if (searchNumber && "BE".equals(input.country())) {
-                verified = verifyAlternative(input, registers.belgianNumber(input));
-                if (verified != null && !save(id, combine(input, vat, filing, pending).withSuggestion(verified), "RUNNING")) return;
+            Alternative verified = searchNumber ? verifyAlternative(input, registers.numberByName(input), true) : null;
+            if (verified != null) {
+                filing = verified.filing();
+                if (!save(id, verified.annotate(combine(input, vat, filing, pending)), "RUNNING")) return;
             }
-            Web summary = web.research(input, vat, filing);
-            Report result = combine(input, vat, filing, summary);
+            Web summary;
+            if (early != null) summary = early.join();
+            else if (verified == null || verified.proposal() == null) summary = web.research(input, vat, filing);
+            else summary = web.research(verified.input(), verified.vat(), filing);
             if (verified == null && searchNumber && summary.candidate() != null) {
-                verified = verifyAlternative(input, summary.candidate());
+                verified = verifyAlternative(input, summary.candidate(), false);
+                if (verified != null) filing = verified.filing();
             }
-            save(id, verified == null ? result : result.withSuggestion(verified), "READY");
+            Report result = combine(input, vat, filing, summary);
+            if (verified != null) result = verified.annotate(result);
+            save(id, result, "READY");
             LOG.infof("Company research completed: VAT %s, register %s, web %s", vat.status(),
                     filing.registry() == null ? "-" : filing.registry().state(), summary.state());
         } catch (RuntimeException failed) {
@@ -364,19 +441,55 @@ public class CompanyResearchService {
     }
 
     /** The model cannot declare a number valid or change the submitted details. Require an independent VIES match. */
-    private Suggestion verifyAlternative(CompanyInput input, Fact found) {
+    private record Alternative(CompanyInput input, Vat vat, Filing filing, Suggestion proposal) {
+        Report annotate(Report result) {
+            if (proposal == null) return result.withNote("Mogelijke onderneming op naam en land. VIES heeft deze koppeling niet bevestigd. Controleer het register.");
+            return result.withSuggestion(proposal)
+                    .withNote("De bedrijfsgegevens horen bij het voorgestelde nummer " + vat.number()
+                            + ". Het opgegeven nummer blijft ongewijzigd.");
+        }
+    }
+
+    private Alternative verifyAlternative(CompanyInput input, Fact found, boolean officialSearch) {
         if (found == null || found.text().equals(input.vat().number())) return null;
         CompanyInput candidate = CompanyInput.create(input.company(), input.country(), found.text(), null, false);
         if (candidate.vat().problem() != null || candidate.vat().countryMismatch()) return null;
-        Vat checked = CompletableFuture.supplyAsync(() -> registers.check(candidate), vatChecks).join();
-        return Address.suggest(candidate, checked, null, null, found);
+        var checking = CompletableFuture.supplyAsync(() -> registers.check(candidate), vatChecks);
+        Filing filing = officialSearch ? registers.filing(candidate, new Vat("PENDING", candidate.vat().number(),
+                null, null, null, "UNKNOWN", false, false)) : null;
+        Vat checked = checking.join();
+        if (!"VALID".equals(checked.status()) || !"MATCH".equals(checked.nameMatch())) {
+            // A unique national registry hit provides a labelled lead, never a valid number or copyable address.
+            if (filing != null && filing.registry() != null && !"DIFFERENT".equals(checked.nameMatch())
+                    && "ACTIVE".equals(filing.registry().situation())
+                    && "MATCH".equals(CompanyInput.compare(input.company(), filing.registry().name()))) {
+                return new Alternative(candidate, checked, filing, null);
+            }
+            return null;
+        }
+        if (filing == null) filing = registers.filing(candidate, checked);
+        Suggestion proposal = Address.suggest(candidate, checked, filing.registry(), null, found);
+        return proposal == null ? null : new Alternative(candidate, checked, filing, proposal);
     }
 
     private boolean save(long id, Report report, String state) {
         return QuarkusTransaction.requiringNew().call(() -> {
             ResearchRun row = ResearchRun.findById(id, LockModeType.PESSIMISTIC_WRITE);
             if (row == null || row.activeKey == null) return false;
-            if (report != null) row.reportJson = json.writeValueAsString(report);
+            if (report != null) {
+                Report next = report;
+                if ("READY".equals(state)) {
+                    row.confirmedKey = SavedResearch.confirmedKey(report);
+                    var prior = ResearchRun.<ResearchRun>find("fingerprint = ?1 and state = 'READY' and reportJson is not null"
+                            + " order by startedAt desc, id desc", row.fingerprint).page(0, 3).list();
+                    for (var previous : prior) {
+                        Report old = report(previous);
+                        if (old == null || old.identityConflict()) break;
+                        next = SavedResearch.fillGaps(next, old, previous.startedAt);
+                    }
+                }
+                row.reportJson = json.writeValueAsString(next);
+            }
             row.state = state;
             if (!"RUNNING".equals(state)) row.activeKey = null;
             return true;
@@ -389,13 +502,25 @@ public class CompanyResearchService {
     void clean() {
         Instant cutoff = Instant.now().minus(Duration.ofDays(14));
         if (ResearchRun.count("startedAt < ?1", cutoff) == 0) return;
+        var customers = new HashSet<String>();
+        requests.customerIdentities().values().forEach(keys -> {
+            customers.add(keys.direct());
+            if (keys.confirmed() != null) customers.add(keys.confirmed());
+        });
         var keep = requests.retainedIdentities();
+        Map<String, Integer> copies = new HashMap<>();
         var em = ResearchRun.getEntityManager();
-        var rows = em.createQuery("select r.id, r.fingerprint, r.state, r.startedAt from ResearchRun r"
+        var rows = em.createQuery("select r.id, r.fingerprint, r.state, r.startedAt, r.confirmedKey from ResearchRun r"
                 + " order by r.startedAt desc, r.id desc", Object[].class).getResultList();
         var obsolete = new java.util.ArrayList<Long>();
         for (Object[] row : rows) {
-            if ("READY".equals(row[2]) && keep.remove((String) row[1])) continue;
+            String key = (String) row[1];
+            if ("READY".equals(row[2])) {
+                boolean linked = customers.contains(key) && copies.merge(key, 1, Integer::sum) <= 4;
+                String alias = (String) row[4];
+                if (alias != null && customers.contains(alias) && copies.merge(alias, 1, Integer::sum) <= 4) linked = true;
+                if (keep.remove(key) || linked) continue;
+            }
             if (((Instant) row[3]).isBefore(cutoff)) obsolete.add((Long) row[0]);
         }
         for (int i = 0; i < obsolete.size(); i += 500) {

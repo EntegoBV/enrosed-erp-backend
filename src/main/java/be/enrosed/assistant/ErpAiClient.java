@@ -95,13 +95,13 @@ public class ErpAiClient {
     }
 
     /** A single bounded search over public company sources. No ERP tools or file access. */
-    public com.anthropic.models.messages.Message searchCompany(String searchModel, String system, String identifiers) {
-        if (!available()) throw new AiFailed();
+    public com.anthropic.models.messages.Message searchCompany(String searchModel, String system, String identifiers, int maxUses) {
+        if (!available() || maxUses < 1 || maxUses > 3) throw new AiFailed();
         var params = com.anthropic.models.messages.MessageCreateParams.builder()
                 .model(searchModel).maxTokens(2600).system(system).addUserMessage(identifiers)
                 .outputConfig(com.anthropic.models.messages.OutputConfig.builder()
                         .effort(com.anthropic.models.messages.OutputConfig.Effort.LOW).build())
-                .addTool(com.anthropic.models.messages.WebSearchTool20250305.builder().maxUses(3).build())
+                .addTool(com.anthropic.models.messages.WebSearchTool20250305.builder().maxUses(maxUses).build())
                 .build();
         return client().withOptions(options -> options.maxRetries(0)).messages().create(params,
                 RequestOptions.builder().timeout(Duration.ofSeconds(55)).build());

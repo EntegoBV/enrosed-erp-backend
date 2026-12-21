@@ -14,6 +14,7 @@ public final class CompanyResearch {
     private CompanyResearch() {}
 
     public enum Kind { LOGIN, CONTACT, SALE, CUSTOMER }
+    public record CustomerStatus(long customerId, Instant checkedAt, boolean running) {}
     public record Hint(String label, boolean attention) {}
     /** Only the identifiers on the stored customer, never the address, e-mail, phone or contact person. */
     public record Basis(String company, String country, String number, String issue, boolean countryMismatch,
@@ -34,16 +35,20 @@ public final class CompanyResearch {
     /** The submitted name is always shown beside information relating to the number. */
     public record Report(String company, Vat vat, Registry registry, String aiState,
                          Fact activity, Fact founded, Revenue turnover, List<String> warnings,
-                         Fact market, List<Accounts> accounts, Suggestion suggestion, boolean identityConflict) {
+                         Fact market, List<Accounts> accounts, Suggestion suggestion, boolean identityConflict,
+                         Analysis analysis, List<Retained> retained) {
         public Report {
             // Records stored before these fields were added still deserialize. Redact old conflicting matches too.
             accounts = accounts == null ? List.of() : List.copyOf(accounts);
+            retained = retained == null ? List.of() : List.copyOf(retained);
             identityConflict = conflict(company, vat, registry);
             if (identityConflict) {
                 if (registry != null) {
                     registry = new Registry(registry.state(), registry.source(), registry.url(), registry.name(), null,
                             null, null, registry.registration(), null, null, null);
                 }
+                if (analysis != null && !analysis.byName()) analysis = null;
+                retained = List.of();
                 market = null;
                 activity = null;
                 founded = null;
@@ -54,13 +59,13 @@ public final class CompanyResearch {
         }
         Report withSuggestion(Suggestion alternative) {
             return new Report(company, vat, registry, aiState, activity, founded, turnover, warnings,
-                    market, accounts, alternative, identityConflict);
+                    market, accounts, alternative, identityConflict, analysis, retained);
         }
         Report withNote(String message) {
             var notes = new ArrayList<>(warnings);
             notes.addFirst(message);
             return new Report(company, vat, registry, aiState, activity, founded, turnover, List.copyOf(notes),
-                    market, accounts, suggestion, identityConflict);
+                    market, accounts, suggestion, identityConflict, analysis, retained);
         }
     }
     public record Vat(String status, String number, String name, String address, Instant checkedAt,
@@ -72,7 +77,12 @@ public final class CompanyResearch {
             otherActivities = otherActivities == null ? List.of() : List.copyOf(otherActivities);
         }
     }
-    public record Accounts(int year, String turnover, String netResult, String equity, String source, String url) {}
+    public record Accounts(int year, String turnover, String netResult, String equity, String source, String url,
+                           String grossMargin, String operatingProfit, String assets, String turnoverChange) {}
+    /** Named facts have a traceable source. Unverified model context and suggested questions are deliberately separate. */
+    public record Analysis(Fact products, Fact channels, Fact reach, Fact nameActivity, String modelActivity,
+                           String opportunity, String question, boolean byName, boolean accountsSearched) {}
+    public record Retained(String field, Instant checkedAt) {}
     public record Suggestion(String company, String vatNumber, String countryCode, String address, String postalCode,
                              String city, String source, String url, Instant checkedAt, boolean alternative, Fact foundBy) {}
     public record Preview(Vat vat, Suggestion suggestion) {}
@@ -98,8 +108,9 @@ public final class CompanyResearch {
         }
         static Filing none() { return new Filing(null, null); }
     }
-    record Web(String state, Fact activity, Fact founded, Revenue turnover, Fact market, Fact candidate, Address citedAddress) {
-        static Web empty(String state) { return new Web(state, null, null, null, null, null, null); }
+    record Web(String state, Fact activity, Fact founded, Revenue turnover, Fact market, Fact candidate,
+               Address citedAddress, Analysis analysis) {
+        static Web empty(String state) { return new Web(state, null, null, null, null, null, null, null); }
     }
 
     static boolean different(CompanyInput input, Vat vat, Registry registry) {
@@ -146,6 +157,7 @@ public final class CompanyResearch {
                 ? new Fact(register.startDate().substring(0, 4), register.source(), register.url()) : web.founded();
         return new Report(input.company(), vat, register, web.state(), web.activity(), founded,
                 filing.turnover() != null ? filing.turnover() : web.turnover(), List.copyOf(notes), web.market(),
-                filing.accounts(), Address.suggest(input, vat, register, web.citedAddress(), null), conflict(input.company(), vat, register));
+                filing.accounts(), Address.suggest(input, vat, register, web.citedAddress(), null),
+                conflict(input.company(), vat, register), web.analysis(), List.of());
     }
 }

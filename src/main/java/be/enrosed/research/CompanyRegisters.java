@@ -107,8 +107,8 @@ public class CompanyRegisters {
         if (id.problem() != null) return Filing.none();
         try {
             if ("BE".equals(id.prefix())) return belgium(id.domestic());
-            // Only derive a SIREN from a VAT number that VIES has confirmed.
-            if ("FR".equals(id.prefix()) && "VALID".equals(vat.status())) return france(id.domestic().substring(2));
+            // The Annuaire publishes full VAT identifiers. It can corroborate an entity independently of VIES.
+            if ("FR".equals(id.prefix())) return france(id, vat);
             if ("VALID".equals(vat.status()) && company.canSearchName() && "MATCH".equals(vat.nameMatch())
                     && !vat.countryMismatch() && vat.address() != null) return lei(id.prefix(), vat);
             return Filing.none();
@@ -123,10 +123,12 @@ public class CompanyRegisters {
     }
 
     /** A search result is a lead only. Reject partial/fuzzy names and ambiguity, and verify in VIES independently. */
-    Fact belgianNumber(CompanyInput company) {
-        if (!company.canSearchName() || !"BE".equals(company.country()) || company.vat().countryMismatch()) return null;
+    Fact numberByName(CompanyInput company) {
+        if (!company.canSearchName() || company.vat().countryMismatch()) return null;
         try {
             String q = URLEncoder.encode(company.company(), StandardCharsets.UTF_8);
+            if ("FR".equals(company.country())) return frenchNumber(company, q);
+            if (!"BE".equals(company.country())) return null;
             var results = get("https://api.busibee.be/enterprises?q=" + q + "&limit=20").path("data");
             if (!results.isArray() || results.size() >= 20) return null;
             Fact match = null;
@@ -145,6 +147,23 @@ public class CompanyRegisters {
         } catch (IOException | RuntimeException failed) {
             return null;
         }
+    }
+
+    private Fact frenchNumber(CompanyInput company, String q) throws IOException {
+        var response = get("https://recherche-entreprises.api.gouv.fr/search?q=" + q + "&per_page=20");
+        var results = response.path("results");
+        if (!results.isArray() || response.path("total_results").asInt(-1) != results.size()) return null;
+        Fact match = null;
+        for (var entry : results) {
+            if (!"MATCH".equals(CompanyInput.compare(company.company(), field(entry, "nom_complet", 220)))) continue;
+            if (match != null || !"A".equals(entry.path("etat_administratif").asText())
+                    || entry.path("tva").size() != 1) return null;
+            VatId number = VatId.parse("FR", entry.path("tva").path(0).asText(null));
+            String siren = entry.path("siren").asText();
+            if (number.problem() != null || number.countryMismatch() || !number.domestic().substring(2).equals(siren)) return null;
+            match = new Fact(number.number(), FRANCE, "https://annuaire-entreprises.data.gouv.fr/entreprise/" + siren);
+        }
+        return match;
     }
 
     private Filing belgium(String number) throws IOException {
@@ -174,7 +193,7 @@ public class CompanyRegisters {
         Registry register = new Registry("FOUND", BELGIUM, url, field(data, "name", 220), situation,
                 activity, date(data, "start_date"), "KBO " + number, belgianForm(data),
                 field(data, "address", 350), others);
-        var books = new TreeMap<Integer, Accounts>(Comparator.reverseOrder());
+        var books = new TreeMap<Integer, FilingYear>(Comparator.reverseOrder());
         Revenue newest = null;
         for (JsonNode year : data.path("financials")) {
             // In particular, never substitute gross_margin, operating_profit or a missing value for turnover.
@@ -185,9 +204,10 @@ public class CompanyRegisters {
                     year(year.path("reporting_year").asText()), "NBB via Busibee", pdf);
             if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
             addAccounts(books, year(year.path("reporting_year").asText()), amount,
-                    signedAmount(year.path("pnl")), signedAmount(year.path("equity")), "NBB via Busibee", pdf);
+                    signedAmount(year.path("pnl")), signedAmount(year.path("equity")), "NBB via Busibee", pdf,
+                    year, turnover.path("value"));
         }
-        return new Filing(register, newest, books.values().stream().limit(3).toList());
+        return new Filing(register, newest, financials(books));
     }
 
     private static String belgianForm(JsonNode data) {
@@ -202,10 +222,39 @@ public class CompanyRegisters {
         };
     }
 
-    private static void addAccounts(Map<Integer, Accounts> books, int year, Revenue amount, String result,
-                                    String equity, String source, String url) {
-        if (year < 1900 || year > LocalDate.now().getYear() || (amount == null && result == null && equity == null)) return;
-        books.putIfAbsent(year, new Accounts(year, amount == null ? null : amount.amount(), result, equity, source, url));
+    private record FilingYear(Accounts row, BigDecimal revenue, boolean annual, String currency) {}
+
+    private static void addAccounts(Map<Integer, FilingYear> books, int year, Revenue amount, String result,
+                                    String equity, String source, String url, JsonNode belgian, JsonNode rawRevenue) {
+        if (year < 1900 || year > LocalDate.now().getYear()) return;
+        String margin = belgian == null ? null : signedAmount(belgian.path("gross_margin"));
+        String operating = belgian == null ? null : signedAmount(belgian.path("operating_profit"));
+        String assets = belgian == null ? null : signedAmount(belgian.path("assets"));
+        if (amount == null && result == null && equity == null && margin == null && operating == null && assets == null) return;
+        boolean annual = false;
+        if (belgian != null) {
+            String from = date(belgian, "period_start"), to = date(belgian, "period_end");
+            annual = from != null && to != null && LocalDate.parse(from).plusYears(1).minusDays(1).equals(LocalDate.parse(to));
+        }
+        var entry = new Accounts(year, amount == null ? null : amount.amount(), result, equity, source, url,
+                margin, operating, assets, null);
+        books.putIfAbsent(year, new FilingYear(entry, amount == null ? null : decimal(rawRevenue), annual,
+                belgian == null ? "EUR" : belgian.path("turnover").path("currency").asText()));
+    }
+
+    /** Compare consecutive full years only, using unrounded public figures in the same currency. */
+    private static List<Accounts> financials(Map<Integer, FilingYear> books) {
+        return books.values().stream().limit(3).map(year -> {
+            Accounts row = year.row();
+            FilingYear prior = books.get(row.year() - 1);
+            if (!year.annual() || year.revenue() == null || prior == null || !prior.annual() || prior.revenue() == null
+                    || prior.revenue().signum() <= 0 || !year.currency().equals(prior.currency())) return row;
+            BigDecimal change = year.revenue().subtract(prior.revenue()).movePointRight(2)
+                    .divide(prior.revenue(), 1, java.math.RoundingMode.HALF_UP);
+            String display = (change.signum() > 0 ? "+" : "") + change.toPlainString().replace('.', ',') + "%";
+            return new Accounts(row.year(), row.turnover(), row.netResult(), row.equity(), row.source(), row.url(),
+                    row.grossMargin(), row.operatingProfit(), row.assets(), display);
+        }).toList();
     }
 
     private static String signedAmount(JsonNode amount) {
@@ -218,10 +267,16 @@ public class CompanyRegisters {
                 ? be.enrosed.shared.DocumentFormat.eur(value) : null;
     }
 
-    private Filing france(String siren) throws IOException {
+    private Filing france(VatId id, Vat vat) throws IOException {
+        String siren = id.domestic().substring(2);
         JsonNode data = get("https://recherche-entreprises.api.gouv.fr/search?q=" + siren + "&per_page=1")
                 .path("results").path(0);
         if (!siren.equals(data.path("siren").asText())) return Filing.unavailable(FRANCE);
+        boolean exact = false;
+        for (JsonNode number : data.path("tva")) {
+            if (id.number().equals(number.asText())) exact = true;
+        }
+        if (!exact && (!"VALID".equals(vat.status()) || !data.path("tva").isEmpty())) return Filing.none();
         String url = "https://annuaire-entreprises.data.gouv.fr/entreprise/" + siren;
         String code = field(data, "activite_principale", 12);
         String situation = switch (data.path("etat_administratif").asText()) {
@@ -232,14 +287,14 @@ public class CompanyRegisters {
         Registry register = new Registry("FOUND", FRANCE, url, field(data, "nom_complet", 220), situation,
                 code == null ? null : "NAF " + code, date(data, "date_creation"), "SIREN " + siren, null,
                 field(data.path("siege"), "adresse", 350), null);
-        var books = new TreeMap<Integer, Accounts>(Comparator.reverseOrder());
+        var books = new TreeMap<Integer, FilingYear>(Comparator.reverseOrder());
         Revenue newest = null;
         for (var entry : data.path("finances").properties()) {
             Revenue amount = Revenue.reported(decimal(entry.getValue().path("ca")), "EUR", year(entry.getKey()), FRANCE, url);
             if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
-            addAccounts(books, year(entry.getKey()), amount, euros(entry.getValue().path("resultat_net")), null, FRANCE, url);
+            addAccounts(books, year(entry.getKey()), amount, euros(entry.getValue().path("resultat_net")), null, FRANCE, url, null, entry.getValue().path("ca"));
         }
-        return new Filing(register, newest, books.values().stream().limit(3).toList());
+        return new Filing(register, newest, financials(books));
     }
 
     /** GLEIF is useful only for companies with an LEI. Never substitute the date the LEI was issued. */
