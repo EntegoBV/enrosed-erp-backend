@@ -6940,3 +6940,12 @@ suggest an activity but never a date, amount, registration or valid VAT verdict.
 keep the source precision. Only consecutive 12-month reports in the same currency have a turnover change.
 A partial refresh can preserve earlier public facts with their source dates. No stale VAT verdict, address,
 active status or alternative is promoted to a new result.
+
+## Public company dashboard data (2026-12-21)
+
+The private report can include Belgian staff FTE at year-end, cash, debt, net margin and equity as a
+percentage of assets. Ratios use the source amounts and a positive denominator. Belgian registry metadata
+contains up to three dated Staatsblad publications with official PDF links and an affirmative Peppol
+invoice flag when explicitly listed. No names of directors or technical contacts are retained. The French
+Annuaire can supply the number of open establishments and the net margin. All added fields are optional for
+older snapshots. These additions use the existing registry responses without additional provider requests.

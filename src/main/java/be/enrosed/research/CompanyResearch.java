@@ -72,13 +72,20 @@ public final class CompanyResearch {
                       String nameMatch, boolean countryMismatch, boolean fromMessage) {}
     public record Registry(String state, String source, String url, String name, String situation,
                            String activity, String startDate, String registration, String legalForm,
-                           String address, List<String> otherActivities) {
+                           String address, List<String> otherActivities, RegisterInfo details) {
+        Registry(String state, String source, String url, String name, String situation, String activity, String startDate,
+                 String registration, String legalForm, String address, List<String> otherActivities) {
+            this(state, source, url, name, situation, activity, startDate, registration, legalForm, address, otherActivities, null);
+        }
         public Registry {
             otherActivities = otherActivities == null ? List.of() : List.copyOf(otherActivities);
         }
     }
+    public record RegisterInfo(Integer sites, boolean peppolInvoices, List<Publication> publications) {}
+    public record Publication(String date, String subject, String url) {}
     public record Accounts(int year, String turnover, String netResult, String equity, String source, String url,
-                           String grossMargin, String operatingProfit, String assets, String turnoverChange) {}
+                           String grossMargin, String operatingProfit, String assets, String turnoverChange,
+                           String staffFte, String cash, String debt, String netMargin, String equityRatio) {}
     /** Named facts have a traceable source. Unverified model context and suggested questions are deliberately separate. */
     public record Analysis(Fact products, Fact channels, Fact reach, Fact nameActivity, String modelActivity,
                            String opportunity, String question, boolean byName, boolean accountsSearched) {}

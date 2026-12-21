@@ -192,7 +192,7 @@ public class CompanyRegisters {
         };
         Registry register = new Registry("FOUND", BELGIUM, url, field(data, "name", 220), situation,
                 activity, date(data, "start_date"), "KBO " + number, belgianForm(data),
-                field(data, "address", 350), others);
+                field(data, "address", 350), others, belgianInfo(data));
         var books = new TreeMap<Integer, FilingYear>(Comparator.reverseOrder());
         Revenue newest = null;
         for (JsonNode year : data.path("financials")) {
@@ -205,9 +205,35 @@ public class CompanyRegisters {
             if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
             addAccounts(books, year(year.path("reporting_year").asText()), amount,
                     signedAmount(year.path("pnl")), signedAmount(year.path("equity")), "NBB via Busibee", pdf,
-                    year, turnover.path("value"));
+                    year, turnover.path("value"), year.path("pnl").path("value"));
         }
         return new Filing(register, newest, financials(books));
+    }
+
+    /** No directors, personal names, support contacts or technical delivery addresses are retained. */
+    private static RegisterInfo belgianInfo(JsonNode company) {
+        boolean invoicing = false;
+        for (var item : company.path("peppol").path("supported_documents")) {
+            if ("Peppol BIS Billing UBL Invoice V3".equals(item.asText())) invoicing = true;
+        }
+        List<Publication> events = new ArrayList<>();
+        for (var item : company.path("publications")) {
+            String day = date(item, "publish_date");
+            String url = item.path("uri").asText();
+            if (day == null || !url.matches("https://www\\.ejustice\\.just\\.fgov\\.be/tsv_pdf/"
+                    + day.replace('-', '/') + "/\\d{6,14}\\.pdf")) continue;
+            String title = switch (item.path("subject").asText()) {
+                case "Resignations - Appointments" -> "Benoemingen en ontslagen";
+                case "Share Capital - Shares" -> "Kapitaal en aandelen";
+                case "Registered Office", "Change of Registered Office" -> "Maatschappelijke zetel";
+                case "Articles of Association", "Amendment of Articles of Association" -> "Statuten";
+                case "Incorporation", "Constitution" -> "Oprichting";
+                default -> "Publicatie in het Belgisch Staatsblad";
+            };
+            events.add(new Publication(day, title, url));
+        }
+        return new RegisterInfo(null, invoicing, events.stream().distinct()
+                .sorted(Comparator.comparing(Publication::date).reversed()).limit(3).toList());
     }
 
     private static String belgianForm(JsonNode data) {
@@ -225,7 +251,7 @@ public class CompanyRegisters {
     private record FilingYear(Accounts row, BigDecimal revenue, boolean annual, String currency) {}
 
     private static void addAccounts(Map<Integer, FilingYear> books, int year, Revenue amount, String result,
-                                    String equity, String source, String url, JsonNode belgian, JsonNode rawRevenue) {
+                                    String equity, String source, String url, JsonNode belgian, JsonNode rawRevenue, JsonNode rawResult) {
         if (year < 1900 || year > LocalDate.now().getYear()) return;
         String margin = belgian == null ? null : signedAmount(belgian.path("gross_margin"));
         String operating = belgian == null ? null : signedAmount(belgian.path("operating_profit"));
@@ -236,8 +262,23 @@ public class CompanyRegisters {
             String from = date(belgian, "period_start"), to = date(belgian, "period_end");
             annual = from != null && to != null && LocalDate.parse(from).plusYears(1).minusDays(1).equals(LocalDate.parse(to));
         }
+        String staff = null, cash = null, debt = null, netMargin = null, equityRatio = null;
+        if (amount != null && result != null && (belgian == null || "EUR".equals(belgian.path("turnover").path("currency").asText()))) {
+            netMargin = percentage(decimal(rawResult), decimal(rawRevenue));
+        }
+        if (belgian != null) {
+            BigDecimal size = decimal(belgian.path("employees").path("total"));
+            if (size != null && size.signum() >= 0 && size.precision() <= 10 && size.scale() >= -6 && size.scale() <= 3) {
+                staff = size.stripTrailingZeros().toPlainString().replace('.', ',');
+            }
+            cash = signedAmount(belgian.path("cash"));
+            debt = signedAmount(belgian.path("total_debt"));
+            if (equity != null && assets != null) {
+                equityRatio = percentage(decimal(belgian.path("equity").path("value")), decimal(belgian.path("assets").path("value")));
+            }
+        }
         var entry = new Accounts(year, amount == null ? null : amount.amount(), result, equity, source, url,
-                margin, operating, assets, null);
+                margin, operating, assets, null, staff, cash, debt, netMargin, equityRatio);
         books.putIfAbsent(year, new FilingYear(entry, amount == null ? null : decimal(rawRevenue), annual,
                 belgian == null ? "EUR" : belgian.path("turnover").path("currency").asText()));
     }
@@ -253,8 +294,14 @@ public class CompanyRegisters {
                     .divide(prior.revenue(), 1, java.math.RoundingMode.HALF_UP);
             String display = (change.signum() > 0 ? "+" : "") + change.toPlainString().replace('.', ',') + "%";
             return new Accounts(row.year(), row.turnover(), row.netResult(), row.equity(), row.source(), row.url(),
-                    row.grossMargin(), row.operatingProfit(), row.assets(), display);
+                    row.grossMargin(), row.operatingProfit(), row.assets(), display,
+                    row.staffFte(), row.cash(), row.debt(), row.netMargin(), row.equityRatio());
         }).toList();
+    }
+
+    private static String percentage(BigDecimal part, BigDecimal total) {
+        if (part == null || total == null || total.signum() <= 0) return null;
+        return part.movePointRight(2).divide(total, 1, java.math.RoundingMode.HALF_UP).toPlainString().replace('.', ',') + "%";
     }
 
     private static String signedAmount(JsonNode amount) {
@@ -284,15 +331,17 @@ public class CompanyRegisters {
             case "C" -> "INACTIVE";
             default -> null;
         };
+        int open = data.path("nombre_etablissements_ouverts").asInt(-1);
         Registry register = new Registry("FOUND", FRANCE, url, field(data, "nom_complet", 220), situation,
                 code == null ? null : "NAF " + code, date(data, "date_creation"), "SIREN " + siren, null,
-                field(data.path("siege"), "adresse", 350), null);
+                field(data.path("siege"), "adresse", 350), null,
+                new RegisterInfo(open >= 0 && open < 1_000_000 ? open : null, false, List.of()));
         var books = new TreeMap<Integer, FilingYear>(Comparator.reverseOrder());
         Revenue newest = null;
         for (var entry : data.path("finances").properties()) {
             Revenue amount = Revenue.reported(decimal(entry.getValue().path("ca")), "EUR", year(entry.getKey()), FRANCE, url);
             if (amount != null && (newest == null || amount.year() > newest.year())) newest = amount;
-            addAccounts(books, year(entry.getKey()), amount, euros(entry.getValue().path("resultat_net")), null, FRANCE, url, null, entry.getValue().path("ca"));
+            addAccounts(books, year(entry.getKey()), amount, euros(entry.getValue().path("resultat_net")), null, FRANCE, url, null, entry.getValue().path("ca"), entry.getValue().path("resultat_net"));
         }
         return new Filing(register, newest, financials(books));
     }
