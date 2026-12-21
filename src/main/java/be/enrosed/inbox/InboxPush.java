@@ -70,7 +70,8 @@ public class InboxPush {
     private void newMail(NewMail event) {
         InboxThreadEntity thread = InboxThreadEntity.findById(event.threadId());
         InboxMessageEntity message = InboxMessageEntity.findById(event.messageId());
-        if (thread == null || message == null || !InboxThreadEntity.CONVERSATION.equals(thread.kind)) return;
+        if (thread == null || message == null || !thread.id.equals(message.threadId) || !thread.mailboxId.equals(message.mailboxId)
+                || !InboxThreadEntity.CONVERSATION.equals(thread.kind) || !InboxMessageEntity.IN.equals(message.direction)) return;
         InboxMailboxEntity mailbox = InboxMailboxEntity.findById(thread.mailboxId);
         if (mailbox == null) return;
         InboxDirectory.Party party = thread.partyId == null ? null : directory.party(thread.partyType, thread.partyId);
@@ -84,13 +85,25 @@ public class InboxPush {
         boolean team = InboxMailboxEntity.TEAM.equals(mailbox.visibility);
         String owner = mailbox.ownerUsername;
         String assignee = thread.assignee;
+        var hiddenByUser = new java.util.HashMap<String, Set<String>>();
         List<PushSubscriptionEntity> phones = phones(phone -> {
             Set<String> prefs = prefs(phone);
             if (!(prefs.contains("mail") || (known && prefs.contains("known")))) return false;
-            if (assignee != null) return assignee.equalsIgnoreCase(phone.username);
-            return team ? phone.username != null : owner.equalsIgnoreCase(phone.username);
+            if (phone.username == null || !team && !owner.equalsIgnoreCase(phone.username)) return false;
+            if (assignee != null && !assignee.equalsIgnoreCase(phone.username)) return false;
+            Set<String> hidden = hiddenByUser.computeIfAbsent(phone.username, user -> HiddenSendersResource.of(em, user));
+            return !hidden.contains(message.fromEmail.toLowerCase(Locale.ROOT))
+                    && !hidden.contains(thread.counterpartEmail.toLowerCase(Locale.ROOT));
         });
-        push.notifyDevices(phones, "mail", cut(who, 80), body, "/mail/" + thread.id, "mail-" + thread.id);
+        notifyMail(phones, cut(who, 80), body, thread.id);
+    }
+
+    /** Per-device privacy: devices without previews receive no mail content in the payload. */
+    private void notifyMail(List<PushSubscriptionEntity> phones, String who, String body, long id) {
+        if (phones.isEmpty()) return;
+        var privateMode = phones.stream().collect(java.util.stream.Collectors.partitioningBy(phone -> prefs(phone).contains("private")));
+        push.notifyDevices(privateMode.get(false), "mail", who, body, "/mail/" + id, "mail-" + id);
+        push.notifyDevices(privateMode.get(true), "mail", "Nieuwe mail", "Tik om het gesprek te openen.", "/mail/" + id, "mail-" + id);
     }
 
     void onTaskAssigned(@Observes(during = TransactionPhase.AFTER_SUCCESS) TaskAssigned event) {
@@ -123,8 +136,10 @@ public class InboxPush {
                         Set<String> prefs = prefs(phone);
                         return (prefs.contains("mail") || prefs.contains("known")) && event.to().equalsIgnoreCase(phone.username);
                     });
-                    push.notifyDevices(phones, "mail", "Gesprek van " + names.displayNameFor(event.by()),
-                            cut((party == null ? thread.counterpartName : party.name()) + " — " + thread.subject, 180), "/mail/" + thread.id, "mail-" + thread.id);
+                    InboxMailboxEntity mailbox = InboxMailboxEntity.findById(thread.mailboxId);
+                    if (mailbox == null || !InboxService.visibleTo(mailbox, event.to())) return;
+                    notifyMail(phones, "Gesprek van " + names.displayNameFor(event.by()),
+                            cut((party == null ? thread.counterpartName : party.name()) + " — " + thread.subject, 180), thread.id);
                 });
             } catch (RuntimeException failure) {
                 LOG.warnf("Inbox: melding voor gesprek %d niet verstuurd (%s)", event.threadId(), failure.getClass().getSimpleName());
@@ -194,8 +209,53 @@ public class InboxPush {
         }
     }
 
+    /** A small, account-scoped window for iOS background refresh. Never return subject, sender, address or body.
+     * Use the server clock: changing the phone's clock must not replay old mail. Clients overlap reads briefly and
+     * deduplicate by message id, so a sync that committed during the previous read still gets picked up. */
+    public record Alert(long messageId, long threadId, long receivedAt, boolean known) {}
+    public record Alerts(long checkedAt, List<Alert> items) {}
+
+    @jakarta.transaction.Transactional
+    public Alerts recent(Long after) {
+        String me = inbox.me();
+        java.time.Instant now = java.time.Instant.now();
+        long checkedAt = now.toEpochMilli();
+        if (!enabled || after == null || after <= 0 || after > checkedAt) return new Alerts(checkedAt, List.of());
+        List<Long> boxes = inbox.visibleMailboxes(me).stream().map(box -> box.id).toList();
+        if (boxes.isEmpty()) return new Alerts(checkedAt, List.of());
+        Set<String> hidden = HiddenSendersResource.of(em, me);
+        java.time.Instant cutoff = now.minus(java.time.Duration.ofHours(24));
+        java.time.Instant since = java.time.Instant.ofEpochMilli(Math.max(after, cutoff.toEpochMilli()));
+        List<Object[]> rows = em.createQuery("""
+                select m.id, t.id, m.createdAt, t.partyId, m.fromEmail, t.counterpartEmail, m.sentAt
+                  from InboxThreadEntity t join InboxMessageEntity m on m.threadId = t.id and m.mailboxId = t.mailboxId
+                 where t.mailboxId in :boxes and t.kind = 'CONVERSATION' and t.state <> 'DONE'
+                   and t.lastMessageAt >= :cutoff and t.unread = true and m.unread = true
+                   and m.direction = 'IN' and (not m.automated or t.partyId is not null)
+                   and (t.assignee is null or lower(t.assignee) = :me)
+                   and m.createdAt > :since and m.createdAt <= :now and m.sentAt >= :cutoff
+                 order by m.createdAt desc, m.id desc
+                """, Object[].class)
+                .setParameter("boxes", boxes).setParameter("me", me.toLowerCase(Locale.ROOT))
+                .setParameter("since", since).setParameter("now", now).setParameter("cutoff", cutoff)
+                .setMaxResults(120).getResultList();
+        List<Alert> items = new ArrayList<>();
+        for (Object[] row : rows) {
+            java.time.Instant received = (java.time.Instant) row[2];
+            java.time.Instant sent = (java.time.Instant) row[6];
+            // Old mail imported during a sync or backfill is not a new notification.
+            if (sent.isBefore(received.minus(java.time.Duration.ofMinutes(15)))
+                    || hidden.contains(((String) row[4]).toLowerCase(Locale.ROOT))
+                    || hidden.contains(((String) row[5]).toLowerCase(Locale.ROOT))) continue;
+            items.add(new Alert((Long) row[0], (Long) row[1], received.toEpochMilli(), row[3] != null));
+            if (items.size() >= 60) break;
+        }
+        return new Alerts(checkedAt, List.copyOf(items));
+    }
+
     /** "Testmelding": one banner on the phone that asks, to see that it works. */
     public void test(String endpoint) {
+        if (!enabled) throw new BusinessRuleException("Mailmeldingen staan uit op de server.");
         String me = inbox.me();
         QuarkusTransaction.requiringNew().run(() -> {
             List<PushSubscriptionEntity> phones = phones(phone -> phone.endpoint.equals(endpoint)

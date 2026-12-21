@@ -278,6 +278,19 @@ public class InboxDirectory {
         return null;
     }
 
+    /** A single exact, external address. A domain or a tie between two parties cannot pick document values. */
+    Party uniqueRecipient(String email) {
+        String address = address(email);
+        if (address == null) return null;
+        Snapshot data = current();
+        PartyKey key = data.byAddress().get(address);
+        if (key == null) return null;
+        for (var entry : data.addresses().entrySet()) {
+            if (!key.equals(entry.getKey()) && entry.getValue().contains(address)) return null;
+        }
+        return data.parties().get(key);
+    }
+
     public Match lookupDomain(String email) {
         String domain = domainOf(email);
         if (domain == null || isPublicDomain(domain)) return null;

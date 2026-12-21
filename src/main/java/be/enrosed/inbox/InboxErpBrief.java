@@ -98,7 +98,7 @@ public class InboxErpBrief {
             Brief brief = QuarkusTransaction.requiringNew().call(() -> switch (party.type()) {
                 case InboxDirectory.CUSTOMER -> customer(party, extra, mentioned);
                 case InboxDirectory.PROSPECT -> prospect(party, extra);
-                case InboxDirectory.SUPPLIER -> supplier(party);
+                case InboxDirectory.SUPPLIER -> supplier(party, null);
                 default -> Brief.NONE;
             });
             /* Off unless the category is set to DEBUG by hand (a local check of what a question carries); never on in
@@ -129,7 +129,7 @@ public class InboxErpBrief {
         String label = status == null ? null : CustomerCrmStatus.label(status);
         shared.add("Klantgegevens" + (label == null ? "" : " · " + label));
 
-        Documents documents = documents(party.id(), today);
+        Documents documents = documents(party.id(), today, null);
         if (!documents.orders().isEmpty()) {
             text.add("Open orders (newest first):");
             documents.orders().forEach(text::add);
@@ -154,6 +154,12 @@ public class InboxErpBrief {
         return new Brief(text.toString(), List.copyOf(shared));
     }
 
+    /** Read the same bounded, party-scoped documents for the local field picker. No AI or free-text parsing. */
+    void fieldsFor(InboxDirectory.Party party, InboxWritingFields.Fields fields) {
+        if (InboxDirectory.CUSTOMER.equals(party.type())) documents(party.id(), LocalDate.now(InboxService.ZONE), fields);
+        else if (InboxDirectory.SUPPLIER.equals(party.type())) supplier(party, fields);
+    }
+
     private record Documents(List<String> quotes, List<String> orders, List<String> unpaid) {}
 
     /**
@@ -162,7 +168,7 @@ public class InboxErpBrief {
      * ORDER_DAYS), newest first; only those are read and priced as their documents are.
      */
     @SuppressWarnings("unchecked")
-    private Documents documents(long customerId, LocalDate today) {
+    private Documents documents(long customerId, LocalDate today, InboxWritingFields.Fields fields) {
         if (!sales.isResolvable()) return new Documents(List.of(), List.of(), List.of());
         LocalDate since = today.minusDays(ORDER_DAYS);
         List<Long> ids = ((List<Object>) em.createNativeQuery("""
@@ -210,6 +216,7 @@ public class InboxErpBrief {
                     if (sum != null && sum.totalInclVat() != null) line.append(" (").append(eur(sum.totalInclVat())).append(" incl. VAT)");
                     if (document.validUntil() != null) line.append(", valid until ").append(day(document.validUntil()));
                     quotes.add(line.toString());
+                    if (fields != null) fields.document(document, priced.get(document.id()), null, true);
                 } else if (document.status() == QuoteStatus.GEACCEPTEERD && orders.size() < MAX_ORDERS) {
                     StringBuilder line = new StringBuilder("- quote ").append(number).append(" of ").append(day(document.orderDate()))
                             .append(", accepted");
@@ -218,6 +225,7 @@ public class InboxErpBrief {
                     if (sum != null && sum.total() != null) line.append(", total ").append(eur(sum.total())).append(" excl. VAT");
                     line.append(", delivery: ").append(deliveries.getOrDefault(document.id(), "no date on the document"));
                     orders.add(line.toString());
+                    if (fields != null) fields.document(document, priced.get(document.id()), null, true);
                 }
                 continue;
             }
@@ -236,6 +244,9 @@ public class InboxErpBrief {
                 if (sum != null && sum.totalInclVat() != null) line.append(", total ").append(eur(sum.totalInclVat())).append(" incl. VAT");
                 line.append(", delivery: ").append(deliveries.getOrDefault(document.id(), "no date on the document"));
                 orders.add(line.toString());
+            }
+            if (fields != null && (open != null || !shipped && recent && document.archivedAt() == null && !partner)) {
+                fields.document(document, priced.get(document.id()), open, !shipped && recent && document.archivedAt() == null);
             }
             if (open != null && unpaid.size() < MAX_UNPAID) {
                 StringBuilder line = new StringBuilder("- invoice ").append(number).append(" of ").append(day(document.orderDate()))
@@ -355,7 +366,7 @@ public class InboxErpBrief {
 
     /** Open purchase orders: number, status, dates. No amount, no nickname, no container cost. */
     @SuppressWarnings("unchecked")
-    private Brief supplier(InboxDirectory.Party party) {
+    private Brief supplier(InboxDirectory.Party party, InboxWritingFields.Fields fields) {
         Lines text = new Lines();
         text.add(sentence(new StringBuilder("Supplier: ").append(cut(party.name(), 160))));
         List<String> shared = new ArrayList<>(List.of("Leveranciersgegevens"));
@@ -371,6 +382,11 @@ public class InboxErpBrief {
             if (row[3] != null) line.append(", left ").append(row[3]);
             line.append(row[4] == null ? ", expected arrival not known" : ", expected arrival " + row[4]);
             orders.add(line.toString());
+            if (fields != null && row[0] != null) {
+                String number = row[0].toString();
+                fields.add("purchase", "Inkoopordernummer", number, "Inkooporder" + (row[2] == null ? "" : " van " + row[2]));
+                if (row[4] != null) fields.add("arrival", "Verwachte aankomst", be.enrosed.shared.DocumentFormat.beDate(row[4].toString()), number);
+            }
         }
         if (!orders.isEmpty()) {
             text.add("Open purchase orders with this supplier (newest first):");

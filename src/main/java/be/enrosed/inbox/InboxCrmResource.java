@@ -56,6 +56,14 @@ public class InboxCrmResource {
     private final InboxAnalysis analysis;
     /* Apps round (2026-12-18). */
     @jakarta.inject.Inject PaymentReminders reminders;
+    @jakarta.inject.Inject InboxWritingFields writingFields;
+
+    /** Read-only. No prompt, draft body, model call or mail write. */
+    @POST
+    @Path("/ai/fields")
+    public Response fields(InboxWritingFields.Request request) {
+        return InboxResource.noStore(writingFields.lookup(request));
+    }
 
     public InboxCrmResource(InboxRelations relations, InboxNotes notes, InboxTasks tasks, InboxFollowUps followUps,
                             InboxTemplates templates, InboxPush push, InboxPipeline pipeline, InboxAi ai,
@@ -69,6 +77,13 @@ public class InboxCrmResource {
         this.pipeline = pipeline;
         this.ai = ai;
         this.analysis = analysis;
+    }
+
+    /** Minimal identifiers for opt-in device alerts. A first read with no cursor is a silent baseline. */
+    @GET
+    @Path("/push/recent")
+    public Response recent(@QueryParam("after") Long after) {
+        return InboxResource.noStore(push.recent(after));
     }
 
     /* ---- relations ---- */
