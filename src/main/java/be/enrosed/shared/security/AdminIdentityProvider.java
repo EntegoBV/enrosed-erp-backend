@@ -1,5 +1,10 @@
 package be.enrosed.shared.security;
 
+import be.enrosed.publicform.ClientIdentityResolver;
+import be.enrosed.publicform.PublicFormAction;
+import be.enrosed.publicform.PublicFormRateLimitException;
+import be.enrosed.publicform.PublicFormRateLimiter;
+import be.enrosed.publicform.PublicFormServiceUnavailableException;
 import io.quarkus.elytron.security.common.BcryptUtil;
 import io.quarkus.security.AuthenticationFailedException;
 import io.quarkus.security.identity.AuthenticationRequestContext;
@@ -7,23 +12,27 @@ import io.quarkus.security.identity.IdentityProvider;
 import io.quarkus.security.identity.SecurityIdentity;
 import io.quarkus.security.identity.request.UsernamePasswordAuthenticationRequest;
 import io.quarkus.security.runtime.QuarkusSecurityIdentity;
+import io.quarkus.vertx.http.runtime.security.HttpSecurityUtils;
 import io.smallrye.mutiny.Uni;
+import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 
-import java.security.MessageDigest;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.Semaphore;
 
 /**
  * Checks staff sign-in.
  *
- * The password sits in configuration as a bcrypt hash, never as readable
- * text: getting hold of the repository or a config map yields no access.
+ * The configured bcrypt verifier is for password checks only. Session signing
+ * requires its own independent deployment secret.
  * Make a new hash with {@code BcryptUtil.bcryptHash("newpassword")}.
  *
  * The fixed staff accounts deliberately share one verifier: this is the
@@ -44,7 +53,11 @@ public class AdminIdentityProvider implements IdentityProvider<UsernamePasswordA
     @ConfigProperty(name = "enrosed.admin.password-hash")
     String adminPasswordHash;
 
+    static final String PASSWORD_AUTH = "staffPasswordVerified";
     private final AdminSessionTokenService sessionTokens;
+    private final Semaphore passwordWorkers = new Semaphore(2);
+    @Inject PublicFormRateLimiter limit;
+    @Inject ClientIdentityResolver clients;
 
     public AdminIdentityProvider(AdminSessionTokenService sessionTokens) {
         this.sessionTokens = sessionTokens;
@@ -73,26 +86,42 @@ public class AdminIdentityProvider implements IdentityProvider<UsernamePasswordA
 
         char[] supplied = request.getPassword() == null
                 ? new char[0] : request.getPassword().getPassword();
-        boolean passwordMatches;
+        String credential = new String(supplied);
+        Arrays.fill(supplied, '\0');
+        ConfiguredAccount account = matchedAccount;
+        if (sessionTokens.isSessionToken(credential)) {
+            return Uni.createFrom().item(() -> identity(account, sessionTokens.verify(username, credential), false));
+        }
+        RoutingContext routing = HttpSecurityUtils.getRoutingContextAttribute(request);
+        String client = clients.resolve(routing == null ? null : routing.request());
+        // Both database activity and password hashing belong on a worker, never the HTTP event loop.
+        return context.runBlocking(() -> passwordIdentity(username, credential, client, account));
+    }
+
+    private SecurityIdentity passwordIdentity(String username, String credential, String client, ConfiguredAccount account) {
+        if (!passwordWorkers.tryAcquire()) throw new PublicFormServiceUnavailableException();
         try {
-            String credential = new String(supplied);
-            passwordMatches = sessionTokens.isSessionToken(credential)
-                    ? sessionTokens.verify(username, credential)
-                    : BcryptUtil.matches(credential, adminPasswordHash);
+            // The network budget is checked first and also bounds creation of new username buckets.
+            limit.checkIp(PublicFormAction.STAFF_LOGIN, client);
+            limit.checkKey(PublicFormAction.STAFF_LOGIN, "USERNAME", username, 20);
+            return identity(account, BcryptUtil.matches(credential, adminPasswordHash), true);
+        } catch (AuthenticationFailedException | PublicFormRateLimitException failure) {
+            throw failure;
+        } catch (RuntimeException unavailable) {
+            throw new PublicFormServiceUnavailableException();
         } finally {
-            Arrays.fill(supplied, '\0');
+            passwordWorkers.release();
         }
+    }
 
-        if (matchedAccount == null || !passwordMatches) {
-            return Uni.createFrom().failure(new AuthenticationFailedException("Onjuiste aanmeldgegevens"));
-        }
-
-        ConfiguredAccount authenticated = matchedAccount;
-        return Uni.createFrom().item(QuarkusSecurityIdentity.builder()
-                .setPrincipal(() -> authenticated.username())
-                .addAttribute(DISPLAY_NAME_ATTRIBUTE, authenticated.displayName())
+    private SecurityIdentity identity(ConfiguredAccount account, boolean verified, boolean password) {
+        if (account == null || !verified) throw new AuthenticationFailedException("Onjuiste aanmeldgegevens");
+        return QuarkusSecurityIdentity.builder()
+                .setPrincipal(account::username)
+                .addAttribute(DISPLAY_NAME_ATTRIBUTE, account.displayName())
+                .addAttribute(PASSWORD_AUTH, password)
                 .addRole(ADMIN_ROLE)
-                .build());
+                .build();
     }
 
     /* The configured staff usernames, parsed once on first use (the account list is fixed per start). */

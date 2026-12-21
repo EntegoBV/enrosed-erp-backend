@@ -75,6 +75,10 @@ public class AuthResource {
                     identity.getRoles().stream().sorted().toList(),
                     issued.token(), issued.expiresAt().toString(), null);
         }
+        // A bearer of an existing session may use it until expiry, but cannot extend it.
+        if (!Boolean.TRUE.equals(identity.getAttribute(AdminIdentityProvider.PASSWORD_AUTH))) {
+            throw new jakarta.ws.rs.ForbiddenException("Meld opnieuw aan met je wachtwoord.");
+        }
         AdminSessionTokenService.IssuedSession issued = sessionTokens.issue(actor.username());
         return new SessionResponse(actor.username(), actor.displayName(),
                 identity.getRoles().stream().sorted().toList(),

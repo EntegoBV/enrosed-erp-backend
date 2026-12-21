@@ -16,13 +16,13 @@ import java.util.Base64;
 /**
  * Issues signed, expiring staff session keys so the browser never has to keep
  * the shared staff password. A token is bound to one canonical username and
- * becomes invalid when the signing secret (or fallback password hash) changes.
+ * becomes invalid when the signing secret changes.
  */
 @ApplicationScoped
 public class AdminSessionTokenService {
 
     private static final String VERSION = "enr1";
-    private static final String PASSWORD_HASH_FALLBACK = "use-password-hash";
+    private static final String UNCONFIGURED = "not-configured";
     private static final String HMAC_ALGORITHM = "HmacSHA256";
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Base64.Encoder ENCODER = Base64.getUrlEncoder().withoutPadding();
@@ -31,11 +31,28 @@ public class AdminSessionTokenService {
     @ConfigProperty(name = "enrosed.admin.password-hash")
     String adminPasswordHash;
 
-    @ConfigProperty(name = "enrosed.admin.session-secret", defaultValue = PASSWORD_HASH_FALLBACK)
+    @ConfigProperty(name = "enrosed.admin.session-secret", defaultValue = UNCONFIGURED)
     String configuredSessionSecret;
 
     @ConfigProperty(name = "enrosed.admin.session-ttl-days", defaultValue = "90")
     long sessionTtlDays;
+
+    /** A deployment must have independent key material. Local development uses a process-only key. */
+    @io.quarkus.runtime.Startup
+    void configureSessionKey() {
+        if (configuredSessionSecret == null || configuredSessionSecret.isBlank()
+                || UNCONFIGURED.equals(configuredSessionSecret)) {
+            if (io.quarkus.runtime.LaunchMode.current() == io.quarkus.runtime.LaunchMode.NORMAL) {
+                throw new IllegalStateException("Configure ENROSED_ADMIN_SESSION_SECRET before deployment");
+            }
+            byte[] local = new byte[48];
+            RANDOM.nextBytes(local);
+            configuredSessionSecret = ENCODER.encodeToString(local);
+        }
+        if (configuredSessionSecret.strip().length() < 32 || configuredSessionSecret.strip().equals(adminPasswordHash)) {
+            throw new IllegalStateException("Use an independent random ENROSED_ADMIN_SESSION_SECRET of at least 32 characters");
+        }
+    }
 
     public IssuedSession issue(String username) {
         return issueAt(username, Instant.now());
@@ -112,15 +129,7 @@ public class AdminSessionTokenService {
     }
 
     private byte[] signingSecret() {
-        String value = configuredSessionSecret == null
-                || configuredSessionSecret.isBlank()
-                || PASSWORD_HASH_FALLBACK.equals(configuredSessionSecret)
-                ? adminPasswordHash
-                : configuredSessionSecret;
-        if (value == null || value.isBlank()) {
-            throw new IllegalStateException("Admin session signing secret is missing");
-        }
-        return value.getBytes(StandardCharsets.UTF_8);
+        return configuredSessionSecret.getBytes(StandardCharsets.UTF_8);
     }
 
     public record IssuedSession(String token, Instant expiresAt) {}
