@@ -6960,3 +6960,24 @@ invitation commands keep their mail workflow. Both responses are no-store. Never
 The link uses the normal localized account page with a fragment. A manual copy expires after one hour and
 replaces an older copy. Copying preserves the mailed link. A new mail, redemption or withdrawal invalidates
 all earlier tokens. The nullable manual_copy column is documented in customer-link-copy-postgresql.sql.
+
+## Draft company research, trade names and online presence (2026-12-21)
+
+POST /api/company-research/draft is an explicit staff lookup of company, countryCode and vatNumber. Poll with
+?poll=true using the same body. It shares the usual persistent cache, queue, running lease and cost limits.
+Only a deliberate ?refresh=true renews a saved result. The number-only vat-preview stays separate and free of
+AI. Keep names that contain contact details, unsafe text or identity conflicts out of the verified alias index.
+A number-only draft can follow an exact VIES-confirmed holder into a completed record. The original form fields
+are never sent to a provider. The three web searches cover the public business, its online channels and
+published financials or a separately researched VAT holder. Provider citations supply links. Model knowledge
+is labelled as interpretation and cannot verify an amount, date, online account, address or registration.
+
+On name disagreement the verified office is returned as reviewAddress only. Older consumers of suggestion
+remain protected. Clients must confirm ownership before applying address fields. No name or VAT replacement,
+cross-country copying or automated matching of aliases. The filing identity and financial exclusion remain.
+Italian province abbreviations stay in the published source and are removed from the town in the proposal.
+
+GET and POST /api/company-research/CUSTOMER/{id}/sources, DELETE .../sources/{sourceId} manage staff-reviewed
+public references for that customer and identity, independently of refresh and history. No server fetch of those
+URLs and no model access to staff comments. Reference changes are audited and removed with the customer.
+The additive customer-research-sources-postgresql.sql migration describes the new table and index.
