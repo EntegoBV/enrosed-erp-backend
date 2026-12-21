@@ -104,11 +104,14 @@ public class CompanyRegisters {
 
     Filing filing(CompanyInput company, Vat vat) {
         VatId id = company.vat();
+        if (CompaniesHouse.isCompanyNumber(company) && company.canSearchName() && !company.fromMessage()) {
+            return new CompaniesHouse(http).lookup(company);
+        }
         if (id.problem() != null) return Filing.none();
         try {
             if ("BE".equals(id.prefix())) return belgium(id.domestic());
             // The Annuaire publishes full VAT identifiers. It can corroborate an entity independently of VIES.
-            if ("FR".equals(id.prefix())) return france(id, vat);
+            if ("FR".equals(id.prefix())) return france(company, id, vat);
             if ("VALID".equals(vat.status()) && company.canSearchName() && "MATCH".equals(vat.nameMatch())
                     && !vat.countryMismatch() && vat.address() != null) return lei(id.prefix(), vat);
             return Filing.none();
@@ -150,12 +153,12 @@ public class CompanyRegisters {
     }
 
     private Fact frenchNumber(CompanyInput company, String q) throws IOException {
-        var response = get("https://recherche-entreprises.api.gouv.fr/search?q=" + q + "&per_page=20");
+        var response = get("https://recherche-entreprises.api.gouv.fr/search?q=" + q + "&per_page=20&minimal=true&include=tva");
         var results = response.path("results");
         if (!results.isArray() || response.path("total_results").asInt(-1) != results.size()) return null;
         Fact match = null;
         for (var entry : results) {
-            if (!"MATCH".equals(CompanyInput.compare(company.company(), field(entry, "nom_complet", 220)))) continue;
+            if (!"MATCH".equals(CompanyInput.compare(company.company(), frenchName(entry)))) continue;
             if (match != null || !"A".equals(entry.path("etat_administratif").asText())
                     || entry.path("tva").size() != 1) return null;
             VatId number = VatId.parse("FR", entry.path("tva").path(0).asText(null));
@@ -314,11 +317,89 @@ public class CompanyRegisters {
                 ? be.enrosed.shared.DocumentFormat.eur(value) : null;
     }
 
-    private Filing france(VatId id, Vat vat) throws IOException {
+    private static String frenchName(JsonNode data) {
+        // The display name can append a parenthesized acronym. Compare the legal name whenever published.
+        String legal = field(data, "nom_raison_sociale", 220);
+        return legal != null ? legal : field(data, "nom_complet", 220);
+    }
+
+    private static String frenchForm(String code) {
+        return switch (code) {
+            case "5710" -> "Société par actions simplifiée (SAS)";
+            case "5720" -> "SAS met één aandeelhouder (SASU)";
+            case "5499" -> "Société à responsabilité limitée (SARL)";
+            case "5498" -> "SARL met één aandeelhouder (EURL)";
+            case "5485" -> "Société d’exercice libéral à responsabilité limitée (SELARL)";
+            case "1000" -> "Eenmanszaak";
+            default -> null;
+        };
+    }
+
+    private static String staffBand(String code) {
+        return switch (code) {
+            case "01" -> "1–2"; case "02" -> "3–5"; case "03" -> "6–9"; case "11" -> "10–19";
+            case "12" -> "20–49"; case "21" -> "50–99"; case "22" -> "100–199"; case "31" -> "200–249";
+            case "32" -> "250–499"; case "41" -> "500–999"; case "42" -> "1.000–1.999"; case "51" -> "2.000–4.999";
+            case "52" -> "5.000–9.999"; case "53" -> "10.000 of meer"; default -> null;
+        };
+    }
+
+    private static String frenchActivity(String code) {
+        if (code == null) return null;
+        String description = switch (code) {
+            case "46.22Z" -> "Groothandel in bloemen en planten";
+            case "47.76Z" -> "Winkelverkoop van bloemen, planten, zaden, meststoffen, huisdieren en dierenvoeding";
+            case "46.49Z" -> "Groothandel in overige huishoudelijke artikelen";
+            case "46.90Z" -> "Niet-gespecialiseerde groothandel";
+            case "47.91A" -> "Postorder en online verkoop van een algemeen assortiment";
+            case "47.91B" -> "Gespecialiseerde postorder en online verkoop";
+            case "47.78C" -> "Overige gespecialiseerde winkels";
+            case "70.10Z" -> "Hoofdkantoor en bedrijfsleiding";
+            case "01.30Z" -> "Plantenvermeerdering";
+            default -> null;
+        };
+        return description == null ? "NAF " + code : description + " · NAF " + code;
+    }
+
+    private void frenchLocations(CompanyInput input, String siren, String office, List<Detail> facts) {
+        if (!input.canSearchName() || input.vat().countryMismatch() || input.fromMessage()) return;
+        try {
+            // Numeric SIREN queries can omit matching establishments. Search the name only and
+            // keep public, open sites for this exact legal entity. Never offer branch addresses for autofill.
+            String query = URLEncoder.encode(input.company(), StandardCharsets.UTF_8);
+            var results = get("https://recherche-entreprises.api.gouv.fr/search?q=" + query
+                    + "&per_page=10&minimal=true&include=matching_etablissements").path("results");
+            for (var hit : results) {
+                if (!siren.equals(hit.path("siren").asText()) || !"O".equals(hit.path("statut_diffusion").asText())) continue;
+                int count = 0;
+                for (var site : hit.path("matching_etablissements")) {
+                    String number = field(site, "siret", 14);
+                    if (number == null || !number.matches(siren + "[0-9]{5}") || number.equals(office)
+                            || !"A".equals(site.path("etat_administratif").asText())
+                            || !"O".equals(site.path("statut_diffusion_etablissement").asText())) continue;
+                    String address = field(site, "adresse", 260);
+                    if (address == null) continue;
+                    String sector = frenchActivity(field(site, "activite_principale", 8));
+                    String created = date(site, "date_creation");
+                    String text = address + " · SIRET " + number + (sector == null ? "" : " · " + sector)
+                            + (created == null ? "" : " · sinds " + created);
+                    String url = "https://annuaire-entreprises.data.gouv.fr/etablissement/" + number;
+                    facts.add(new Detail("Vestiging " + (++count), new Fact(text, FRANCE, url)));
+                    if (count >= 4) return;
+                }
+                return;
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            LOG.debug("French branch information unavailable");
+        }
+    }
+
+    private Filing france(CompanyInput input, VatId id, Vat vat) throws IOException {
         String siren = id.domestic().substring(2);
-        JsonNode data = get("https://recherche-entreprises.api.gouv.fr/search?q=" + siren + "&per_page=1")
+        JsonNode data = get("https://recherche-entreprises.api.gouv.fr/search?q=" + siren
+                + "&per_page=1&minimal=true&include=siege,tva,finances")
                 .path("results").path(0);
-        if (!siren.equals(data.path("siren").asText())) return Filing.unavailable(FRANCE);
+        if (!siren.equals(data.path("siren").asText()) || !"O".equals(data.path("statut_diffusion").asText())) return Filing.none();
         boolean exact = false;
         for (JsonNode number : data.path("tva")) {
             if (id.number().equals(number.asText())) exact = true;
@@ -332,10 +413,37 @@ public class CompanyRegisters {
             default -> null;
         };
         int open = data.path("nombre_etablissements_ouverts").asInt(-1);
-        Registry register = new Registry("FOUND", FRANCE, url, field(data, "nom_complet", 220), situation,
-                code == null ? null : "NAF " + code, date(data, "date_creation"), "SIREN " + siren, null,
-                field(data.path("siege"), "adresse", 350), null,
-                new RegisterInfo(open >= 0 && open < 1_000_000 ? open : null, false, List.of()));
+        var details = new ArrayList<Detail>();
+        var head = data.path("siege");
+        boolean published = "O".equals(head.path("statut_diffusion_etablissement").asText());
+        String siret = published ? field(head, "siret", 14) : null;
+        if (siret != null && siret.matches(siren + "[0-9]{5}"))
+            details.add(new Detail("SIRET van de zetel", new Fact(siret, FRANCE, url)));
+        String initials = field(data, "sigle", 25);
+        if (initials != null) details.add(new Detail("Afkorting", new Fact(initials, FRANCE, url)));
+        String category = switch (data.path("categorie_entreprise").asText()) {
+            case "PME" -> "Kleine of middelgrote onderneming";
+            case "ETI" -> "Middelgrote onderneming (ETI)";
+            case "GE" -> "Grote onderneming";
+            default -> null;
+        };
+        if (category != null) details.add(new Detail("Bedrijfsgrootte", new Fact(category, FRANCE, url)));
+        String band = staffBand(data.path("tranche_effectif_salarie").asText());
+        int staffYear = data.path("annee_tranche_effectif_salarie").asInt();
+        if (band != null && staffYear >= 1990 && staffYear <= LocalDate.now().getYear())
+            details.add(new Detail("Personeel · " + staffYear, new Fact(band + " werknemers", FRANCE, url)));
+        if (code != null && code.matches("[0-9]{2}\\.[0-9]{2}[A-Z]")) {
+            details.add(new Detail("Activiteitscode", new Fact("NAF " + code, "Insee",
+                    "https://www.insee.fr/fr/metadonnees/nafr2/sousClasse/" + code.toLowerCase(Locale.ROOT))));
+        }
+        if (open > 1 && published && siret != null && !"1000".equals(data.path("nature_juridique").asText())
+                && "MATCH".equals(CompanyInput.compare(input.company(), frenchName(data)))) {
+            frenchLocations(input, siren, siret, details);
+        }
+        Registry register = new Registry("FOUND", FRANCE, url, frenchName(data), situation, frenchActivity(code),
+                date(data, "date_creation"), "SIREN " + siren, frenchForm(data.path("nature_juridique").asText()),
+                published ? field(head, "adresse", 350) : null, null,
+                new RegisterInfo(open >= 0 && open < 1_000_000 ? open : null, false, List.of(), details));
         var books = new TreeMap<Integer, FilingYear>(Comparator.reverseOrder());
         Revenue newest = null;
         for (var entry : data.path("finances").properties()) {

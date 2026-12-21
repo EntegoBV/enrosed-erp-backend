@@ -6985,3 +6985,25 @@ The additive customer-research-sources-postgresql.sql migration describes the ne
 A staff-supplied office on a NUMBER reference can also return officeProposal when all address
 components parse in the customer's VAT country. This read-only property is never part of the automatic
 suggestion. Both office choices require the currently checked VIES holder and explicit review.
+
+## International company reports (2026-12-21)
+
+ResearchMarkets localizes the discovery prompts and optional public directory links. Only a business name,
+country and eligible business number identify the subject externally. The ERP never opens model-supplied URLs.
+The hosted search reads at most two result pages in the profile or separate holder task. The total web
+search budget is four per run, including up to two searches for channels and distribution. The claim lease,
+rolling quotas, transaction boundaries and explicit refresh remain in force. Two independent, tool-free
+structured selections extract sourced facts and commercial ideas. A failure in either preserves the other.
+Store only concise findings, source links and visibly separate suggestions. New JSON fields are additive.
+
+Companies House accepts a separate UK company registration with matching country and legal name.
+The VAT verdict remains UNSUPPORTED. Never turn this key into a verified VAT number. The public filing
+reader accepts an official filing-history URL and a single redirect to the official document bucket.
+Only validated iXBRL facts for the matching entity and filing periods are eligible, in GBP. Average
+headcount is different from closing full-time equivalents. No inference of turnover from balance sheets.
+France uses the legal name and a separately attributed acronym, exact SIREN, public SIRET and NAF details.
+Additional public sites must match the same SIREN and remain separate from any address proposal.
+
+Earlier sourced data may bridge a partial update of the same identity, including variants of a verified
+name. Public company-number matches use a separate namespace from VAT. Mismatched names, stale offices,
+contact details and earlier VAT verdicts are never silently copied onto customers.

@@ -13,9 +13,16 @@ import static be.enrosed.research.CompanyResearch.*;
 final class SavedResearch {
     private SavedResearch() {}
 
-    /** Only independent VIES confirmation of both the number and matching name can make a second lookup key. */
+    /** Keep verified VAT matches and confirmed Companies House registrations in separate namespaces. */
     static String confirmedKey(Report data) {
         if (data == null || data.identityConflict() || data.vat().fromMessage()) return null;
+        if ("UNSUPPORTED".equals(data.vat().status()) && data.registry() != null
+                && "FOUND".equals(data.registry().state()) && "Companies House".equals(data.registry().source())
+                && "MATCH".equals(CompanyInput.compare(data.company(), data.registry().name()))) {
+            var company = CompanyInput.create(data.company(), "GB", data.vat().number(), null, false);
+            return CompaniesHouse.isCompanyNumber(company) && company.vat().domestic().equals(data.registry().registration())
+                    ? company.confirmedKey() : null;
+        }
         Suggestion suggestion = data.suggestion();
         String number = null;
         if (data.company().isBlank() && "VALID".equals(data.vat().status()) && data.vat().name() != null) {
@@ -35,6 +42,12 @@ final class SavedResearch {
     /** Do not transfer a prior typo, submission-specific warning or proposed alternate to the corrected dossier. */
     static Report forConfirmed(Report data, CompanyInput input) {
         if (input.confirmedKey() == null || !input.confirmedKey().equals(confirmedKey(data))) return null;
+        if (CompaniesHouse.isCompanyNumber(input)) {
+            // A company number is never a VAT certificate, even after a confirmed name match.
+            if (!"UNSUPPORTED".equals(data.vat().status())) return null;
+            return new Report(input.company(), data.vat(), data.registry(), data.aiState(), data.activity(), data.founded(),
+                    data.turnover(), data.warnings(), data.market(), data.accounts(), null, false, data.analysis(), data.retained());
+        }
         Suggestion proposal = data.suggestion();
         Vat old = data.vat();
         boolean alternate = proposal != null && proposal.alternative();
@@ -101,15 +114,42 @@ final class SavedResearch {
     private static Profile profile(Profile now, Profile old, Report prior, Instant at, List<Retained> kept) {
         if (old == null) return now;
         if (now == null) return use("Online profiel", null, old, prior, at, kept);
-        var links = now.links();
-        if (links.isEmpty() && !old.links().isEmpty()) links = use("Online kanalen", null, old.links(), prior, at, kept);
+        var links = new ArrayList<>(now.links());
+        for (Presence item : old.links()) {
+            if (links.size() >= 8) break;
+            if (links.stream().noneMatch(entry -> entry.label().equals(item.label()) || entry.url().equals(item.url()))) {
+                links.add(use("Online · " + item.label(), null, item, prior, at, kept));
+            }
+        }
         return new Profile(use("Positionering", now.positioning(), old.positioning(), prior, at, kept),
                 use("Doelgroep", now.audience(), old.audience(), prior, at, kept),
                 use("Online profiel", now.online(), old.online(), prior, at, kept), links,
                 now.context(), now.consideration(), now.nextStep(), now.searched(),
                 use("Activiteitscode", now.classification(), old.classification(), prior, at, kept),
                 use("Inschrijving", now.registration(), old.registration(), prior, at, kept),
-                use("Rechtsvorm", now.legalForm(), old.legalForm(), prior, at, kept));
+                use("Rechtsvorm", now.legalForm(), old.legalForm(), prior, at, kept),
+                dossier(now.dossier(), old.dossier(), prior, at, kept));
+    }
+
+    private static Dossier dossier(Dossier now, Dossier old, Report prior, Instant at, List<Retained> kept) {
+        if (old == null) return now;
+        if (now == null) return use("Handelsprofiel", null, old, prior, at, kept);
+        if (old.findings().isEmpty()) return now;
+        var findings = new ArrayList<>(now.findings());
+        var references = new ArrayList<>(now.references());
+        for (var item : old.findings()) {
+            if (findings.size() >= 10) break;
+            if (findings.stream().anyMatch(current -> current.label().equals(item.label())
+                    || current.fact().text().equalsIgnoreCase(item.fact().text()))) continue;
+            // Do not mix old conclusions, volatile dates or sales conditions with a new complete check.
+            if (!now.partial() && !now.findings().isEmpty() && !"KVK-nummer".equals(item.label())) continue;
+            if ("Ontwikkelingen".equals(item.label())) continue;
+            findings.add(use("Handel · " + item.label(), null, item, prior, at, kept));
+            if (references.stream().noneMatch(entry -> entry.url().equals(item.fact().url())))
+                references.add(new Presence(item.label(), item.fact().source(), item.fact().url()));
+        }
+        return new Dossier(findings, now.role(), now.testOffer(), now.followUp(), now.localQuestion(), now.translation(),
+                now.language(), references, now.sourcesRead(), now.partial(), now.directory());
     }
 
     private static boolean sameRegistration(Registry left, Registry right) {

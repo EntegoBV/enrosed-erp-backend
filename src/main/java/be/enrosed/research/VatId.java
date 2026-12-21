@@ -18,7 +18,8 @@ record VatId(String prefix, String domestic, String problem, boolean countryMism
         }
         String code = declared;
         // A French national key can itself start with two letters.
-        if (clean.matches("[A-Z]{2}.*") && !("FR".equals(declared) && clean.matches("[A-Z]{2}\\d{9}")
+        boolean britishRegistration = "GB".equals(declared) && clean.matches("(?:SC|NI|OC|SO|NC|FC|BR)\\d{6}");
+        if (!britishRegistration && clean.matches("[A-Z]{2}.*") && !("FR".equals(declared) && clean.matches("[A-Z]{2}\\d{9}")
                 && !VIES.contains(prefix(clean.substring(0, 2))))) {
             code = prefix(clean.substring(0, 2));
             clean = clean.substring(2);

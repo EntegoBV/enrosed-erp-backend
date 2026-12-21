@@ -13,13 +13,23 @@ import static be.enrosed.research.CompanyWebSearch.*;
 final class OnlinePresence {
     private OnlinePresence() {}
 
-    static List<Presence> of(List<Evidence> sources, Selection pick) {
+    static List<Presence> of(List<Evidence> sources, Selection pick, CompanyInput input, boolean independent) {
         Map<String, Presence> links = new LinkedHashMap<>();
         add(links, at(sources, pick.websiteBron()), "Website");
         add(links, at(sources, pick.webshopBron()), "Webshop");
         if (pick.profielen() != null) {
             for (Integer nr : pick.profielen()) {
                 if (nr != null) add(links, at(sources, nr), null);
+            }
+        }
+        String key = CompanyInput.nameKey(input.company());
+        if (!independent && !links.containsKey("Website") && key.length() >= 5) {
+            for (var item : sources) {
+                var parts = item.excerpt().bron().split("\\.");
+                if (parts.length < 2 || !CompanyInput.nameKey(parts[0]).equals(key)) continue;
+                if (!item.exactEntity() && !CompanyInput.nameKey(item.excerpt().titel()).contains(key)) continue;
+                add(links, item, "Website");
+                if (links.containsKey("Website")) break;
             }
         }
         return links.values().stream().limit(8).toList();

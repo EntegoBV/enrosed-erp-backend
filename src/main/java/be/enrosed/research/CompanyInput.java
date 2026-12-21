@@ -74,7 +74,11 @@ record CompanyInput(String company, String country, VatId vat, boolean fromMessa
     }
 
     String confirmedKey() {
-        if (fromMessage || !canSearchName || vat.problem() != null || vat.countryMismatch()) return null;
+        if (fromMessage || !canSearchName || vat.countryMismatch()) return null;
+        if (CompaniesHouse.isCompanyNumber(this)) {
+            return digest("registered/gb/v1/" + vat.domestic() + "/" + nameKey(company));
+        }
+        if (vat.problem() != null) return null;
         return digest("confirmed/v1/" + vat.number() + "/" + nameKey(company));
     }
 

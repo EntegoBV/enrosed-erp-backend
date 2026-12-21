@@ -500,10 +500,20 @@ public class CompanyResearchService {
                 Report next = report;
                 if ("READY".equals(state)) {
                     row.confirmedKey = SavedResearch.confirmedKey(report);
-                    var prior = ResearchRun.<ResearchRun>find("fingerprint = ?1 and state = 'READY' and reportJson is not null"
-                            + " order by startedAt desc, id desc", row.fingerprint).page(0, 3).list();
+                    // Reuse earlier public evidence for the same confirmed VAT and normalized legal name,
+                    // including harmless variations such as BV vs B.V. Never cross an unverified identity.
+                    var prior = ResearchRun.<ResearchRun>find("(fingerprint = ?1 or confirmedKey = ?2) and state = 'READY'"
+                            + " and reportJson is not null order by startedAt desc, id desc", row.fingerprint, row.confirmedKey)
+                            .page(0, 4).list();
                     for (var previous : prior) {
                         Report old = report(previous);
+                        if (!row.fingerprint.equals(previous.fingerprint)) {
+                            if (row.confirmedKey == null || !row.confirmedKey.equals(SavedResearch.confirmedKey(old))) continue;
+                            String country = "UNSUPPORTED".equals(report.vat().status()) ? "GB" : null;
+                            CompanyInput verified = CompanyInput.create(report.company(), country, report.vat().number(), null, false);
+                            old = SavedResearch.forConfirmed(old, verified);
+                            if (old == null) continue;
+                        }
                         if (old == null) break;
                         if (next.identityConflict()) {
                             next = SavedResearch.retainHolder(next, old, previous.startedAt);

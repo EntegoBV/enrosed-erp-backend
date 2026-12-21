@@ -95,28 +95,41 @@ public class ErpAiClient {
     }
 
     /** A single bounded search over public company sources. No ERP tools or file access. */
-    public com.anthropic.models.messages.Message searchCompany(String searchModel, String system, String identifiers, int maxUses) {
+    public com.anthropic.models.messages.Message searchCompany(String searchModel, String system, String identifiers, int maxUses, boolean readPages) {
         if (!available() || maxUses < 1 || maxUses > 3) throw new AiFailed();
         var params = com.anthropic.models.messages.MessageCreateParams.builder()
-                .model(searchModel).maxTokens(2600).system(system).addUserMessage(identifiers)
+                .model(searchModel).maxTokens(3000).system(system).addUserMessage(identifiers)
                 .outputConfig(com.anthropic.models.messages.OutputConfig.builder()
                         .effort(com.anthropic.models.messages.OutputConfig.Effort.LOW).build())
-                .addTool(com.anthropic.models.messages.WebSearchTool20250305.builder().maxUses(maxUses).build())
-                .build();
-        return client().withOptions(options -> options.maxRetries(0)).messages().create(params,
-                RequestOptions.builder().timeout(Duration.ofSeconds(55)).build());
+                .addTool(com.anthropic.models.messages.WebSearchTool20250305.builder().maxUses(maxUses).build());
+        if (readPages) {
+            // Hosted retrieval. The ERP never connects to model-provided domains or exposes application tools.
+            params.addTool(com.anthropic.models.messages.WebFetchTool20250910.builder()
+                    .maxUses(2).maxContentTokens(4500).build());
+        }
+        try {
+            return client().withOptions(options -> options.maxRetries(0)).messages().create(params.build(),
+                    RequestOptions.builder().timeout(Duration.ofSeconds(58)).build());
+        } catch (com.anthropic.errors.BadRequestException | com.anthropic.errors.PermissionDeniedException rejected) {
+            if (!readPages) throw rejected;
+            return searchCompany(searchModel, system, identifiers, maxUses, false);
+        }
     }
 
     /** Only the cited public excerpts are available in this second, tool-free step. */
     public <T> T companyFacts(String searchModel, String system, String excerpts, Class<T> format) {
         if (!available()) throw new AiFailed();
-        var params = MessageCreateParams.builder().model(searchModel).maxTokens(2800)
+        var params = MessageCreateParams.builder().model(searchModel).maxTokens(4400)
                 .system(system).addUserMessage(excerpts)
                 .outputConfig(StructuredOutputConfig.<T>builder().format(format)
                         .effort(BetaOutputConfig.Effort.LOW).build()).build();
         var reply = client().withOptions(options -> options.maxRetries(0)).beta().messages().create(params,
-                RequestOptions.builder().timeout(Duration.ofSeconds(25)).build());
-        if (!BetaStopReason.END_TURN.equals(reply.stopReason().orElse(null))) throw new AiFailed();
+                RequestOptions.builder().timeout(Duration.ofSeconds(42)).build());
+        if (!BetaStopReason.END_TURN.equals(reply.stopReason().orElse(null))) {
+            LOG.warnf("Company facts %s incomplete: %s (%d tokens)", format.getSimpleName(),
+                    reply.stopReason().map(Object::toString).orElse("unknown"), reply.usage().outputTokens());
+            throw new AiFailed();
+        }
         return reply.content().stream().flatMap(block -> block.text().stream()).map(block -> block.text())
                 .findFirst().orElseThrow(AiFailed::new);
     }
