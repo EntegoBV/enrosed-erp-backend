@@ -54,6 +54,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AskService {
     private static final Logger LOG = Logger.getLogger(AskService.class);
     static final int MAX_ROUNDS = 5;
+    static final int MAX_TOOL_CALLS = 12;
     static final Duration LIMIT = Duration.ofSeconds(45);
     /** With less than this left, the next round is the last: no tools, answer now. */
     private static final Duration LAST_CALL = Duration.ofSeconds(12);
@@ -101,7 +102,10 @@ public class AskService {
         if (!busy.add(me)) throw ErpAiService.refusal(409, BUSY_PERSON);
         try {
             refuseAboveCaps();
-            return answer(question, about, tag);
+            AskResource.About page = request.about();
+            AskTools.Ledger ledger = page == null ? new AskTools.Ledger()
+                    : new AskTools.Ledger(page.customerId(), page.supplierId(), page.mailId());
+            return answer(question, about, tag, ledger);
         } finally {
             busy.remove(me);
         }
@@ -109,10 +113,9 @@ public class AskService {
 
     /* ------------------------------------------------------------------ the conversation */
 
-    private AskResource.Answer answer(String question, String about, String tag) {
+    private AskResource.Answer answer(String question, String about, String tag, AskTools.Ledger ledger) {
         long started = System.nanoTime();
         long deadline = started + Duration.ofSeconds(Math.max(1, Math.min(LIMIT.toSeconds(), seconds))).toNanos();
-        AskTools.Ledger ledger = new AskTools.Ledger();
         List<BetaTool> definitions = tools.definitions();
         List<BetaMessageParam> messages = new ArrayList<>();
         messages.add(BetaMessageParam.ofUser(AskPrompts.user(tag, LocalDate.now(BRUSSELS), question, about)));
@@ -127,7 +130,10 @@ public class AskService {
                 round++;
                 Duration left = Duration.ofNanos(deadline - System.nanoTime());
                 if (left.toMillis() < 1_000) throw new AskClient.Failed(409, AskClient.SLOW);
-                boolean last = round >= MAX_ROUNDS || left.compareTo(LAST_CALL) < 0;
+                // After a mail body enters the model context, only the final answer is allowed.
+                // Calls in the same batch were already chosen before any of its results were visible.
+                boolean last = ledger.readMail() || calls >= MAX_TOOL_CALLS
+                        || round >= MAX_ROUNDS || left.compareTo(LAST_CALL) < 0;
                 StructuredMessage<AskPrompts.Reply> message = claude.round(claude.params(messages, definitions, last), left);
                 in += message.usage().inputTokens();
                 out += message.usage().outputTokens();
@@ -138,7 +144,9 @@ public class AskService {
                 BetaMessage raw = message.rawMessage();
                 List<BetaToolUseBlock> uses = raw.content().stream().flatMap(block -> block.toolUse().stream()).toList();
                 if (BetaStopReason.TOOL_USE.equals(reason) || !uses.isEmpty()) {
-                    if (last) throw new AskClient.Failed(409, AskClient.FAILED);
+                    if (last || uses.isEmpty() || uses.size() > MAX_TOOL_CALLS - calls) {
+                        throw new AskClient.Failed(409, AskClient.FAILED);
+                    }
                     messages.add(raw.toParam());
                     List<BetaContentBlockParam> results = new ArrayList<>();
                     for (BetaToolUseBlock use : uses) {
