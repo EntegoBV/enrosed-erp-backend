@@ -285,6 +285,14 @@ public class QuoteAiFacts {
                             + " on, the discount on this product is " + percent + " %."));
         }
 
+        // Optional questions give staff a useful starting point even when nothing exceptional was found.
+        facts.add(new Fact("ask-changes", "Volgende stap", "Vraag of de klant iets wil aanpassen",
+                "Aantallen of assortiment", facts.stream().noneMatch(fact -> fact.on() && fact.action() == null), null,
+                "Invite the customer to let us know if they would like different quantities or a change to the selection."));
+        facts.add(new Fact("ask-delivery", "Volgende stap", "Vraag naar de gewenste leverdatum",
+                "Zonder een datum toe te zeggen", false, null,
+                "Ask which delivery date the customer would prefer. Do not imply that this date can be guaranteed."));
+
         String to = customer == null || customer.email() == null ? null : customer.email().strip();
         List<LanguageOption> languages = new ArrayList<>();
         for (Language option : Language.values()) languages.add(new LanguageOption(option.code(), option.label()));

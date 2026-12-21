@@ -51,6 +51,7 @@ public class QuoteAiResource {
 
     @Inject QuoteAiService service;
     @Inject QuoteService quotes;
+    @Inject QuoteAiContext context;
 
     @GET
     @Path("/status")
@@ -62,6 +63,20 @@ public class QuoteAiResource {
     @Path("/{id}/facts")
     public QuoteAiFacts.View facts(@PathParam("id") long id) {
         return service.facts(id);
+    }
+
+    /** History is user-specific, never cache it across staff accounts or send it to AI on open. */
+    @GET
+    @Path("/{id}/context")
+    public jakarta.ws.rs.core.Response context(@PathParam("id") long id) {
+        return jakarta.ws.rs.core.Response.ok(context.read(id)).header("Cache-Control", "private, no-store").build();
+    }
+
+    @POST
+    @Path("/{id}/advice")
+    @Consumes(MediaType.APPLICATION_JSON)
+    public QuoteAiService.Plan advice(@PathParam("id") long id, QuoteAiContext.Options options) {
+        return service.advice(id, options);
     }
 
     @POST

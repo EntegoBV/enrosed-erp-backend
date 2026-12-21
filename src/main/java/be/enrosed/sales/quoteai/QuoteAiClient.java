@@ -12,6 +12,9 @@ import com.anthropic.models.beta.messages.BetaMessage;
 import com.anthropic.models.beta.messages.BetaOutputConfig;
 import com.anthropic.models.beta.messages.BetaStopReason;
 import com.anthropic.models.beta.messages.MessageCreateParams;
+import com.anthropic.models.beta.messages.StructuredMessage;
+import com.anthropic.models.beta.messages.StructuredMessageCreateParams;
+import com.anthropic.models.beta.messages.StructuredOutputConfig;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.jboss.logging.Logger;
@@ -120,6 +123,27 @@ public class QuoteAiClient {
             throw new AiFailed();
         }
         return new Reply(text.strip(), served, in, out, millis);
+    }
+
+    /** Separate, staff-only planning response. Its text is never used as the body of a mail. */
+    QuoteAiService.Plan advise(long orderId, String system, String user) {
+        try {
+            StructuredMessageCreateParams<QuoteAiService.Plan> params = MessageCreateParams.builder()
+                    .model(model()).maxTokens(MAX_TOKENS).system(system).addUserMessage(user)
+                    .outputConfig(StructuredOutputConfig.<QuoteAiService.Plan>builder()
+                            .effort(effort()).format(QuoteAiService.Plan.class).build()).build();
+            StructuredMessage<QuoteAiService.Plan> result = client().beta().messages()
+                    .create(params, RequestOptions.builder().timeout(TIMEOUT).build());
+            var stop = result.stopReason().orElse(null);
+            if (BetaStopReason.REFUSAL.equals(stop) || BetaStopReason.MAX_TOKENS.equals(stop)) throw new AiFailed();
+            LOG.infof("Quote AI: advice for %d by %s, %d tokens in, %d out", orderId, result.model().asString(),
+                    result.usage().inputTokens(), result.usage().outputTokens());
+            return result.content().stream().flatMap(part -> part.text().stream()).map(part -> part.text()).findFirst()
+                    .orElseThrow(AiFailed::new);
+        } catch (RuntimeException failure) {
+            LOG.warnf("Quote AI: no usable advice for %d (%s)", orderId, failure.getClass().getSimpleName());
+            throw new AiFailed();
+        }
     }
 
     String model() {

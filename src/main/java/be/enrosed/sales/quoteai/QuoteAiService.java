@@ -2,6 +2,7 @@ package be.enrosed.sales.quoteai;
 
 import be.enrosed.shared.BusinessRuleException;
 import be.enrosed.shared.Language;
+import com.fasterxml.jackson.annotation.JsonPropertyDescription;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -37,8 +38,6 @@ import java.util.regex.Pattern;
 @Transactional(Transactional.TxType.NOT_SUPPORTED)
 public class QuoteAiService {
     private static final Logger LOG = Logger.getLogger(QuoteAiService.class);
-    /** DEBUG only, off by default and never in production: the whole user message, which holds the customer's facts. */
-    private static final Logger PROMPT = Logger.getLogger("be.enrosed.sales.quoteai.prompt");
     private static final long HOUR_NANOS = Duration.ofHours(1).toNanos();
     private static final long DAY_NANOS = Duration.ofDays(1).toNanos();
     static final int MAX_KEYS = 40;
@@ -59,6 +58,7 @@ public class QuoteAiService {
 
     @Inject QuoteAiFacts facts;
     @Inject QuoteAiClient claude;
+    @Inject QuoteAiContext context;
     @ConfigProperty(name = "enrosed.sales.quote-ai.per-hour", defaultValue = "60") int perHour;
     @ConfigProperty(name = "enrosed.sales.quote-ai.per-day", defaultValue = "300") int perDay;
 
@@ -66,7 +66,63 @@ public class QuoteAiService {
     private final Deque<Long> sent = new ArrayDeque<>();
 
     /** The keys of the ticked facts (unknown keys are skipped), a language code, a wish of at most 300 characters. */
-    public record WriteRequest(List<String> facts, String language, String wish) {}
+    public record WriteRequest(List<String> facts, String language, String wish, QuoteAiContext.Options context) {
+        public WriteRequest(List<String> facts, String language, String wish) { this(facts, language, wish, null); }
+    }
+
+    public record Pick(@JsonPropertyDescription("Exact current fact key.") String factKey,
+                       @JsonPropertyDescription("A concrete, short Dutch reason for including this point.") String why,
+                       @JsonPropertyDescription("Exact related history key, or the empty string.") String sourceKey) {}
+    public record Plan(@JsonPropertyDescription("One or two factual Dutch sentences about this particular quote and request.") String summary,
+                       @JsonPropertyDescription("One to four useful choices from the given facts.") List<Pick> picks,
+                       @JsonPropertyDescription("What still needs to be checked, in Dutch. Empty string if nothing.") String check) {}
+
+    /** A separate private planning call. Read all eligible quote points and the chosen history, but never execute actions. */
+    public Plan advice(long orderId, QuoteAiContext.Options options) {
+        if (!claude.available()) throw refusal(409, OFF);
+        var view = facts.of(orderId, Language.NL);
+        if (!view.blockers().isEmpty()) throw new BusinessRuleException(view.blockers().getFirst());
+        var available = view.facts().stream().filter(fact -> fact.action() == null).limit(MAX_KEYS).toList();
+        if (available.isEmpty()) throw refusal(400, NO_FACTS);
+        var selected = context.resolve(orderId, options, view.to());
+        String tag = QuoteAiPrompts.tag();
+        StringBuilder input = new StringBuilder(QuoteAiPrompts.history(tag, selected));
+        for (var fact : available) {
+            input.append("<fact-").append(tag).append(" key=\"").append(fact.key()).append("\">\n")
+                    .append(fact.claude()).append("\n</fact-").append(tag).append(">\n");
+        }
+        refuseAboveCaps();
+        try {
+            Plan answer = claude.advise(orderId, QuoteAiPrompts.ADVICE, input.toString());
+            return checkedPlan(answer, available, selected.sources());
+        } catch (QuoteAiClient.AiFailed failed) {
+            throw refusal(409, "Het advies kon niet worden gemaakt. Je kunt zelf dossierpunten kiezen.");
+        }
+    }
+
+    static Plan checkedPlan(Plan answer, List<QuoteAiFacts.Fact> available, List<QuoteAiContext.Source> sources) {
+        if (answer == null || answer.summary() == null || answer.summary().isBlank() || answer.picks() == null) {
+            throw new QuoteAiClient.AiFailed();
+        }
+        List<Pick> picks = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (Pick pick : answer.picks()) {
+            if (pick == null || pick.why() == null || pick.why().isBlank() || !seen.add(pick.factKey())
+                    || available.stream().noneMatch(fact -> fact.action() == null && fact.key().equals(pick.factKey()))) continue;
+            String source = sources.stream().anyMatch(row -> row.key().equals(pick.sourceKey())) ? pick.sourceKey() : "";
+            picks.add(new Pick(pick.factKey(), line(pick.why(), 220), source));
+            if (picks.size() == 4) break;
+        }
+        if (picks.isEmpty()) throw new QuoteAiClient.AiFailed();
+        return new Plan(line(answer.summary(), 460), List.copyOf(picks), line(answer.check(), 320));
+    }
+
+    private static String line(String value, int max) {
+        if (value == null) return "";
+        String clean = value.replaceAll("\\s+", " ").strip();
+        return clean.length() <= max ? clean : clean.substring(0, clean.offsetByCodePoints(0,
+                Math.min(max - 1, clean.codePointCount(0, clean.length())))).strip() + "…";
+    }
 
     /** The text to put in the box, the language it is in, the keys of the facts it was written from, the model. */
     public record Written(String text, String language, List<String> facts, String model) {}
@@ -101,18 +157,22 @@ public class QuoteAiService {
         List<QuoteAiFacts.Fact> chosen = view.facts().stream().filter(fact -> wanted.contains(fact.key())).toList();
         if (chosen.isEmpty()) throw refusal(400, NO_FACTS);
 
+        var selected = context.resolve(orderId, request.context(), view.to());
+        if (request.context() != null && chosen.size() != wanted.size()) throw refusal(409, QuoteAiContext.STALE);
         refuseAboveCaps();
         String tag = QuoteAiPrompts.tag();
         String user = QuoteAiPrompts.user(tag, language, chosen, wish);
-        if (PROMPT.isDebugEnabled()) PROMPT.debugf("Quote AI prompt for %d:\n%s", orderId, user);
+        if (request.context() != null) user += QuoteAiPrompts.history(tag, selected);
         LOG.infof("Quote AI: %d fact(s) for %d into %s: %s%s", chosen.size(), orderId, language.code(),
                 String.join(", ", chosen.stream().map(QuoteAiFacts.Fact::key).toList()), wish.isEmpty() ? "" : ", with a wish");
         QuoteAiClient.Reply reply;
         try {
-            reply = claude.write(orderId, QuoteAiPrompts.SYSTEM, user);
+            reply = claude.write(orderId, request.context() == null ? QuoteAiPrompts.SYSTEM
+                    : QuoteAiPrompts.SYSTEM + "\n" + QuoteAiPrompts.HISTORY, user);
         } catch (QuoteAiClient.AiFailed failed) {
             throw refusal(409, FAILED);
         }
+        if (reply.text().strip().length() > MAX_TEXT) throw refusal(409, "Het bericht is te lang. Kies een kortere stijl.");
         String text = cleaned(reply.text());
         if (text.isEmpty()) throw refusal(409, FAILED);
         List<String> strange = strangeFigures(text, chosen);
@@ -148,7 +208,8 @@ public class QuoteAiService {
         Set<String> known = new LinkedHashSet<>();
         known.add("1");
         for (QuoteAiFacts.Fact fact : chosen) {
-            if (fact.claude() == null) continue;
+            // A free-text website request is a question, not proof of a quantity, price or due date.
+            if (fact.claude() == null || "request-note".equals(fact.key())) continue;
             Matcher matcher = FIGURE.matcher(fact.claude());
             while (matcher.find()) {
                 known.add(whole(matcher.group()));

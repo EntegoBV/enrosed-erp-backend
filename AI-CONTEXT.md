@@ -3,6 +3,13 @@
 Handover document for any AI assistant (or human) continuing this codebase.
 Read this first; the git log tells the same story in finer grain.
 
+## Quotation writing and incoming mail (2026-12-21)
+
+- The staff-only quote writer offers short history excerpts at GET /api/quote-send-ai/{id}/context. Earlier documents belong to the same customer. Mail must be in a visible conversation, addressed to or from a uniquely linked contact. The client can select up to eight background keys. Advice and writing resolve the selected keys again for the current staff member. Opening the sheet does not call the model.
+- POST /api/quote-send-ai/{id}/advice compares eligible quote points with the selected background. Only valid point keys reach the picker. Advice cannot trigger a login or a send. The optional context on /message carries source keys, the quote stamp, goal and voice. Only current ERP facts count as numeric evidence. The Dutch review and prior messages never become extraMessage.
+- POST /api/inbox/ai/fields reads one verified quote or a single linked addressee, without a model call. It exposes a bounded set of labelled values and field types. No draft text is needed. The clients apply the selected values locally.
+- GET /api/inbox/push/recent sets a silent server-time baseline on first use. Later reads return identifiers for recent eligible unread mail, scoped to visible mailboxes, assignments and hidden senders. Mail web push can omit the sender and message snippet per device. No schema or key changes.
+
 ## What this is
 
 Internal sales & sourcing ERP for **Enrosed BV**, a Belgian wholesaler of
