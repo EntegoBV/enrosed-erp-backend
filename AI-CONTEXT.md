@@ -6981,3 +6981,7 @@ GET and POST /api/company-research/CUSTOMER/{id}/sources, DELETE .../sources/{so
 public references for that customer and identity, independently of refresh and history. No server fetch of those
 URLs and no model access to staff comments. Reference changes are audited and removed with the customer.
 The additive customer-research-sources-postgresql.sql migration describes the new table and index.
+
+A staff-supplied office on a NUMBER reference can also return officeProposal when all address
+components parse in the customer's VAT country. This read-only property is never part of the automatic
+suggestion. Both office choices require the currently checked VIES holder and explicit review.

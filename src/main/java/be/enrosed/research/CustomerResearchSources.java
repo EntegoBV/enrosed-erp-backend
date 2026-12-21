@@ -46,12 +46,13 @@ public class CustomerResearchSources implements CustomerDeletionListener {
     public record Input(String company, String number, String scope, String url, String activity, String classification,
                         LocalDate registered, String legalForm, String office, String note) {}
     public record Source(long id, Instant checkedAt, String scope, String source, String url, String activity,
-                         String classification, LocalDate registered, String legalForm, String office, String note) {}
+                         String classification, LocalDate registered, String legalForm, String office, String note,
+                         CompanyResearch.Suggestion officeProposal) {}
 
     @GET
     @Transactional
     public Response all(@PathParam("customerId") long id) {
-        return result(rows(id, identity(customer(id, false)).customerKey(id)));
+        return result(rows(id, identity(customer(id, false))));
     }
 
     @POST
@@ -74,7 +75,7 @@ public class CustomerResearchSources implements CustomerDeletionListener {
         if (input.registered() != null && (input.registered().isAfter(LocalDate.now()) || input.registered().getYear() < 1500))
             throw new BusinessRuleException("Controleer de datum van inschrijving.");
         String key = basis.customerKey(id);
-        var sources = rows(id, key);
+        var sources = rows(id, basis);
         if (sources.size() >= 12) throw new BusinessRuleException("Er zijn al twaalf bronnen. Verwijder eerst een oude bron.");
         String url = input.url().strip();
         String host = publicHost(url);
@@ -85,7 +86,7 @@ public class CustomerResearchSources implements CustomerDeletionListener {
         row.checkedAt = Instant.now();
         var entry = new Source(0, row.checkedAt, input.scope(), host, url, field(input.activity(), 300),
                 field(input.classification(), 64), input.registered(), field(input.legalForm(), 80),
-                field(input.office(), 200), field(input.note(), 500));
+                field(input.office(), 200), field(input.note(), 500), null);
         if ((holder || "COMPANY".equals(input.scope())) && entry.activity() == null && entry.note() == null
                 && entry.classification() == null && entry.registered() == null && entry.office() == null && entry.legalForm() == null)
             throw new BusinessRuleException("Vul bij de bron minstens één bedrijfsgegeven in.");
@@ -94,7 +95,7 @@ public class CustomerResearchSources implements CustomerDeletionListener {
         row.persistAndFlush();
         activity.record(ActivityLogService.ACTION_UPDATED, "CUSTOMER", Long.toString(id), customer.company,
                 "Bron aan bedrijfscheck toegevoegd (" + host + ")");
-        return result(rows(id, key));
+        return result(rows(id, basis));
     }
 
     @DELETE
@@ -102,12 +103,13 @@ public class CustomerResearchSources implements CustomerDeletionListener {
     @Transactional
     public Response remove(@PathParam("customerId") long id, @PathParam("sourceId") long sourceId) {
         var customer = customer(id, true);
-        String key = identity(customer).customerKey(id);
+        var basis = identity(customer);
+        String key = basis.customerKey(id);
         long removed = CustomerResearchSource.delete("id = ?1 and customerId = ?2 and identityKey = ?3", sourceId, id, key);
         if (removed != 1) throw new NotFoundException();
         activity.record(ActivityLogService.ACTION_UPDATED, "CUSTOMER", Long.toString(id), customer.company,
                 "Aanvullende bron uit de bedrijfscheck verwijderd");
-        return result(rows(id, key));
+        return result(rows(id, basis));
     }
 
     @Override public void beforeDelete(long customerId) {
@@ -146,13 +148,23 @@ public class CustomerResearchSources implements CustomerDeletionListener {
         return value;
     }
 
-    private List<Source> rows(long id, String key) {
+    /** Only split an explicitly reviewed VAT office. Never infer a name, country or VAT from a directory. */
+    private static CompanyResearch.Suggestion address(CompanyInput basis, Source record, Instant date) {
+        if (!"NUMBER".equals(record.scope()) || record.office() == null || basis.vat().problem() != null
+                || basis.vat().countryMismatch() || basis.country().isEmpty()) return null;
+        Address office = Address.parse(basis.country(), record.office(), null);
+        return office == null ? null : new CompanyResearch.Suggestion(null, null, basis.country(),
+                office.street(), office.postalCode(), office.city(), record.source(), record.url(), date, false, null);
+    }
+
+    private List<Source> rows(long id, CompanyInput basis) {
+        String key = basis.customerKey(id);
         return CustomerResearchSource.<CustomerResearchSource>find(
                 "customerId = ?1 and identityKey = ?2 order by id desc", id, key).page(0, 12).list().stream().map(row -> {
             try {
                 Source data = json.readValue(row.sourceData, Source.class);
                 return new Source(row.id, row.checkedAt, data.scope(), data.source(), data.url(), data.activity(),
-                        data.classification(), data.registered(), data.legalForm(), data.office(), data.note());
+                        data.classification(), data.registered(), data.legalForm(), data.office(), data.note(), address(basis, data, row.checkedAt));
             } catch (JsonProcessingException invalid) { throw new IllegalStateException(invalid); }
         }).toList();
     }
