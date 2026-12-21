@@ -1412,9 +1412,7 @@ public class ProductService {
     }
 
     public Photo photo(long productId, long photoId) {
-        return get(productId).photos().stream()
-                .filter(photo -> photo.id() != null && photo.id() == photoId)
-                .findFirst()
+        return products.findPhoto(productId, photoId)
                 .orElseThrow(() -> new NotFoundException("Foto", photoId));
     }
 

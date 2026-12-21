@@ -82,7 +82,10 @@ public class WebsiteCatalogRevisionService {
                 .forEach(category -> category(out, category));
         List<ProductFamilyEntity> familyRows = families.listAll().stream()
                 .sorted(Comparator.comparing(family -> safe(family.familyKey))).toList();
-        for (ProductFamilyEntity family : familyRows) family(out, family);
+        // Preserve the per-family database sort used by the public revision, in one member read.
+        var byFamily = products.list("familyId is not null order by familyId, variantPosition, canonicalVariantKey, sku")
+                .stream().collect(java.util.stream.Collectors.groupingBy(product -> product.familyId));
+        for (ProductFamilyEntity family : familyRows) family(out, family, byFamily.getOrDefault(family.id, List.of()));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(out.toString().getBytes(StandardCharsets.UTF_8)));
@@ -115,7 +118,7 @@ public class WebsiteCatalogRevisionService {
         }
     }
 
-    private void family(StringBuilder out, ProductFamilyEntity family) {
+    private void family(StringBuilder out, ProductFamilyEntity family, List<ProductEntity> members) {
         add(out, "family"); add(out, family.id); add(out, family.familyKey); add(out, family.publicHandle);
         add(out, family.active); add(out, family.websiteStatus); add(out, family.orderAppStatus);
         add(out, family.catalogueStatus); add(out, family.categoryKey); add(out, family.categoryPosition);
@@ -163,8 +166,6 @@ public class WebsiteCatalogRevisionService {
                     add(out, item.piecesPerPackage); add(out, item.weightValue);
                     add(out, item.weightUnit); add(out, item.productId);
                 });
-        List<ProductEntity> members = products.list(
-                "familyId = ?1 order by variantPosition, canonicalVariantKey, sku", family.id);
         List<ProductFamilyPhotoEntity> websiteImages =
                 publicPhotos.images(family, members, CatalogChannel.WEBSITE);
         /* Both values: a new choice and an automatic pick that moved each change the quote page. */

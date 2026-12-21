@@ -77,6 +77,18 @@ public class ProductFamilyDtoFactory {
         }).toList();
     }
 
+    /** Same publication rules as fromAll. Stop at the first failing check for each active family. */
+    long countActiveWithIssues(java.util.List<ProductFamilyEntity> active) {
+        if (active.isEmpty()) return 0;
+        var members = grouped(products.list("familyId is not null order by variantPosition, id"), member -> member.familyId);
+        var lookups = localization == null ? null : localization.lookups();
+        return active.stream().filter(family -> {
+            var own = members.getOrDefault(family.id, java.util.List.of());
+            return !ProductFamilyDto.publicationIssues(family, own, json).isEmpty()
+                    || (lookups != null && !localization.issues(family, own, lookups).isEmpty());
+        }).count();
+    }
+
     private static <K, T> java.util.Map<K, java.util.List<T>> grouped(java.util.List<T> rows, java.util.function.Function<T, K> key) {
         java.util.Map<K, java.util.List<T>> map = new java.util.HashMap<>();
         for (T row : rows) map.computeIfAbsent(key.apply(row), k -> new java.util.ArrayList<>()).add(row);

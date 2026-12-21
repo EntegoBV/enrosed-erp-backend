@@ -2,6 +2,7 @@ package be.enrosed.catalog.adapter.out.persistence;
 
 import be.enrosed.catalog.application.port.out.ProductRepository;
 import be.enrosed.catalog.application.CategoryPublicKey;
+import be.enrosed.catalog.domain.Photo;
 import be.enrosed.catalog.domain.Product;
 import be.enrosed.catalog.domain.PurchaseMirror;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -46,6 +47,15 @@ public class PanacheProductRepository implements ProductRepository {
     @Override
     public Optional<Product> findById(long id) {
         return Optional.ofNullable(dao.findById(id)).map(CatalogMapper::toDomain);
+    }
+
+    @Override
+    public Optional<Photo> findPhoto(long productId, long photoId) {
+        return entityManager.createQuery(
+                        "select f from ProductPhotoEntity f where f.id = :photo and f.product.id = :product",
+                        ProductPhotoEntity.class)
+                .setParameter("photo", photoId).setParameter("product", productId)
+                .getResultList().stream().findFirst().map(CatalogMapper::toDomain);
     }
 
     @Override

@@ -61,6 +61,33 @@ public class PhotoDeliveryService {
                 rendition.contentType());
     }
 
+    /** Small cells only. Prefer the already oriented 480px copy over decoding the upload again.
+     * Acquire the decode permit only after render returns, so this never waits on its own permit. */
+    public PhotoRenditionService.Rendition thumbnail(Source source) {
+        String key = source.key() + ':' + source.sizeBytes() + ":thumb:224:85";
+        var existing = cached(key);
+        if (existing != null) return existing;
+        var small = render(source, "small", null, null);
+        if (small.width() <= 224 || small.reuseReason() == PhotoRenditionService.ReuseReason.ANIMATED
+                || small.reuseReason() == PhotoRenditionService.ReuseReason.FRAME_COUNT_UNKNOWN) return small;
+        try {
+            decodes.acquire();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Fotoversie kon niet worden gemaakt", interrupted);
+        }
+        try {
+            existing = cached(key);
+            if (existing != null) return existing;
+            var input = new PhotoUploadPolicy.ValidatedPhoto(small.filename(), small.contentType(), small.bytes());
+            return remember(key, renditions.upright(input, 224));
+        } catch (PhotoUploadPolicy.InvalidPhotoException unusable) {
+            return small;
+        } finally {
+            decodes.release();
+        }
+    }
+
     /** Serves from memory or the stored copy; only a real decode waits for one of the two decode slots. */
     public PhotoRenditionService.Rendition render(
             Source source, String profile, Integer requestedWidth, Integer requestedQuality) {

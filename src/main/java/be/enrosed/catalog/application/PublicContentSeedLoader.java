@@ -329,14 +329,43 @@ public class PublicContentSeedLoader {
     public record SeedResult(
             int retiredKeys, int seededValues, CatalogContentBackfillService.Result backfill) {}
 
+    /**
+     * Lock the same identity rows as the editor before reading their text. Separate the parent locks from
+     * the collection fetch: PostgreSQL cannot lock the nullable side of a left join, and per-key refreshes
+     * otherwise issue thousands of statements on an unchanged start. The caller holds CatalogMutationLock.
+     */
+    private Map<ContentScope, Map<String, ContentTranslationEntity>> lockedCopy(List<Seed> requested) {
+        Map<ContentScope, Map<String, ContentTranslationEntity>> rows = new EnumMap<>(ContentScope.class);
+        Map<Long, Long> versions = new HashMap<>();
+        for (ContentScope scope : ContentScope.values()) {
+            List<String> keys = requested.stream().filter(seed -> seed.scope() == scope).map(Seed::key).toList();
+            rows.put(scope, new HashMap<>());
+            if (keys.isEmpty()) continue;
+            var locked = entityManager.unwrap(org.hibernate.Session.class).createNativeQuery("""
+                    select id, revision from content_translation
+                    where scope = ?1 and copy_key in (?2) order by id for update
+                    """, Object[].class).setParameter(1, scope.name()).setParameterList(2, keys).getResultList();
+            for (Object[] row : locked) versions.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+        }
+        if (versions.isEmpty()) return rows;
+        var groups = entityManager.createQuery("""
+                select c from ContentTranslationEntity c left join fetch c.texts where c.id in :ids
+                """, ContentTranslationEntity.class).setParameter("ids", versions.keySet()).getResultList();
+        for (var group : groups) {
+            // A prior website revision read in this transaction may predate an editor's committed change.
+            if (group.revision != versions.get(group.id)) entityManager.refresh(group, LockModeType.PESSIMISTIC_WRITE);
+            rows.get(group.scope).put(group.key, group);
+        }
+        return rows;
+    }
+
     private int seedPublicCopy() {
         int inserted = 0;
-        for (Seed seed : seeds()) {
-            ContentTranslationEntity existing = content.find(
-                    "scope = ?1 and key = ?2", seed.scope(), seed.key())
-                    .withLock(LockModeType.PESSIMISTIC_WRITE).firstResult();
+        var requested = seeds();
+        var rows = lockedCopy(requested);
+        for (Seed seed : requested) {
+            ContentTranslationEntity existing = rows.get(seed.scope()).get(seed.key());
             if (existing != null) {
-                entityManager.refresh(existing, LockModeType.PESSIMISTIC_WRITE);
                 boolean changed = false;
                 if (!existing.system) {
                     existing.system = true;

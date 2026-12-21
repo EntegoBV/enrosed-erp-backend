@@ -438,10 +438,13 @@ public class ProductResource {
     public Response photoRendition(@PathParam("id") long id, @PathParam("photoId") long photoId,
                                   @PathParam("profile") String profile,
                                   @QueryParam("width") Integer width, @QueryParam("quality") Integer quality,
+                                  @QueryParam("thumbnail") boolean thumbnail,
                                   @HeaderParam("If-None-Match") String ifNoneMatch) {
         Photo photo = products.photo(id, photoId);
         if ("original".equals(profile) || "large".equals(profile)) return viewPhoto(id, photoId);
-        var rendition = photoDelivery.render(photoSource(photo), profile, width, quality);
+        var rendition = thumbnail && "small".equals(profile)
+                ? photoDelivery.thumbnail(photoSource(photo))
+                : photoDelivery.render(photoSource(photo), profile, width, quality);
         String etag = "\"" + rendition.sha256() + "\"";
         /* The browser's copy is still this one: no body (2026-12-15). */
         if (be.enrosed.shared.http.EntityTags.matches(ifNoneMatch, etag)) {

@@ -18,12 +18,16 @@ final class CatalogMapper {
 
     private CatalogMapper() {}
 
+    static Photo toDomain(ProductPhotoEntity photo) {
+        return new Photo(photo.id, photo.storageKey, photo.originalFilename,
+                photo.contentType, photo.sizeBytes, photo.widthPx, photo.heightPx,
+                photo.position, photo.familyPhotoId, leadRoles(photo.leadRoles));
+    }
+
     static Product toDomain(ProductEntity entity) {
         List<Photo> photos = new ArrayList<>();
         for (ProductPhotoEntity photo : entity.photos) {
-            photos.add(new Photo(photo.id, photo.storageKey, photo.originalFilename,
-                    photo.contentType, photo.sizeBytes, photo.widthPx, photo.heightPx,
-                    photo.position, photo.familyPhotoId, leadRoles(photo.leadRoles)));
+            photos.add(toDomain(photo));
         }
         List<ProductText> texts = new ArrayList<>();
         for (ProductTextEntity text : entity.texts) {

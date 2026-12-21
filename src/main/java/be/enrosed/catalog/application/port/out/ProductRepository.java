@@ -1,5 +1,6 @@
 package be.enrosed.catalog.application.port.out;
 
+import be.enrosed.catalog.domain.Photo;
 import be.enrosed.catalog.domain.Product;
 import be.enrosed.catalog.domain.PurchaseMirror;
 
@@ -33,6 +34,12 @@ public interface ProductRepository {
                 .toList();
     }
     Optional<Product> findById(long id);
+
+    /** Match both identifiers. Image requests never need a product's other photos or translations. */
+    default Optional<Photo> findPhoto(long productId, long photoId) {
+        return findById(productId).stream().flatMap(product -> product.photos().stream())
+                .filter(photo -> photo.id() != null && photo.id() == photoId).findFirst();
+    }
 
     /** The products with these ids that exist; empty ids give an empty list. */
     default List<Product> findAllById(Collection<Long> ids) {
