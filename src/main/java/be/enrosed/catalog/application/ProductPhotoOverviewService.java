@@ -130,6 +130,7 @@ public class ProductPhotoOverviewService {
 
         Map<CatalogChannel, Set<Long>> publicIds = new EnumMap<>(CatalogChannel.class);
         List<ProductFamilyPhotoEntity> catalogueImages = List.of();
+        List<ProductFamilyPhotoEntity> orderAppImages = List.of();
         List<ProductFamilyPhotoEntity> websiteImages = family == null
                 ? List.of() : publicPhotos.images(family, members, CatalogChannel.WEBSITE);
         for (CatalogChannel channel : CatalogChannel.values()) {
@@ -138,10 +139,15 @@ public class ProductPhotoOverviewService {
                     : publicPhotos.images(family, members, channel);
             publicIds.put(channel, images.stream().map(image -> image.id).collect(Collectors.toSet()));
             if (channel == CatalogChannel.CATALOGUE) catalogueImages = images;
+            if (channel == CatalogChannel.ORDER_APP) orderAppImages = images;
         }
 
         Map<Role, RoleChoiceDto> roles = new EnumMap<>(Role.class);
         put(roles, Role.MAIN, main(product));
+        ProductPhotoEntity orderLead = leadRow(product, PhotoRole.ORDER_APP);
+        if (orderLead != null) {
+            put(roles, Role.ORDER_APP, new RoleChoiceDto(PhotoKey.ofRow(orderLead).value(), true));
+        }
         Long quote = null;
         List<CataloguePhotoChoices.Choice> availableChoices = List.of();
         if (family != null) {
@@ -178,7 +184,7 @@ public class ProductPhotoOverviewService {
 
         Places resolved = new Places(product, family, members, websiteImages, catalogueImages,
                 availableChoices, quote);
-        PlacesDto places = resolved.all();
+        PlacesDto places = resolved.all(orderAppImages);
         /* The public feed drops a series without a photo and one without a colour to sell. */
         boolean seriesLive = family != null && family.active
                 && family.websiteStatus == be.enrosed.catalog.domain.PublicationState.PUBLISHED
@@ -291,6 +297,9 @@ public class ProductPhotoOverviewService {
         if (leads(row, PhotoRole.WEBSITE)) {
             chosen.add(new ChosenForDto(owner.id, shortLabel(owner, members), Role.MAIN));
         }
+        if (leads(row, PhotoRole.ORDER_APP)) {
+            chosen.add(new ChosenForDto(owner.id, shortLabel(owner, members), Role.ORDER_APP));
+        }
         if (leads(row, PhotoRole.CATALOGUE)) {
             chosen.add(new ChosenForDto(owner.id, shortLabel(owner, members), Role.CATALOGUE_VARIANT));
         }
@@ -307,7 +316,7 @@ public class ProductPhotoOverviewService {
         Set<String> named = new LinkedHashSet<>();
         for (PlaceDto place : List.of(places.websiteColour(), places.websiteOpening(), places.documents(),
                 places.websiteQuote(), places.catalogueColour(), places.catalogueDetail(),
-                places.catalogueOverview(), places.catalogueCompactRow())) {
+                places.catalogueOverview(), places.catalogueCompactRow(), places.orderApp())) {
             Stream.of(place.shownKey(), place.chosenKey())
                     .filter(key -> key != null && !listed.contains(key)).forEach(named::add);
         }
@@ -378,31 +387,34 @@ public class ProductPhotoOverviewService {
                     selection.stream().map(Places::variant).toList(), 1, this::usable);
         }
 
-        PlacesDto all() {
-            return new PlacesDto(websiteColour(), websiteOpening(), documents(), websiteQuote(),
-                    catalogueColour(), catalogueDetail(), catalogueOverview(), catalogueCompactRow());
+        PlacesDto all(List<ProductFamilyPhotoEntity> orderAppImages) {
+            return new PlacesDto(channelColour(websiteImages, CatalogChannel.WEBSITE), websiteOpening(),
+                    documents(), websiteQuote(), catalogueColour(), catalogueDetail(), catalogueOverview(),
+                    catalogueCompactRow(), channelColour(orderAppImages, CatalogChannel.ORDER_APP));
         }
 
         boolean inSelection() {
             return selection.stream().anyMatch(member -> Objects.equals(member.id, product.id));
         }
 
-        private PlaceDto websiteColour() {
-            ProductPhotoEntity lead = leadRow(product, PhotoRole.WEBSITE);
+        private PlaceDto channelColour(List<ProductFamilyPhotoEntity> images, CatalogChannel channel) {
+            boolean orderApp = channel == CatalogChannel.ORDER_APP;
+            Role role = orderApp ? Role.ORDER_APP : Role.MAIN;
+            ProductPhotoEntity lead = leadRow(product, orderApp ? PhotoRole.ORDER_APP : PhotoRole.WEBSITE);
             Long chosen = signed(lead);
             if (family == null) {
-                return place(null, chosen, PlaceReason.NO_SERIES, Role.MAIN, PlaceScope.COLOUR, null);
+                return place(null, chosen, PlaceReason.NO_SERIES, role, PlaceScope.COLOUR, null);
             }
             if (!product.active || product.demo) {
-                return place(null, chosen, PlaceReason.COLOUR_NOT_ACTIVE, Role.MAIN, PlaceScope.COLOUR, null);
+                return place(null, chosen, PlaceReason.COLOUR_NOT_ACTIVE, role, PlaceScope.COLOUR, null);
             }
-            ProductFamilyPhotoEntity primary = publicPhotos.primary(
-                    websiteImages, product, members, CatalogChannel.WEBSITE);
+            ProductFamilyPhotoEntity primary = publicPhotos.primary(images, product, members, channel);
             PlaceReason reason;
             if (chosen != null) {
                 ProductFamilyPhotoEntity source = seriesPhoto(lead.familyPhotoId);
-                reason = source != null && !publication.isSelectedFor(source, CatalogChannel.WEBSITE)
-                        ? PlaceReason.NOT_PUBLISHED_FOR_WEBSITE : PlaceReason.NOT_PUBLISHABLE;
+                reason = source != null && !publication.isSelectedFor(source, channel)
+                        ? (orderApp ? PlaceReason.NOT_PUBLISHED_FOR_ORDER_APP : PlaceReason.NOT_PUBLISHED_FOR_WEBSITE)
+                        : PlaceReason.NOT_PUBLISHABLE;
             } else if (primary == null) {
                 reason = PlaceReason.NO_PHOTO;
             } else if (primary.id < 0) {
@@ -412,7 +424,7 @@ public class ProductPhotoOverviewService {
                         ? PlaceReason.OWN_COLOUR_SERIES_PHOTO : PlaceReason.ALL_COLOURS_SERIES_PHOTO;
             }
             Long shown = primary == null ? null : primary.id;
-            return place(shown, chosen, reason, Role.MAIN, PlaceScope.COLOUR, colourOf(shown));
+            return place(shown, chosen, reason, role, PlaceScope.COLOUR, colourOf(shown));
         }
 
         /** The series order decides this photo; no colour's Hoofdfoto does. */

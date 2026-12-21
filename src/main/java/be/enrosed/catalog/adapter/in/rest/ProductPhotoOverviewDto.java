@@ -53,7 +53,7 @@ public record ProductPhotoOverviewDto(
     public enum Scope { THIS_VARIANT, ALL_VARIANTS, OTHER_VARIANT }
 
     /** DOCUMENTS: the photo quotes and invoices print for this colour, chosen by hand. */
-    public enum Role { MAIN, QUOTE, CATALOGUE_VARIANT, CATALOGUE_OVERVIEW, CATALOGUE_DETAIL, DOCUMENTS }
+    public enum Role { MAIN, QUOTE, CATALOGUE_VARIANT, CATALOGUE_OVERVIEW, CATALOGUE_DETAIL, DOCUMENTS, ORDER_APP }
 
     /** Why the website shows the photo: published series photo, own lead, or own fallback. */
     public enum WebsiteReason { PUBLISHED, LEAD, FALLBACK }
@@ -120,7 +120,7 @@ public record ProductPhotoOverviewDto(
         FIRST_COLOUR_WEBSITE_PHOTO, OWN_PHOTO_FIRST,
         THIS_COLOUR_LEAD, OTHER_COLOUR_LEAD_OVERRIDES, OWN_PHOTO_FILLER,
         SAME_AS_LARGE_PHOTO,
-        NOT_PUBLISHED_FOR_WEBSITE, NOT_PUBLISHED_FOR_CATALOGUE, NOT_PUBLISHABLE,
+        NOT_PUBLISHED_FOR_WEBSITE, NOT_PUBLISHED_FOR_CATALOGUE, NOT_PUBLISHED_FOR_ORDER_APP, NOT_PUBLISHABLE,
         ALL_COLOURS_PHOTO_NOT_USED_PER_COLOUR, SINGLE_COLOUR_SERIES,
         CHOICE_NOT_AVAILABLE, PHOTO_UNREADABLE,
         /** Documents only: the colour's catalogue choice, or its website choice, decides. */
@@ -159,7 +159,9 @@ public record ProductPhotoOverviewDto(
             /** Brochure: the thumbnail in the range table. */
             PlaceDto catalogueOverview,
             /** Compact catalogue: this colour's row picture. */
-            PlaceDto catalogueCompactRow) {}
+            PlaceDto catalogueCompactRow,
+            /** Variant primary in the ORDER_APP feed, independent of the website quote page. */
+            PlaceDto orderApp) {}
 
     public record OtherPhotoDto(String key, long productId, String variantLabel,
                                 String originalFilename, Integer widthPx, Integer heightPx,

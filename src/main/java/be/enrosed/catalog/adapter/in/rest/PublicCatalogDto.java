@@ -4,6 +4,7 @@ import be.enrosed.catalog.domain.Carton;
 import be.enrosed.catalog.domain.CatalogChannel;
 import be.enrosed.catalog.domain.Category;
 import be.enrosed.catalog.domain.Dimensions;
+import be.enrosed.catalog.domain.PhotoRole;
 import be.enrosed.catalog.domain.Product;
 import be.enrosed.shared.Language;
 
@@ -78,9 +79,16 @@ public record PublicCatalogDto(
     public static PublicProductDto product(
             Product product, Category category, Language language, String apiBaseUrl,
             String publicName) {
+        return product(product, category, language, apiBaseUrl, publicName, CatalogChannel.WEBSITE);
+    }
+
+    public static PublicProductDto product(
+            Product product, Category category, Language language, String apiBaseUrl,
+            String publicName, CatalogChannel channel) {
         String base = apiBaseUrl.endsWith("/") ? apiBaseUrl : apiBaseUrl + "/";
         // Direct callers have no family publication context. Never expose inherited images.
-        List<PhotoDto> photos = product.photosFor(be.enrosed.catalog.domain.PhotoRole.WEBSITE).stream()
+        PhotoRole role = channel == CatalogChannel.ORDER_APP ? PhotoRole.ORDER_APP : PhotoRole.WEBSITE;
+        List<PhotoDto> photos = product.photosFor(role).stream()
                 .filter(photo -> !photo.inherited())
                 .map(photo -> new PhotoDto(
                         photo.id(), photo.contentType(), photo.widthPx(), photo.heightPx(), photo.position(),

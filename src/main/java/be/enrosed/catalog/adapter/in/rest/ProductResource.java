@@ -13,6 +13,7 @@ import be.enrosed.catalog.application.ProductOverviewOrder;
 import be.enrosed.catalog.application.ProductVariantLinkService;
 import be.enrosed.catalog.application.ProductPhotoExport;
 import be.enrosed.catalog.application.ProductPhotoExportService;
+import be.enrosed.catalog.application.ProductPhotoCommandService;
 import be.enrosed.catalog.domain.Photo;
 import be.enrosed.shared.security.AdminIdentityProvider;
 import be.enrosed.shared.security.CurrentActor;
@@ -54,7 +55,7 @@ public class ProductResource {
     be.enrosed.catalog.application.ProductPhotoOverviewService photoOverviews;
 
     @Inject
-    be.enrosed.catalog.application.ProductPhotoCommandService photoCommands;
+    ProductPhotoCommandService photoCommands;
 
     @jakarta.inject.Inject
     jakarta.enterprise.inject.Instance<be.enrosed.catalog.application.ProductCostHistoryService> costHistory;
@@ -498,6 +499,18 @@ public class ProductResource {
     }
 
     public record PhotoPromoteRequest(String photoKey, ProductPhotoOverviewDto.Scope scope) {}
+
+    /** One explicit save for the places selected in the product photo chooser. */
+    public record PhotoChoicesRequest(Long familyId, List<ProductPhotoCommandService.Choice> choices) {}
+
+    @PUT
+    @Path("/{id}/photo-choices")
+    public ProductPhotoOverviewDto setPhotoChoices(@PathParam("id") long id, PhotoChoicesRequest request) {
+        if (request == null || request.familyId() == null) {
+            throw new BadRequestException("De reeks ontbreekt. Open de fotokeuze opnieuw.");
+        }
+        return photoCommands.setChoices(id, request.familyId(), request.choices());
+    }
 
     /** Moves an own photo into the product's series ("Zet in de reeks"), or clears a duplicate. */
     @POST

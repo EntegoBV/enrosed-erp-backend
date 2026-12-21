@@ -1394,6 +1394,7 @@ public class ProductService {
         Product saved = products.savePhotos(product.withPhotos(photos));
         String subject = switch (role) {
             case WEBSITE -> "Websitefoto";
+            case ORDER_APP -> "Foto voor de bestelapp";
             case CATALOGUE -> "Catalogusfoto";
             case DOCUMENT -> "Foto op offertes en facturen";
         };
@@ -1402,8 +1403,8 @@ public class ProductService {
                 ActivityChangeSet.create()
                         .privateValue("photo.lead." + role.name().toLowerCase(), "Foto", null, lead ? photoId : null)
                         .build());
-        /* No public feed reads the photo of quotes and invoices: the website has nothing to rebuild. */
-        if (role != PhotoRole.DOCUMENT) queueWebsite();
+        /* Choosing the order app image or a document photo does not alter the website. */
+        if (role == PhotoRole.WEBSITE || role == PhotoRole.CATALOGUE) queueWebsite();
         return saved;
     }
 

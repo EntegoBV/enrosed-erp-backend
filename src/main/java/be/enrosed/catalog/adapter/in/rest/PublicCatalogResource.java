@@ -161,7 +161,7 @@ public class PublicCatalogResource {
     private PublicCatalogDto.PublicProductDto publicProduct(
             Product product, Category category, Language language, CatalogChannel channel, String baseUrl) {
         if (product.familyId() == null) {
-            return PublicCatalogDto.product(product, category, language, baseUrl, publicName(product, language));
+            return PublicCatalogDto.product(product, category, language, baseUrl, publicName(product, language), channel);
         }
         ProductFamilyEntity family = families.findById(product.familyId());
         ProductEntity row = productRows.findById(product.id());

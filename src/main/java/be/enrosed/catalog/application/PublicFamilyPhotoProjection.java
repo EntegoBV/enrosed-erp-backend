@@ -106,8 +106,7 @@ public class PublicFamilyPhotoProjection {
     }
 
     private static boolean channelLead(ProductPhotoEntity photo, CatalogChannel channel) {
-        if (channel == CatalogChannel.ORDER_APP) return false;
-        String selectedRole = channel == CatalogChannel.CATALOGUE ? "CATALOGUE" : "WEBSITE";
+        String selectedRole = channel.name();
         return photo.leadRoles != null && Arrays.stream(photo.leadRoles.split(","))
                 .anyMatch(role -> selectedRole.equals(role.strip()));
     }

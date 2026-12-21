@@ -100,14 +100,63 @@ public class ProductPhotoCommandService {
         if (role == null) throw new BusinessRuleException("Kies waarvoor de foto gebruikt wordt");
         Locked locked = lock(productId);
         PhotoKey key = photoKey == null || photoKey.isBlank() ? null : PhotoKey.parse(photoKey);
+        assign(locked, role, key);
+        return overviews.overview(productId);
+    }
+
+    public record Choice(Role role, String photoKey, String expectedKey, boolean automatic) {}
+
+    /**
+     * Lock the family once and check the whole set before applying any choices. A stale
+     * tab must not overwrite edits made while this dialog was open. Uploads use the
+     * regular deduplicating family upload path and never imply a role change.
+     */
+    @Transactional
+    public ProductPhotoOverviewDto setChoices(long productId, long familyId, List<Choice> choices) {
+        if (choices == null || choices.isEmpty() || choices.size() > Role.values().length) {
+            throw new BusinessRuleException("Kies minstens één plaats voor de foto.");
+        }
+        Locked locked = lock(productId);
+        if (!Objects.equals(requireFamily(locked).id, familyId)) {
+            throw new BusinessRuleException("Dit product hoort nu bij een andere reeks. Open de fotokeuze opnieuw.");
+        }
+        var current = overviews.overview(productId).places();
+        Set<Role> seen = EnumSet.noneOf(Role.class);
+        for (Choice choice : choices) {
+            if (choice == null || choice.role() == null || !seen.add(choice.role())
+                    || choice.automatic() != (choice.photoKey() == null)) {
+                throw new BusinessRuleException("Kies per plaats één foto of de automatische keuze.");
+            }
+            var place = switch (choice.role()) {
+                case MAIN -> current.websiteColour();
+                case ORDER_APP -> current.orderApp();
+                case DOCUMENTS -> current.documents();
+                case CATALOGUE_VARIANT -> current.catalogueColour();
+                case CATALOGUE_DETAIL -> current.catalogueDetail();
+                case CATALOGUE_OVERVIEW -> current.catalogueOverview();
+                case QUOTE -> current.websiteQuote();
+            };
+            if (!Objects.equals(choice.expectedKey(), place.chosenKey())) {
+                throw new BusinessRuleException("De fotokeuze is intussen gewijzigd. Vernieuw de foto’s en kies opnieuw.");
+            }
+        }
+        // Establish the website gallery before checking the series order-page selection.
+        for (Choice choice : choices.stream().sorted(java.util.Comparator.comparingInt(
+                item -> item.role() == Role.MAIN ? 0 : 1)).toList()) {
+            assign(locked, choice.role(), choice.automatic() ? null : PhotoKey.parse(choice.photoKey()));
+        }
+        return overviews.overview(productId);
+    }
+
+    private void assign(Locked locked, Role role, PhotoKey key) {
         switch (role) {
             case MAIN -> setLead(locked, PhotoRole.WEBSITE, key);
+            case ORDER_APP -> setLead(locked, PhotoRole.ORDER_APP, key);
             case CATALOGUE_VARIANT -> setLead(locked, PhotoRole.CATALOGUE, key);
             case DOCUMENTS -> setLead(locked, PhotoRole.DOCUMENT, key);
             case QUOTE -> setQuote(locked, key);
             case CATALOGUE_OVERVIEW, CATALOGUE_DETAIL -> setCatalogueChoice(locked, role, key);
         }
-        return overviews.overview(productId);
     }
 
     /**
@@ -242,8 +291,13 @@ public class ProductPhotoCommandService {
                         + "Kies een foto van deze kleur of van alle kleuren.");
             }
             /* A quote or invoice prints any photo of the colour: that choice publishes nothing. */
-            boolean published = role != PhotoRole.DOCUMENT && publish(family, image, locked.members(),
-                    role == PhotoRole.WEBSITE ? CatalogChannel.WEBSITE : CatalogChannel.CATALOGUE);
+            CatalogChannel channel = switch (role) {
+                case WEBSITE -> CatalogChannel.WEBSITE;
+                case ORDER_APP -> CatalogChannel.ORDER_APP;
+                case CATALOGUE -> CatalogChannel.CATALOGUE;
+                case DOCUMENT -> null;
+            };
+            boolean published = channel != null && publish(family, image, locked.members(), channel);
             row = projectionRow(product, image.id);
             if (row == null) {
                 families.flush();
@@ -253,7 +307,7 @@ public class ProductPhotoCommandService {
             if (row == null) {
                 throw new BusinessRuleException("Deze reeksfoto staat nog niet bij dit product; laad opnieuw");
             }
-            if (published) queueWebsite();
+            if (published && channel != CatalogChannel.ORDER_APP) queueWebsite();
         }
         products.flush();
         productService.setPhotoLead(product.id, row.id, role, true);
