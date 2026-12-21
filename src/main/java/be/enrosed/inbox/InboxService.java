@@ -197,10 +197,7 @@ public class InboxService {
         if (!fell[0] && token(input).equals(known)) return null;
         long tasksDue = tasks.dueCount(me);
         List<Long> mine = boxes.stream().filter(box -> box.ownerUsername.equals(me)).map(box -> box.id).toList();
-        long open = count(ids, null, me, mine, openCondition(), today);
-        long waiting = count(ids, null, me, mine, waitingCondition(), today);
-        long openMine = count(ids, mineCondition(mine), me, mine, openCondition(), today);
-        long waitingMine = count(ids, mineCondition(mine), me, mine, waitingCondition(), today);
+        ThreadTotals totals = threadTotals(ids, me, mine, today);
         long reconnect = boxes.stream().filter(box -> InboxMailboxEntity.NEEDS_RECONNECT.equals(box.status)).count();
         boolean demoOnly = boxes.stream().allMatch(InboxMailboxEntity::isDemo);
         Instant lastSync = boxes.stream().map(box -> box.lastSyncAt).filter(java.util.Objects::nonNull)
@@ -213,7 +210,8 @@ public class InboxService {
         ChatSortDtos.CategoryCounts categories = categoryCounts(me, ids, sortMark, fell);
         OutboxDtos.SummarySend outboxPart = outboxSummary(me, fell);
         String changeToken = fell[0] ? token(input + PARTIAL) : token(input);
-        return new Summary(open, waiting, openMine, waitingMine, boxes.size(), reconnect, demoOnly, lastSync, changeToken,
+        return new Summary(totals.open(), totals.waiting(), totals.openMine(), totals.waitingMine(),
+                boxes.size(), reconnect, demoOnly, lastSync, changeToken,
                 staff, tasksDue, figures.unread(), figures.toAnswer(), figures.unreadNotices(), ai, capabilities,
                 outboxPart, new ChatFastDtos.SummaryFast(figures.dto(categories)));
     }
@@ -308,15 +306,23 @@ public class InboxService {
         }
     }
 
-    private long count(List<Long> ids, String extra, String me, List<Long> mine, String stateCondition, LocalDate today) {
-        String hql = "select count(t) from InboxThreadEntity t where t.mailboxId in :ids and t.kind = 'CONVERSATION' and "
-                + InboxThreadEntity.SHOWN + " and " + stateCondition + (extra == null ? "" : " and " + extra);
-        var query = em.createQuery(hql, Long.class).setParameter("ids", ids).setParameter("today", today);
-        if (extra != null) {
-            query.setParameter("me", me);
-            if (!mine.isEmpty()) query.setParameter("mine", mine);
-        }
-        return query.getSingleResult();
+    private record ThreadTotals(long open, long waiting, long openMine, long waitingMine) {}
+
+    /** Count the four views in one snapshot, reusing the list's visibility, due-date and assignment rules. */
+    private ThreadTotals threadTotals(List<Long> ids, String me, List<Long> mine, LocalDate today) {
+        String own = mineCondition(mine);
+        String hql = """
+                select count(case when %1$s then 1 end), count(case when %2$s then 1 end),
+                       count(case when %1$s and %3$s then 1 end), count(case when %2$s and %3$s then 1 end)
+                  from InboxThreadEntity t
+                 where t.mailboxId in :ids and t.kind = 'CONVERSATION' and %4$s
+                   and t.state in ('OPEN', 'WAITING')
+                """.formatted(openCondition(), waitingCondition(), own, InboxThreadEntity.SHOWN);
+        var query = em.createQuery(hql, Object[].class).setParameter("ids", ids)
+                .setParameter("today", today).setParameter("me", me);
+        if (!mine.isEmpty()) query.setParameter("mine", mine);
+        Object[] counts = query.getSingleResult();
+        return new ThreadTotals((Long) counts[0], (Long) counts[1], (Long) counts[2], (Long) counts[3]);
     }
 
     private static String openCondition() {

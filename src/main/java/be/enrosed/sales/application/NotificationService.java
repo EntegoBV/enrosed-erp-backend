@@ -138,9 +138,24 @@ public class NotificationService {
         /* The same answer as the sales list's "opnieuw versturen", from one read of the adopted proposals. */
         Map<Long, Instant> resendSince = QuoteService.awaitsResendSince(documents, revisions.findApproved());
 
+        var byId = new java.util.HashMap<Long, SalesOrder>();
+        var customerIds = new java.util.HashSet<Long>();
+        var requests = new ArrayList<Long>();
         for (SalesOrder order : documents) {
             if (order.isArchived() || closedQuoteIds.contains(order.id())) continue;
-            String who = customerName(order);
+            if (order.id() != null) byId.put(order.id(), order);
+            if (order.customerId() != null) customerIds.add(order.customerId());
+            if (order.id() != null && isWebsiteRequestAwaitingReview(order)
+                    && !webOrderRows.containsKey(order.id()) && !resendSince.containsKey(order.id())) {
+                requests.add(order.id());
+            }
+        }
+        var names = customers.companyNames(customerIds);
+        var created = events.findByOrders(requests, java.util.Set.of(QuoteEvent.Type.OPGEMAAKT));
+
+        for (SalesOrder order : documents) {
+            if (order.isArchived() || closedQuoteIds.contains(order.id())) continue;
+            String who = names.get(order.customerId());
             WebOrders.Row webOrder = order.id() == null || order.isClaimDocument() ? null : webOrderRows.get(order.id());
             /* One item per document: once we adopted the customer's change, the new version is
                what they wait for, whatever the website request or order read before. */
@@ -185,7 +200,7 @@ public class NotificationService {
                         order.id(), order.number(), who,
                         "Nieuwe websiteaanvraag",
                         "Controleer aantallen, prijzen, btw en levering en stuur daarna de offerte.",
-                        true, createdAt(order)));
+                        true, createdAt(order, created)));
             }
 
             if (order.status().isOpenForCustomer()
@@ -232,11 +247,10 @@ public class NotificationService {
 
         /* Proposals awaiting review: those live apart from the order status. */
         revisions.findPending().forEach(revision -> {
-            SalesOrder order = orders.findById(revision.salesOrderId()).orElse(null);
-            if (order == null || order.isClaimDocument() || order.isArchived()
-                    || closedQuoteIds.contains(order.id())) return;
+            SalesOrder order = byId.get(revision.salesOrderId());
+            if (order == null || order.isClaimDocument()) return;
             items.add(new Notification(Kind.VOORSTEL, order.id(), order.number(),
-                    customerName(order),
+                    names.get(order.customerId()),
                     "Wijziging voorgesteld",
                     revision.proposedBy() == null
                             ? "De klant stelt andere aantallen voor."
@@ -303,24 +317,13 @@ public class NotificationService {
                         .startsWith(SalesOrderService.WEBSITE_REQUEST_MARKER);
     }
 
-    private Instant createdAt(SalesOrder order) {
+    private static Instant createdAt(SalesOrder order, Map<Long, List<QuoteEvent>> created) {
         if (order.id() == null) return null;
-        return events.findByOrder(order.id()).stream()
+        return created.getOrDefault(order.id(), List.of()).stream()
                 .filter(event -> event.type() == QuoteEvent.Type.OPGEMAAKT)
                 .map(QuoteEvent::at)
                 .filter(java.util.Objects::nonNull)
                 .max(Comparator.naturalOrder())
                 .orElse(null);
-    }
-
-    private String customerName(SalesOrder order) {
-        if (order.customerId() == null) return null;
-        try {
-            return customers.get(order.customerId()).company();
-        } catch (RuntimeException e) {
-            /* Customer deleted in the meantime: the notification is still
-               useful, just without a name attached. */
-            return null;
-        }
     }
 }

@@ -80,6 +80,18 @@ public final class PanacheSalesRepositories {
             return found;
         }
 
+        /** The notification bell needs neither the rest of the customer card nor its contact history. */
+        @Override
+        public Map<Long, String> companyNames(java.util.Collection<Long> ids) {
+            Map<Long, String> names = new java.util.HashMap<>();
+            if (ids.isEmpty()) return names;
+            var rows = dao.getEntityManager().createQuery("select c.id, c.company from "
+                            + CustomerEntity.class.getName() + " c where c.id in :ids", Object[].class)
+                    .setParameter("ids", ids).getResultList();
+            for (var row : rows) names.put((Long) row[0], (String) row[1]);
+            return names;
+        }
+
         /** Every customer as findById gives it, the contact moments in the same order. */
         private Map<Long, Customer> byId() {
             Map<Long, List<CustomerTouchpointEntity>> moments = touchpoints.list("order by doneAt, id").stream()

@@ -73,6 +73,10 @@ public class CustomerService {
         return found;
     }
 
+    Map<Long, String> companyNames(java.util.Collection<Long> ids) {
+        return customers.companyNames(ids);
+    }
+
     /** The list as /api/customers answers it: each customer with its partner origin when a partner added it. */
     public List<CustomerView> listViews() {
         List<Customer> all = list();

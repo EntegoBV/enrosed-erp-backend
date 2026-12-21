@@ -18,6 +18,11 @@ public interface SalesRepositories {
             for (Long id : ids) if (id != null) findById(id).ifPresent(customer -> found.put(id, customer));
             return found;
         }
+        default Map<Long, String> companyNames(java.util.Collection<Long> ids) {
+            Map<Long, String> names = new java.util.HashMap<>();
+            findAllById(ids).forEach((id, customer) -> names.put(id, customer.company()));
+            return names;
+        }
         Customer save(Customer customer);
         void deleteById(long id);
     }
