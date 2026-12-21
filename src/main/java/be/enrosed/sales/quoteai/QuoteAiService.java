@@ -47,6 +47,12 @@ public class QuoteAiService {
     private static final Pattern MONEY = Pattern.compile("€|\\bEUR\\b|\\beuros?\\b|\\bευρώ\\b|\\bavro\\b|\\bzł\\b|\\bPLN\\b",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS);
 
+    // The ERP template owns links, addresses and payment details. Detect explicit destinations
+    // in the generated extra paragraph, including grouped IBANs and full-width punctuation.
+    private static final Pattern DESTINATION = Pattern.compile(
+            "@|\\b(?:https?\\s*:|www\\.|mailto:|tel:)|\\b[A-Z]{2}\\d{2}(?:[ -]?[A-Z0-9]){11,30}\\b",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CHARACTER_CLASS);
+
     static final String OFF = "Versturen met AI staat uit op deze server.";
     static final String FAILED = "De AI kon dit niet schrijven. Probeer het opnieuw.";
     static final String INVENTED = "Claude noemde iets dat niet in de feiten staat. Probeer het opnieuw.";
@@ -175,6 +181,10 @@ public class QuoteAiService {
         if (reply.text().strip().length() > MAX_TEXT) throw refusal(409, "Het bericht is te lang. Kies een kortere stijl.");
         String text = cleaned(reply.text());
         if (text.isEmpty()) throw refusal(409, FAILED);
+        String normalized = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC);
+        if (DESTINATION.matcher(normalized.replaceAll("\\p{Cf}", "")).find()) {
+            throw refusal(409, "De AI-tekst bevat een link of contact- of betaalgegevens. Controleer die zelf en schrijf de tekst opnieuw.");
+        }
         List<String> strange = strangeFigures(text, chosen);
         if (!strange.isEmpty()) {
             LOG.infof("Quote AI: the message for %d by %s named %d figure(s) that are not in the facts; not shown",

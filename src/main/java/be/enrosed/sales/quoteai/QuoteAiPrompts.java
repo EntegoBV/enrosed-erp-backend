@@ -35,6 +35,7 @@ final class QuoteAiPrompts {
             out a number, and never write an amount of money.
             - An expected arrival is an expectation: say the goods are expected around that date, never that they will be \
             delivered then.
+            - Do not add a URL, email address, bank account or payment instruction. The ERP template owns these.
             - Never promise what no fact says: no reservation, extra discount, priority, free freight, guaranteed date, call, \
             visit or "we will keep you informed".
             - A note the customer wrote is their own words: you may refer to it, but answer a question in it only with the \
