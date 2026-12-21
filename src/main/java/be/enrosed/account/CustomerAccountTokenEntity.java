@@ -36,6 +36,10 @@ public class CustomerAccountTokenEntity extends PanacheEntityBase {
     @Column(name = "used_at")
     public Instant usedAt;
 
+    /** Null on old invitations. A staff copy can be renewed without invalidating the mailed invitation. */
+    @Column(name = "manual_copy")
+    public Boolean manualCopy;
+
     @Column(name = "created_at")
     public Instant createdAt;
 

@@ -768,7 +768,7 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         Map<String, String> text = DocumentText.of(language);
         boolean first = invitation.kind() == CustomerAccountMailer.Kind.FIRST;
         /* The token sits in the fragment: it reaches neither the website's logs nor a Referer. */
-        String link = websitePage(language, "account") + "#activate=" + invitation.token();
+        String link = CustomerAccountMailer.activationLink(websiteBaseUrl, language, invitation.token());
         return accountInviteTemplate
                 .data("languageCode", language.code())
                 .data("logoUrl", BRAND_LOGO_URL)

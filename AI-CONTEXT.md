@@ -6949,3 +6949,14 @@ contains up to three dated Staatsblad publications with official PDF links and a
 invoice flag when explicitly listed. No names of directors or technical contacts are retained. The French
 Annuaire can supply the number of open establishments and the net margin. All added fields are optional for
 older snapshots. These additions use the existing registry responses without additional provider requests.
+
+## Staff copy of a website invitation (2026-12-21)
+
+The admin-only POST /api/customer-logins/copy-link expects customerId, the login email and accountId.
+Omit accountId only for an explicitly confirmed first grant to an unused address. A stale, moved or disabled
+login cannot be copied. POST /api/login-requests/{id}/approve-copy uses the normal approval transaction,
+including the mismatch decision, and returns request and copy. These endpoints never send mail. The older
+invitation commands keep their mail workflow. Both responses are no-store. Never log the body or persist a URL.
+The link uses the normal localized account page with a fragment. A manual copy expires after one hour and
+replaces an older copy. Copying preserves the mailed link. A new mail, redemption or withdrawal invalidates
+all earlier tokens. The nullable manual_copy column is documented in customer-link-copy-postgresql.sql.

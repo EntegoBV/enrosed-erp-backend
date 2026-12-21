@@ -63,5 +63,13 @@ public final class AccountDtos {
     /** A null e-mail means the customer's own address. */
     public record GrantRequest(Long customerId, String email) {}
 
+    /** An absent account id is an explicit first grant, never a request to reactivate an old login. */
+    public record CopyRequest(Long customerId, Long accountId, String email) {}
+
+    /** Only returned once by the dedicated no-store endpoint. */
+    public record LinkCopy(AccountView account, String url, Instant expiresAt) {
+        @Override public String toString() { return "LinkCopy[accountId=" + account.id() + "]"; }
+    }
+
     public record GrantResponse(AccountView account, Invitation invitation) {}
 }
