@@ -184,6 +184,7 @@ public class InboxChats {
 
     @Inject InboxService inbox;
     @Inject InboxDirectory directory;
+    @Inject InboxCcActivity ccActivity;
     @Inject ThreadStore store;
     @Inject InboxProviders providers;
     @Inject InboxMoments moments;
@@ -400,6 +401,11 @@ public class InboxChats {
      */
     private static String grouped(Map<String, Object> params, List<Long> boxes, List<String> kinds, String partyKind, Key key,
                                   String search, LocalDate today, boolean newest) {
+        return grouped(params, boxes, kinds, partyKind, key, search, today, newest, Map.of());
+    }
+
+    private static String grouped(Map<String, Object> params, List<Long> boxes, List<String> kinds, String partyKind, Key key,
+                                  String search, LocalDate today, boolean newest, Map<String, ChatDtos.CcActivity> copies) {
         params.put("boxes", boxes);
         params.put("kinds", kinds);
         params.put("today", today);
@@ -420,7 +426,7 @@ public class InboxChats {
         String copy = kinds.contains(InboxThreadEntity.INTERNAL) ? OWN_COPY : "0";
         return "select x.chat_k as chat_k,"
                 + " coalesce(max(case when x.copy_n = 0 then x.last_message_at end), max(x.last_message_at)) as last_at,"
-                + " max(case when x.rank_n = 1 then x.id end) as newest_id, count(*) as thread_n, sum(x.unread_n) as unread_n,"
+                + " max(case when x.rank_n = 1 then x.id end) as newest_id, count(x.id) as thread_n, sum(x.unread_n) as unread_n,"
                 + " max(case when x.starred = true then 1 else 0 end) as star_n,"
                 + " min(case when x.state = 'WAITING' then x.follow_up_on end) as remind_on,"
                 + " max(case when x.state = 'OPEN' or (x.state = 'WAITING' and x.follow_up_on <= :today) then 1 else 0 end) as open_n,"
@@ -432,7 +438,7 @@ public class InboxChats {
                 + " as rank_n, case when t.unread = true then (select count(*) from inbox_message m where m.thread_id = t.id"
                 + " and m.unread = true and m.direction = 'IN') else 0 end as unread_n, "
                 + (search == null ? "0" : "case when " + search + " then 1 else 0 end") + " as hit_n"
-                + " from inbox_thread t where " + where + ") x group by x.chat_k";
+                + " from inbox_thread t where " + where + InboxCcActivity.union(params, copies, partyKind) + ") x group by x.chat_k";
     }
 
     /* Package-visible since the fix round: GET /files narrows by the same kind of chat. */
@@ -505,7 +511,7 @@ public class InboxChats {
                 + " coalesce(sum(case when not " + ARCHIVED + " then 1 else 0 end), 0) as all_chats,"
                 + " coalesce(sum(case when g.star_n = 1 then 1 else 0 end), 0) as starred_chats,"
                 + " coalesce(sum(case when " + ARCHIVED + " then 1 else 0 end), 0) as archived_chats from ("
-                + grouped(params, boxes, PEOPLE, null, null, null, today, false)
+                + grouped(params, boxes, PEOPLE, null, null, null, today, false, ccActivity.latest(boxes))
                 + ") g left join inbox_chat c on c.chat_key = g.chat_k";
         Object[] row = (Object[]) query(sql, params).getSingleResult();
         /* A statement of its own: the grouping binds its kinds under one name. */
@@ -531,13 +537,14 @@ public class InboxChats {
 
     /** 2026-12-15: withHits, a sales list: each row also names the mail that asked (RowSort.hit). */
     private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope, boolean withHits) {
-        return rows(aggs, boxes, scope, withHits, null);
+        return rows(aggs, boxes, scope, withHits, null, Map.of());
     }
 
     /** 2026-12-15: view, the board a category list read already (null: read the rows' own). */
-    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope, boolean withHits, MailBoard.View view) {
+    private List<ChatRow> rows(List<Agg> aggs, List<Long> boxes, String scope, boolean withHits, MailBoard.View view,
+                               Map<String, ChatDtos.CcActivity> copies) {
+        if (aggs.isEmpty()) return List.of();
         List<Long> ids = aggs.stream().map(Agg::newestId).filter(Objects::nonNull).toList();
-        if (ids.isEmpty()) return List.of();
         /* Round 9 fix (EE-14): a Meldingen row of a chat that also has a conversation with people has the chat's kind
            and name, as the chat when it is opened (row(Key), canSend): a chat with people. Its scope stays the list it
            stands in (review R2/R3: the web's row menu and the rule's toAnswer go by it). The lists' aggregates know it
@@ -545,7 +552,9 @@ public class InboxChats {
         Set<String> people = new HashSet<>();
         if (SCOPE_NOTIFICATIONS.equals(scope)) for (Agg agg : aggs) if (agg.withPeople()) people.add(agg.key());
         Map<Long, InboxThreadEntity> newest = new HashMap<>();
-        for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", ids)) newest.put(thread.id, thread);
+        if (!ids.isEmpty()) {
+            for (InboxThreadEntity thread : InboxThreadEntity.<InboxThreadEntity>list("id in ?1", ids)) newest.put(thread.id, thread);
+        }
         Set<Long> summarised = summarised(newest.values());
         Map<Who, String> known = knownNames(newest.values(), boxes);
         Supplier<ThreadStore.Own> own = ownOnce();
@@ -555,9 +564,16 @@ public class InboxChats {
         List<ChatRow> rows = new ArrayList<>(aggs.size());
         for (Agg agg : aggs) {
             InboxThreadEntity thread = agg.newestId() == null ? null : newest.get(agg.newestId());
-            /* A conversation that went between the two reads (a sync removed it) simply is not shown. */
-            if (thread != null) rows.add(row(agg, thread, summarised.contains(thread.id), known, scope,
-                    people.contains(agg.key()), own, pending.get(agg.key()), sorts.getOrDefault(agg.key(), ChatSortDtos.RowSort.NONE)));
+            var copy = copies.get(agg.key());
+            /* A missing real thread disappeared between reads. A Cc-only row has no thread by design.
+               Its archive, pin and outbox state were already read with the rest of the page. */
+            if (thread != null) {
+                rows.add(row(agg, thread, summarised.contains(thread.id), known, scope, people.contains(agg.key()), own,
+                        pending.get(agg.key()), sorts.getOrDefault(agg.key(), ChatSortDtos.RowSort.NONE)).withCc(copy));
+            } else if (agg.newestId() == null && copy != null) {
+                rows.add(emptyRow(Key.parse(agg.key()), copy.orderAt(), agg.archived(), agg.pinnedAt() != null,
+                        pending.get(agg.key())).withCc(copy));
+            }
         }
         return rows;
     }
@@ -754,7 +770,7 @@ public class InboxChats {
                 newest.assignee == null ? null : names.displayNameFor(newest.assignee), language, newest.urgent,
                 topic(newest), scope, preview.text(), initials(name), hue(name), preview.kind(), pending,
                 new ChatFastDtos.RowFast(agg.changedAt() == null ? newest.updatedAt : agg.changedAt(), agg.pinnedAt() != null,
-                        scopeRule, agg.lastInboundAt() == null ? Instant.EPOCH : agg.lastInboundAt()), sort);
+                        scopeRule, agg.lastInboundAt() == null ? Instant.EPOCH : agg.lastInboundAt()), sort, null);
     }
 
     /** ChatRow.scopeRule: what someone chose for the sender of an address chat; null for a relation's chat. */
@@ -819,9 +835,10 @@ public class InboxChats {
         Agg people = one(key, boxes, PEOPLE, today);
         Agg others = one(key, boxes, NOTIFICATIONS, today);
         Agg shown = people == null ? others : others == null ? people : people.with(others);
-        if (shown == null) return emptyRow(key, boxes);
+        var copy = ccActivity.latest(boxes).get(key.text());
+        if (shown == null) return emptyRow(key, boxes, copy == null ? null : copy.orderAt()).withCc(copy);
         List<ChatRow> rows = rows(List.of(shown), boxes, people != null ? SCOPE_PEOPLE : SCOPE_NOTIFICATIONS);
-        return rows.isEmpty() ? emptyRow(key, boxes) : rows.get(0);
+        return (rows.isEmpty() ? emptyRow(key, boxes) : rows.get(0)).withCc(copy);
     }
 
     private Agg one(Key key, List<Long> boxes, List<String> kinds, LocalDate today) {
@@ -846,28 +863,31 @@ public class InboxChats {
     private ChatRow emptyRow(Key key, List<Long> boxes, Instant at) {
         Instant now = at == null ? Instant.now() : at;
         InboxChatEntity kept = InboxChatEntity.findById(key.text());
-        ChatFastDtos.RowFast fast = new ChatFastDtos.RowFast(now, kept != null && kept.pinnedAt != null, scopeRule(key.text()), null);
+        return emptyRow(key, now, kept != null && kept.archivedAt != null, kept != null && kept.pinnedAt != null,
+                pending(boxes, List.of(key.text())).get(key.text()));
+    }
+
+    private ChatRow emptyRow(Key key, Instant now, boolean archived, boolean pinned, OutboxDtos.RowSend pending) {
+        ChatFastDtos.RowFast fast = new ChatFastDtos.RowFast(now, pinned, scopeRule(key.text()), null);
         if (!key.party()) {
             String name = key.email().isEmpty() ? "(onbekend)" : key.email();
-            OutboxDtos.RowSend pending = pending(boxes, List.of(key.text())).get(key.text());
             ChatCleanDtos.RowPreview preview = rowPreview(null, null, null);
             return new ChatRow(key.text(), name, null, name, key.email(), InboxThreadEntity.CONVERSATION, now,
-                    InboxMessageEntity.OUT, "", "", null, 0, 0, false, false, false, false, null, null, null, null, false, null,
+                    InboxMessageEntity.OUT, "", "", null, 0, 0, false, archived, false, false, null, null, null, null, false, null,
                     SCOPE_PEOPLE, preview.text(), initials(name), hue(name), preview.kind(), pending, fast,
-                    ChatSortDtos.RowSort.NONE);
+                    ChatSortDtos.RowSort.NONE, null);
         }
         InboxDirectory.Party found = party(key);
         if (found == null) throw new NotFoundException("Deze relatie bestaat niet (meer).");
         String person = found.contact() == null || found.contact().isBlank() ? found.name() : found.contact().strip();
         InboxDirectory.Extra extra = directory.extra(found.key());
         String language = extra == null ? null : twoLetters(extra.language());
-        OutboxDtos.RowSend pending = pending(boxes, List.of(key.text())).get(key.text());
         ChatCleanDtos.RowPreview preview = rowPreview(null, null, language);
         return new ChatRow(key.text(), found.name(), new InboxDtos.Party(found.type(), found.id(), found.name()), person,
                 found.email() == null ? "" : found.email(), InboxThreadEntity.CONVERSATION, now, InboxMessageEntity.OUT,
-                "", "", null, 0, 0, false, false, false, false, null, null, null,
+                "", "", null, 0, 0, false, archived, false, false, null, null, null,
                 language, false, null, SCOPE_PEOPLE, preview.text(), initials(found.name()),
-                hue(found.name()), preview.kind(), pending, fast, ChatSortDtos.RowSort.NONE);
+                hue(found.name()), preview.kind(), pending, fast, ChatSortDtos.RowSort.NONE, null);
     }
 
     /* ---------------------------------------------------------------- the list */
@@ -998,8 +1018,10 @@ public class InboxChats {
             params.put("cursorAt", position.at());
             params.put("cursorKey", position.tie());
         }
+        Map<String, ChatDtos.CcActivity> copies = SCOPE_PEOPLE.equals(scope) && search == null && category == null
+                ? ccActivity.latest(boxes) : Map.of();
         String grouped = grouped(params, boxes, kinds, partyKind, null, search == null ? null : searchSql(search, inMails, params),
-                LocalDate.now(InboxService.ZONE), true);
+                LocalDate.now(InboxService.ZONE), true, copies);
         List<Agg> aggs = aggs(listSql(grouped, filters.toString()), params, size + 1);
         boolean more = aggs.size() > size;
         if (more) aggs = aggs.subList(0, size);
@@ -1023,8 +1045,8 @@ public class InboxChats {
         List<ChatRow> pinned = Boolean.TRUE.equals(withPinned) && SCOPE_PEOPLE.equals(scope) && "ALL".equals(filter)
                 && search == null && partyKind == null && mailboxId == null && position == null ? pinnedRows(boxes) : List.of();
         /* changedAt over every conversation of each chat, not only this scope's (changedAcross). */
-        return new ChatPage(rows(changedAcross(aggs, boxes), boxes, scope, "sales".equals(category), view), next, hits, notices,
-                pinned, null);
+        List<ChatRow> page = rows(changedAcross(aggs, boxes), boxes, scope, "sales".equals(category), view, copies);
+        return new ChatPage(page, next, hits, notices, pinned, null);
     }
 
     /**
@@ -1061,7 +1083,7 @@ public class InboxChats {
                         LOG.infof("Inbox: the pin of a chat whose relation is gone was taken off");
                         continue;
                     }
-                    default -> row = emptyRow(key, boxes, chat.updatedAt);
+                    default -> row = emptyRow(key, boxes, chat.updatedAt).withCc(ccActivity.latest(boxes).get(key.text()));
                 }
             }
             if (!row.archived()) pinned.add(row);
@@ -2275,7 +2297,9 @@ public class InboxChats {
 
     private ChatArchiveUndo.Snapshot archive(Key key, String me, Instant seen) {
         List<Long> boxes = boxIds(me);
-        if (shape(key, boxes).threads() == 0) throw new NotFoundException("Deze chat bestaat niet (meer).");
+        boolean empty = shape(key, boxes).threads() == 0;
+        var copy = empty ? ccActivity.latest(boxes).get(key.text()) : null;
+        if (empty && copy == null) throw new NotFoundException("Deze chat bestaat niet (meer).");
         InboxChatEntity chat = InboxChatEntity.findById(key.text(), LockModeType.PESSIMISTIC_WRITE);
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         if (chat == null) {
@@ -2296,6 +2320,7 @@ public class InboxChats {
            a mail of theirs dated before our reply but synced after the screen showed that reply is still unseen.
            A mark that already stands is never moved back: the chat has one mark for both lists, and what an earlier
            Afgehandeld covered (Meldingen handled before the people chat) stays handled. */
+        if (mark == null && copy != null) mark = copy.sentAt();
         if (mark == null) throw new NotFoundException("Deze chat bestaat niet (meer).");
         if (seen != null && newest[0] != null && seen.isBefore(mark)) mark = seen.truncatedTo(ChronoUnit.MICROS);
         if (chat.archivedAt != null && chat.archivedAt.isAfter(mark)) mark = chat.archivedAt;

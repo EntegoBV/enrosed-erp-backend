@@ -339,7 +339,7 @@ public class ThreadStore {
             return new Stored(thread.id, List.of(), true);
         }
         aggregate(thread, all, own);
-        applyParty(thread);
+        applyParty(thread, thread.leg == null ? null : peersOf(thread.id), own, all);
         thread.kind = kind(thread, all);
         applyState(thread, all, added, isNew, origin, now);
         applyInsights(thread, all, now);
@@ -473,7 +473,7 @@ public class ThreadStore {
             }
             List<InboxMessageEntity> here = mails.stream().filter(mail -> addedIds.contains(mail.id)).toList();
             aggregate(row, mails, own);
-            applyParty(row);
+            applyParty(row, row.leg == null ? null : peersOf(row.id), own, mails);
             row.kind = kind(row, mails);
             applyState(row, mails, here, false, origin, now);
             applyInsights(row, mails, now);
@@ -843,7 +843,7 @@ public class ThreadStore {
                    they do not refile (applyParty; linked, a notification becomes a conversation), or the change would
                    never reach a conversation filed as one row. */
                 String party = keep.partyType + ":" + keep.partyId + ":" + keep.linkSource;
-                applyParty(keep);
+                applyParty(keep, null, own, all);
                 if (keep.partyId != null && InboxThreadEntity.NOTIFICATION.equals(keep.kind)) keep.kind = InboxThreadEntity.CONVERSATION;
                 boolean relinked = !party.equals(keep.partyType + ":" + keep.partyId + ":" + keep.linkSource);
                 if (relinked) keep.updatedAt = now;
@@ -853,7 +853,7 @@ public class ThreadStore {
             merge(rows, all, legs ? (plan == null ? Map.of() : plan.peers()) : null, now);
             List<InboxMessageEntity> mails = InboxMessageEntity.list("threadId = ?1 order by sentAt, id", keep.id);
             aggregate(keep, mails, own);
-            applyParty(keep);
+            applyParty(keep, null, own, mails);
             keep.kind = kind(keep, mails);
             applyInsights(keep, mails, now);
             /* Review F4: the other parts' mails came here; its chat is no longer Afgehandeld when they are to do. */
@@ -1183,7 +1183,7 @@ public class ThreadStore {
     /**
      * Round 9 (be-legs, 9.1 L2): peers, for a row filed per correspondent (leg set): the peers of its mails. Such a row
      * looks up its counterpart and those only, never an address that only stood in To or Cc. null (a row that is a whole
-     * Gmail conversation): the counterpart and every participant, as always.
+     * Gmail conversation): the counterpart and participants, excluding people who only received outgoing copies.
      */
     void applyParty(InboxThreadEntity thread, List<String> peers) {
         applyParty(thread, peers, null);
@@ -1191,6 +1191,10 @@ public class ThreadStore {
 
     /** own: our own addresses when the caller has them (InboxOwnNotices), else read when needed. */
     void applyParty(InboxThreadEntity thread, List<String> peers, Own own) {
+        applyParty(thread, peers, own, null);
+    }
+
+    private void applyParty(InboxThreadEntity thread, List<String> peers, Own own, List<InboxMessageEntity> mails) {
         if (InboxThreadEntity.LINK_MANUAL.equals(thread.linkSource)) return;
         /* A link the automatic reading made stays for as long as that party exists; a person changes it by hand. */
         if (InboxThreadEntity.LINK_AI.equals(thread.linkSource) && thread.partyId != null
@@ -1204,6 +1208,12 @@ public class ThreadStore {
         } else {
             for (String participant : thread.participants.strip().split(" ")) {
                 if (!participant.isBlank() && !order.contains(participant)) order.add(participant);
+            }
+            // An unknown To with a known Cc must never move the original into the Cc recipient's dossier.
+            // Keep the full set of participants for search. Only the automatic party match is narrowed.
+            if (order.size() > 1 && thread.lastOutboundAt != null) {
+                var copies = onlyCopied(thread, mails);
+                order.removeIf(email -> !email.equalsIgnoreCase(thread.counterpartEmail) && copies.contains(email));
             }
         }
         InboxDirectory.Match match = null;
@@ -1245,6 +1255,31 @@ public class ThreadStore {
             thread.partyId = match.party().id();
             thread.linkSource = match.source();
         }
+    }
+
+    private Set<String> onlyCopied(InboxThreadEntity thread, List<InboxMessageEntity> mails) {
+        Set<String> copies = new HashSet<>();
+        Set<String> direct = new HashSet<>();
+        if (mails != null) {
+            for (var mail : mails) classify(mail.direction, mail.fromEmail, mail.replyToJson, mail.toJson, mail.ccJson, copies, direct);
+        } else if (thread.id != null) {
+            // A re-match outside of store() does not already have the headers. Do not fetch bodies for it.
+            var rows = em.createQuery("select m.direction, m.fromEmail, m.replyToJson, m.toJson, m.ccJson"
+                    + " from InboxMessageEntity m where m.threadId = :thread", Object[].class)
+                    .setParameter("thread", thread.id).getResultList();
+            for (var row : rows) classify((String) row[0], (String) row[1], (String) row[2],
+                    (String) row[3], (String) row[4], copies, direct);
+        }
+        copies.removeAll(direct);
+        return copies;
+    }
+
+    private void classify(String direction, String from, String reply, String to, String cc, Set<String> copies, Set<String> direct) {
+        if (from != null) direct.add(from.toLowerCase(Locale.ROOT));
+        for (var address : MailAddresses.fromJson(json, reply)) direct.add(address.email().toLowerCase(Locale.ROOT));
+        for (var address : MailAddresses.fromJson(json, to)) direct.add(address.email().toLowerCase(Locale.ROOT));
+        var target = InboxMessageEntity.OUT.equals(direction) ? copies : direct;
+        for (var address : MailAddresses.fromJson(json, cc)) target.add(address.email().toLowerCase(Locale.ROOT));
     }
 
     private static boolean onlyOwn(List<String> addresses, Own own) {
@@ -1313,7 +1348,7 @@ public class ThreadStore {
         List<String> addresses = addressesOf(thread.id, thread.leg != null, thread.counterpartEmail, thread.participants);
         boolean ownNotices = !addresses.isEmpty() && thread.lastInboundAt != null && onlyOwn(addresses, own);
         if (ownNotices || linkedThroughOwn(thread.partyType, thread.partyId, thread.linkSource, addresses, own)) {
-            applyParty(thread, thread.leg == null ? null : peersOf(thread.id), own);
+            applyParty(thread, thread.leg == null ? null : peersOf(thread.id), own, all);
         }
         thread.kind = kind(thread, all);
         applyInsights(thread, all, now);
