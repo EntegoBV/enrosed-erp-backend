@@ -168,6 +168,14 @@ public class PurchaseOrderService {
         return products.list().stream().collect(Collectors.toMap(Product::id, Function.identity()));
     }
 
+    /** The list and the ordered-quantity budget use the same product IDs, including damaged
+     * and unavailable items. Fetch the complete product records for those IDs in one batch. */
+    public Map<Long, Product> productsForOrders(List<PurchaseOrder> rows) {
+        var ids = rows.stream().flatMap(order -> order.lines().stream())
+                .map(PurchaseOrderLine::productId).filter(Objects::nonNull).collect(Collectors.toSet());
+        return products.forPricing(ids).stream().collect(Collectors.toMap(Product::id, Function.identity()));
+    }
+
     /**
      * The products as this order's supplier sells them: the purchase price fields of each product replaced by
      * that supplier's row (one query). Products the supplier has no row for stay as they are.

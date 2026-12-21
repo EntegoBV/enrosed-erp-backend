@@ -421,7 +421,7 @@ public class SalesOrderResource {
         /* One read of the catalogue, the tiers and the pallet rules prices the whole list (erp-traag.md S1); the
            same priceSplit as price(), so every figure is the one it was. Credit notes come from the same map. */
         java.util.Map<Long, PricedOrder> pricedById = new java.util.HashMap<>();
-        List<PricedOrder> priced = salesOrders.priceAll(all);
+        List<PricedOrder> priced = salesOrders.priceForList(all);
         for (int i = 0; i < all.size(); i++) if (all.get(i).id() != null) pricedById.put(all.get(i).id(), priced.get(i));
         java.util.function.Function<SalesOrder, PricedOrder> pricing = order -> order.id() == null ? salesOrders.price(order)
                 : pricedById.computeIfAbsent(order.id(), id -> salesOrders.price(order));

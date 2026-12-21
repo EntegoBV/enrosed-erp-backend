@@ -213,7 +213,8 @@ public class SourcingResource {
     @be.enrosed.shared.http.ListETag
     @Path("/purchase-orders")
     public List<PurchaseOrderView> listPurchaseOrders() {
-        Map<Long, be.enrosed.catalog.domain.Product> products = purchaseOrders.productsById();
+        List<PurchaseOrder> orders = purchaseOrders.list();
+        Map<Long, be.enrosed.catalog.domain.Product> products = purchaseOrders.productsForOrders(orders);
         List<be.enrosed.sourcing.domain.PurchaseInvoice> allInvoices = invoices == null ? List.of() : invoices.all();
         Map<Long, List<be.enrosed.sourcing.domain.PurchaseInvoice>> invoicesByOrder = allInvoices.stream()
                 .collect(java.util.stream.Collectors.groupingBy(be.enrosed.sourcing.domain.PurchaseInvoice::orderId));
@@ -225,7 +226,7 @@ public class SourcingResource {
         ListReads reads = new ListReads(suppliers.list().stream().filter(supplier -> supplier.id() != null)
                 .collect(java.util.stream.Collectors.toMap(Supplier::id, supplier -> supplier, (left, right) -> left)),
                 purchaseOrders.listReads(), supplierCredits == null ? null : supplierCredits.listViews());
-        return purchaseOrders.list().stream()
+        return orders.stream()
                 .map(order -> view(order, purchaseOrders.calculate(order, products), List.of(),
                         invoicesByOrder.getOrDefault(order.id(), List.of()),
                         invoiceDocsByOrder.getOrDefault(order.id(), List.of()), products,

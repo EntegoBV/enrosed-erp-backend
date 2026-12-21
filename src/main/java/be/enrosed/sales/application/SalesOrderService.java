@@ -374,9 +374,14 @@ public class SalesOrderService {
         return pricePage(orders, false);
     }
 
-    /** Same pricing engine as Verkoop. A single customer needs only the catalogue rows in their documents. */
-    public List<PricedOrder> priceForInsight(List<SalesOrder> orders) {
+    /** Standalone lists only need the products on the lines. Other callers of priceAll can reuse
+     * the full catalogue they already loaded in their request. Both paths use the same pricing. */
+    public List<PricedOrder> priceForList(List<SalesOrder> orders) {
         return pricePage(orders, true);
+    }
+
+    public List<PricedOrder> priceForInsight(List<SalesOrder> orders) {
+        return priceForList(orders);
     }
 
     private List<PricedOrder> pricePage(List<SalesOrder> orders, boolean focused) {
