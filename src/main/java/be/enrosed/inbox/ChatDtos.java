@@ -20,6 +20,12 @@ import java.util.List;
 public final class ChatDtos {
     private ChatDtos() {}
 
+    /** A pointer to a confirmed mail in another chat. Its text, files and blind copies stay there. */
+    public record CcActivity(String sourceKey, long messageId, long threadId, Instant sentAt, String email, String subject) {
+        // Keep the original immediately above its copies, including across page boundaries.
+        Instant orderAt() { return sentAt.minusMillis(1); }
+    }
+
     /**
      * One chat in a list. The newest conversation of the chat gives the person, kind, subject, snippet, direction,
      * language, topic, haste and assignee; unread, threads, starred and reminderOn are over all its conversations.
@@ -37,7 +43,18 @@ public final class ChatDtos {
                           int hue, String previewKind, @JsonUnwrapped OutboxDtos.RowSend send,
                           @JsonUnwrapped ChatFastDtos.RowFast fast,
                           /* 2026-12-15, capability "categories": tags and hit (ChatSortDtos.RowSort). */
-                          @JsonUnwrapped ChatSortDtos.RowSort sort) {}
+                          @JsonUnwrapped ChatSortDtos.RowSort sort, CcActivity ccActivity) {
+        ChatRow withCc(CcActivity copy) {
+            if (copy == null || (threads > 0 && !copy.orderAt().isAfter(lastMessageAt))) return this;
+            Instant changed = fast.changedAt();
+            if (changed == null || threads == 0 || changed.isBefore(copy.sentAt())) changed = copy.sentAt();
+            return new ChatRow(key, name, party, counterpartName, threads == 0 ? copy.email() : counterpartEmail,
+                    kind, copy.orderAt(), lastDirection, subject, snippet, summary, unread, threads, toAnswer, archived,
+                    starred, hasAttachments, reminderOn, assignee, assigneeName, language, urgent, topic, scope,
+                    "Cc · " + copy.subject(), initials, hue, "CC", send,
+                    new ChatFastDtos.RowFast(changed, fast.pinned(), fast.scopeRule(), fast.lastInboundAt()), sort, copy);
+        }
+    }
 
     /** A mail found by its text. scope: "people" when its conversation is with people, else "notifications". */
     public record ChatHit(long messageId, String chatKey, String chatName, String subject, String excerpt,

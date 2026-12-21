@@ -37,6 +37,7 @@ public class InboxChatResource {
     private static final org.jboss.logging.Logger LOG = org.jboss.logging.Logger.getLogger(InboxChatResource.class);
 
     private final InboxChats chats;
+    private final InboxAddressSuggestions addresses;
     private final ObjectMapper json;
     /* Round 9 (be-fast): search in one chat, the files of one chat. */
     private final ChatSearch search;
@@ -49,7 +50,8 @@ public class InboxChatResource {
     private final MailBills bills;
 
     public InboxChatResource(InboxChats chats, ObjectMapper json, ChatSearch search, ChatFiles files, FileSearch allFiles,
-                             ChatBulk bulk, MailBills bills) {
+                             ChatBulk bulk, MailBills bills, InboxAddressSuggestions addresses) {
+        this.addresses = addresses;
         this.chats = chats;
         this.json = json;
         this.search = search;
@@ -220,7 +222,9 @@ public class InboxChatResource {
 
     @GET
     @Path("/recipients")
-    public Response recipients(@QueryParam("q") String q) {
+    public Response recipients(@QueryParam("q") String q, @QueryParam("addresses") boolean byAddress,
+                               @QueryParam("threadId") Long threadId, @QueryParam("to") String primary) {
+        if (byAddress) return InboxResource.noStore(addresses.find(q, threadId, primary));
         return InboxResource.noStore(chats.recipients(q));
     }
 

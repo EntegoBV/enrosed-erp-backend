@@ -75,7 +75,7 @@ public class InboxDirectory {
     private record Snapshot(long loadedAt, Map<PartyKey, Party> parties, List<Party> ordered,
                             Map<String, PartyKey> byAddress, Map<String, PartyKey> byDomain, String fingerprint,
                             Map<PartyKey, Extra> extras, List<Norm> norms, Map<PartyKey, List<String>> addresses,
-                            Set<PartyKey> ownReached) {}
+                            Set<PartyKey> ownReached, Set<String> ambiguousAddresses) {}
 
     private final EntityManager em;
     private final TransactionSynchronizationRegistry transactions;
@@ -284,11 +284,7 @@ public class InboxDirectory {
         if (address == null) return null;
         Snapshot data = current();
         PartyKey key = data.byAddress().get(address);
-        if (key == null) return null;
-        for (var entry : data.addresses().entrySet()) {
-            if (!key.equals(entry.getKey()) && entry.getValue().contains(address)) return null;
-        }
-        return data.parties().get(key);
+        return key == null || data.ambiguousAddresses().contains(address) ? null : data.parties().get(key);
     }
 
     public Match lookupDomain(String email) {
@@ -529,10 +525,18 @@ public class InboxDirectory {
         List<Norm> norms = new ArrayList<>(ordered.size());
         for (Party party : ordered) norms.add(new Norm(party.key(), compact(party.name()), compact(party.contact())));
         Map<PartyKey, List<String>> addressesByParty = new HashMap<>();
-        known.forEach((key, mails) -> addressesByParty.put(key, List.copyOf(mails)));
+        // A Cc list can resolve many recipients at once. Check ties once per directory snapshot.
+        Set<String> ambiguous = new HashSet<>();
+        known.forEach((key, mails) -> {
+            addressesByParty.put(key, List.copyOf(mails));
+            for (String address : mails) {
+                PartyKey owner = byAddress.get(address);
+                if (owner != null && !owner.equals(key)) ambiguous.add(address);
+            }
+        });
         return new Snapshot(System.currentTimeMillis(), Map.copyOf(parties), List.copyOf(ordered),
                 Map.copyOf(byAddress), Map.copyOf(byDomain), fingerprint(parties.keySet(), byAddress, byDomain),
-                Map.copyOf(extras), List.copyOf(norms), Map.copyOf(addressesByParty), Set.copyOf(ownReached));
+                Map.copyOf(extras), List.copyOf(norms), Map.copyOf(addressesByParty), Set.copyOf(ownReached), Set.copyOf(ambiguous));
     }
 
     /** A hash of who exists and which address or domain points where; names do not count (they are read live). */
