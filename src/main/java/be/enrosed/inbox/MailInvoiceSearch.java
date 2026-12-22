@@ -1109,7 +1109,9 @@ public class MailInvoiceSearch {
         } catch (NumberFormatException invalid) {
             throw refusal(400, "Onbekend bestand.");
         }
-        if (messageId == null || !GMAIL_ID.matcher(messageId).matches() || partId == null || !PART_ID.matcher(partId).matches()) {
+        /* An empty part id is the mail itself: a scanner sends the PDF as the whole message. */
+        if (messageId == null || !GMAIL_ID.matcher(messageId).matches()
+                || partId == null || !(partId.isEmpty() || PART_ID.matcher(partId).matches())) {
             throw refusal(400, "Onbekend bestand.");
         }
         String me = inbox.me();

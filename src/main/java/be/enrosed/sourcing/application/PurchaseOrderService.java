@@ -2547,7 +2547,8 @@ public class PurchaseOrderService {
 
     /**
      * The receipt's report at the end of a container's notes. Its counts and remarks are on the lines as well, so the
-     * products that no longer fit are only counted here: a long report must not stop the receipt.
+     * products that no longer fit are only counted here: a long report must not stop the receipt. The typed remark is
+     * nowhere else, so one that does not fit is refused, not dropped.
      */
     static String appendReceiptNote(String notes, LocalDate day, List<String> remarks, String extra) {
         String before = notes == null || notes.isBlank() ? "" : notes.stripTrailing() + "\n\n";
@@ -2561,6 +2562,9 @@ public class PurchaseOrderService {
                     .append(left == 1 ? " product" : " producten").append(" met een verschil, zie de regels");
             text.append(after);
             if (text.length() <= NOTES_LENGTH) return text.toString();
+        }
+        if (!after.isEmpty()) {
+            throw new BusinessRuleException("De notitie van deze container is vol. Kort de opmerking bij de ontvangst in of laat ze weg.");
         }
         return notes;
     }

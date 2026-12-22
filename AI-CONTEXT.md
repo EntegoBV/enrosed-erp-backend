@@ -2444,10 +2444,11 @@ scheduled job was touched, and `StockLedger` only gained two readers.
   without rows (`paid_on`, the cash total, the bank link, note 'Overgenomen
   uit Betaald op', actor 'migratie'). Parties, clearances and the setting
   stay null.
-- **Out of scope, deliberately**: credit notes received on costs (a
-  correction is an edit of the cost), line-level VAT, foreign VAT refund
+- **Out of scope, deliberately**: line-level VAT, foreign VAT refund
   claims, the December advance (abolished), degressive depreciation, manual
-  61/62 regularisations, a bank-side 'Aan kost koppelen…' action.
+  61/62 regularisations, a bank-side 'Aan kost koppelen…' action. A credit
+  note received is a cost below zero; the web client puts its base in grid
+  84 or 85 and the VAT that had been deducted in 63.
 
 ## Received Odoo documents and bank differences (2026-10-13)
 
@@ -7012,8 +7013,8 @@ contact details and earlier VAT verdicts are never silently copied onto customer
 
 - **All words of a mail** (`GmailProvider.BodyWalk`): Apple Mail and others send words, a photo or PDF, and more words as
   separate parts; only the first part was kept, so "graag 40 in plaats van 20" under a picture never showed. Every text
-  part now counts, in order. A mail that is itself a PDF (a scanner) has that file, and an inline part of a mail without
-  HTML is a file. `MailPiecesPass` reads stored mail of the last year with a file, or without words, once more: 20 a
+  part now counts, in order. A mail that is itself a PDF (a scanner) has that file (its part id is empty, which
+  `MailInvoiceSearch.file` accepts), and an inline part of a mail without HTML is a file. `MailPiecesPass` reads stored mail of the last year with a file, or without words, once more: 20 a
   minute, newest first, one mailbox a minute, from ten minutes after a start (`INBOX_PIECES_DELAY`,
   `INBOX_PIECES_ENABLED`). Its place stands per mailbox in `inbox_setting` (`mail_pieces_below_<id>`, 0 = done). A
   mail that says no more than its row stays as it is; attachment rows keep their ids; nothing is marked read. The mail of
@@ -7022,6 +7023,7 @@ contact details and earlier VAT verdicts are never silently copied onto customer
   between contact lines. No new version: stored mails keep their split, the clients show the signature on request.
 - **A container's diary holds 2,000 characters** (`NOTES_LENGTH`): a receipt with many differing lines was refused.
   `appendReceiptNote` names the products that fit and counts the rest; every count and remark is on its line as well.
+  The remark typed at the receipt stands nowhere else: one that does not fit refuses the receipt with a sentence.
 - **Saving a container without `damagedQuantity`** keeps the stored damage (a page opened before a colleague's receipt
   wiped it). A copy (`duplicate`) takes payment terms and percentages, unloading place, grouping, clearance and the ORDERED
   quantities; the notes go along from a CONCEPT only.
