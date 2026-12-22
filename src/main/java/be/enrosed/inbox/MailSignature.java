@@ -172,7 +172,8 @@ final class MailSignature {
      * Rule 4: contact lines under the closing. The last closing with a line before it; the closing and up to two short
      * name lines right under it stay; what follows (after a blank line or not) is the signature when it is 2 to 15
      * lines, none longer than 120 characters, at least one says how to reach someone, its first line is a name or a
-     * contact line, and none is a sentence (an order, a delivery address typed under "Bedankt!", a P.S.).
+     * contact line, and none is a sentence (an order, a delivery address typed under "Bedankt!", a P.S.) or counts or
+     * prices goods ("10 dozen Rosa 24").
      */
     private static Found contact(List<MailChain.Line> own, int limit) {
         List<Integer> filled = new ArrayList<>();
@@ -203,7 +204,7 @@ final class MailSignature {
         boolean reach = false;
         for (int index = at; index < filled.size(); index++) {
             String text = own.get(filled.get(index)).text;
-            if (text.length() > 120 || sentence(text)) return null;
+            if (text.length() > 120 || sentence(text) || goods(text)) return null;
             reach |= MailWords.contactLine(text);
         }
         if (!reach) return null;
@@ -233,7 +234,7 @@ final class MailSignature {
         int reach = 0;
         for (int index : filled) {
             String text = own.get(index).text;
-            if (text.length() > 120 || sentence(text) || MailWords.closing(text) || text.strip().endsWith("?")) {
+            if (text.length() > 120 || sentence(text) || goods(text) || MailWords.closing(text) || text.strip().endsWith("?")) {
                 return null;
             }
             if (MailWords.contactLine(text)) reach++;
@@ -247,6 +248,20 @@ final class MailSignature {
     }
 
     private static final java.util.regex.Pattern POSTSCRIPT = java.util.regex.Pattern.compile("(?i)^p\\.?\\s?s\\b.*");
+
+    /** "10 dozen", "5x", "3 cartons": a number and what it counts. No "st" or "box": those stand in addresses. */
+    private static final java.util.regex.Pattern QUANTITY = java.util.regex.Pattern.compile(
+            "(?iu)(?<![\\p{L}\\d.,/+-])\\d{1,3}(?:[. ]?\\d{3})?\\s?(?:x|×|(?:om)?do(?:os|zen)|kartons?|cartons?|kisten|stuks?|stk|stück"
+                    + "|bossen|bosjes|pallets?|paletten|palettes?|colli|displays?|sets?|pcs|pieces|boxes|bo[iî]tes?|pi[eè]ces?"
+                    + "|cajas?|piezas|unidades|scatole|pezzi|caixas?|peças|sztuk[ai]?|karton(?:y|ów)|adet|kutu)(?![\\p{L}\\d])");
+    private static final java.util.regex.Pattern PRICE = java.util.regex.Pattern.compile("(?iu)€\\s?\\d|\\d\\s?€|\\d\\s?euro?(?!\\p{L})");
+    /** "SARL au capital de 10 000 €" is a company's own line. */
+    private static final java.util.regex.Pattern CAPITAL = java.util.regex.Pattern.compile("(?iu)capital|kapita");
+
+    /** A line that counts or prices goods: an order under the closing, never how to reach someone. */
+    static boolean goods(String line) {
+        return QUANTITY.matcher(line).find() || PRICE.matcher(line).find() && !CAPITAL.matcher(line).find();
+    }
 
     /**
      * A line that is the writer's sentence, never a signature's: a "PS" or "P.S.", or three or more lower-case words

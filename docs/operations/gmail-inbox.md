@@ -246,6 +246,11 @@ broken letters repaired on both sides), also when the pass only takes a signatur
 the bubble's words gained words or the old text held an earlier mail ("Vertaal" makes it again). A mail that went out
 always keeps it: there it is the writer's own Dutch, sent with "Vertaal".
 
+**Words below a photo or a PDF (2026-12-22).** Mail stored before this release can miss the words under a picture. From ten
+minutes after the start the server reads the stored mails of the last year that have a file, or no words, once more: at
+most 20 a minute, newest first, and only once per mailbox. The log says how many got their words back ("stored mails read
+again"). `INBOX_PIECES_ENABLED=false` stops it where it is; nothing else changes. Nothing is marked read.
+
 ## 13. Pictures and PDFs as thumbnails (round 9)
 
 The mail app shows pictures and the first page of PDFs as small previews. The first time a preview is asked, the

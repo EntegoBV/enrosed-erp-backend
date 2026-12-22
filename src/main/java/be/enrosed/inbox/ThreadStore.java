@@ -1017,10 +1017,10 @@ public class ThreadStore {
            the whole rest itself. */
         boolean cleaner = config.cleanEnabled();
         MailHtml.Clean clean = MailHtml.sanitise(body.html(), byCid::get, !cleaner);
-        if (clean != null && byCid.size() > 0) {
-            /* An inline part the HTML never shows is a file after all (some clients mark every part inline). */
+        if (byCid.size() > 0) {
+            /* An inline part the HTML never shows is a file after all (some clients mark every part inline; plain text shows none). */
             Set<String> shown = new HashSet<>();
-            org.jsoup.Jsoup.parseBodyFragment(clean.html()).select("img[" + MailHtml.CID_ATTRIBUTE + "]")
+            if (clean != null) org.jsoup.Jsoup.parseBodyFragment(clean.html()).select("img[" + MailHtml.CID_ATTRIBUTE + "]")
                     .forEach(image -> shown.add(image.attr(MailHtml.CID_ATTRIBUTE)));
             for (InboxAttachmentEntity attachment : InboxAttachmentEntity.<InboxAttachmentEntity>list("messageId", row.id)) {
                 if (attachment.inlinePart && !shown.contains(String.valueOf(attachment.id))) {
@@ -1061,6 +1061,37 @@ public class ThreadStore {
         if ((row.snippet == null || row.snippet.isBlank()) && row.bodyText != null) {
             row.snippet = cut(oneLine(row.bodyText), 200);
         }
+    }
+
+    /**
+     * MailPiecesPass: a stored mail gets everything it says, when that is more than its row holds; the caller splits it
+     * again. Its files stay as they are: costs, thumbnails and read invoices name them by id. True when the row changed.
+     */
+    boolean addPieces(InboxMessageEntity row, RemoteMail.Body body) {
+        List<InboxAttachmentEntity> files = InboxAttachmentEntity.list("messageId", row.id);
+        if (files.isEmpty() && !body.attachments().isEmpty()) {
+            applyBody(row, body, Instant.now());
+            return true;
+        }
+        Map<String, Long> byCid = new HashMap<>();
+        for (InboxAttachmentEntity file : files) {
+            if (file.contentId != null) byCid.put(file.contentId.toLowerCase(Locale.ROOT), file.id);
+        }
+        MailHtml.Clean clean = MailHtml.sanitise(body.html(), byCid::get, false);
+        String html = clean == null ? null : safe(clean.html());
+        String text = cut(body.text() != null && !body.text().isBlank() ? body.text() : clean == null ? null : clean.text(), MAX_TEXT_CHARS);
+        if (length(text) <= length(CleanStore.join(row.bodyText, row.quotedText))
+                && length(MailHtml.plainTextOf(html)) <= length(MailHtml.plainTextOf(row.bodyHtml))) return false;
+        row.bodyHtml = html;
+        row.bodyText = text;
+        row.quotedText = null;
+        row.hasQuote = false;
+        return true;
+    }
+
+    /** How many letters and digits a text has. */
+    private static int length(String text) {
+        return text == null ? 0 : MailChain.compact(text).length();
     }
 
     /**

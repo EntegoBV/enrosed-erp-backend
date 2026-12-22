@@ -6,6 +6,7 @@ import be.enrosed.inbox.InboxMailboxEntity;
 import be.enrosed.inbox.InboxThreadEntity;
 import be.enrosed.inbox.MailAddresses;
 import be.enrosed.inbox.MailCharset;
+import be.enrosed.inbox.MailHtml;
 import be.enrosed.inbox.MailProvider;
 import be.enrosed.inbox.RemoteMail;
 import be.enrosed.inbox.SalesMailArchive;
@@ -470,10 +471,17 @@ public class GmailProvider implements MailProvider {
         return headers;
     }
 
-    /** Walks the MIME tree: the first text/plain and text/html bodies, every named or inline part as attachment. */
+    /**
+     * Walks the MIME tree: the plain text and the HTML, every named or inline part as attachment. The parts of an
+     * alternative say the same and the rest of a related belongs to its first, so there the first text of each kind
+     * counts. In any other multipart the parts follow each other: an iPhone and Apple Mail send one text part before a
+     * photo or PDF and another below it, and all of them are the mail.
+     */
     private static final class BodyWalk {
         String text;
         String html;
+        /** The words stand in several parts, or the mail is itself a file: mail stored before this walk knew that misses some. */
+        boolean pieces;
         final List<RemoteMail.Part> parts = new ArrayList<>();
         /** Only the files are wanted (a cached file list, a search): the text parts are not decoded. */
         private final boolean filesOnly;
@@ -487,10 +495,28 @@ public class GmailProvider implements MailProvider {
         }
 
         void visit(JsonNode part, boolean top) {
+            Words words = read(part, top);
+            text = words.text();
+            html = words.html();
+        }
+
+        private Words read(JsonNode part, boolean top) {
             String mime = part.path("mimeType").asText("").toLowerCase(Locale.ROOT);
             if (mime.startsWith("multipart/")) {
-                for (JsonNode child : part.path("parts")) visit(child, false);
-                return;
+                boolean choice = "multipart/alternative".equals(mime) || "multipart/related".equals(mime);
+                Words all = Words.NONE;
+                int filesBefore = parts.size();
+                for (JsonNode child : part.path("parts")) {
+                    int files = parts.size();
+                    Words next = read(child, false);
+                    if (next.isNone()) continue;
+                    /* One plain and one HTML part straight after each other are two versions as well, whatever the level is called. */
+                    boolean versions = files == filesBefore && all.versionOf(next);
+                    if (!choice && !versions && !all.isNone()) pieces = true;
+                    all = choice || versions ? all.or(next) : all.then(next);
+                    filesBefore = parts.size();
+                }
+                return all;
             }
             Map<String, String> headers = headers(part);
             String fileName = part.path("filename").asText("");
@@ -503,17 +529,62 @@ public class GmailProvider implements MailProvider {
             }
             boolean attachment = !fileName.isBlank() || disposition.startsWith("attachment")
                     || (contentId != null && !mime.startsWith("text/"));
-            if (attachment && !top) {
+            /* A scanner sends a mail that is the PDF itself: a file without words around it. */
+            if (attachment && (!top || !mime.startsWith("text/"))) {
+                if (top) pieces = true;
                 parts.add(new RemoteMail.Part(part.path("partId").asText(""), fileName.isBlank() ? null : fileName, mime,
                         part.path("body").path("size").asLong(0), contentId,
                         contentId != null && !disposition.startsWith("attachment")));
-                return;
+                return Words.NONE;
             }
-            if (filesOnly) return;
+            if (filesOnly) return Words.NONE;
             String data = part.path("body").path("data").asText(null);
-            if (data == null) return;
-            if ("text/plain".equals(mime) && text == null) text = decode(data, headers.get("content-type"), false);
-            else if ("text/html".equals(mime) && html == null) html = decode(data, headers.get("content-type"), true);
+            if (data == null) return Words.NONE;
+            if ("text/plain".equals(mime)) return new Words(decode(data, headers.get("content-type"), false), null);
+            if ("text/html".equals(mime)) return new Words(null, decode(data, headers.get("content-type"), true));
+            return Words.NONE;
+        }
+    }
+
+    /** What a part of a mail says: its plain text and its HTML, null for the one it does not have. */
+    private record Words(String text, String html) {
+        static final Words NONE = new Words(null, null);
+
+        boolean isNone() {
+            return text == null && html == null;
+        }
+
+        /** One of the two is only plain and the other only HTML. */
+        boolean versionOf(Words other) {
+            return (text == null) != (html == null) && (other.text == null) != (other.html == null) && (text == null) != (other.text == null);
+        }
+
+        /** The other says the same: each kind from the first that has it. */
+        Words or(Words other) {
+            return new Words(text != null ? text : other.text, html != null ? html : other.html);
+        }
+
+        /** The other stands below this one: a kind that one of them has is made for both, or its words would be missing there. */
+        Words then(Words other) {
+            if (isNone()) return other;
+            if (other.isNone()) return this;
+            return new Words(text == null && other.text == null ? null : below(plain(), other.plain()),
+                    html == null && other.html == null ? null : rich() + other.rich());
+        }
+
+        private String plain() {
+            if (text != null) return text;
+            String words = MailHtml.plainTextOf(html);
+            return words == null ? "" : words;
+        }
+
+        private String rich() {
+            return html != null ? html : MailHtml.paragraphs(text);
+        }
+
+        private static String below(String first, String second) {
+            if (first.isBlank()) return second;
+            return second.isBlank() ? first : first.stripTrailing() + "\n\n" + second.strip();
         }
     }
 
@@ -672,10 +743,17 @@ public class GmailProvider implements MailProvider {
         BodyWalk walk = new BodyWalk();
         walk.visit(message.path("payload"), true);
         String text = walk.text != null && !walk.text.isBlank() ? walk.text
-                : walk.html == null ? null : be.enrosed.inbox.MailHtml.plainTextOf(walk.html);
+                : walk.html == null ? null : MailHtml.plainTextOf(walk.html);
         return new FoundMail(messageId, internalDate(message), headers.get("from"), headers.get("subject"),
                 headers.get("message-id"), parts.files(), message.path("snippet").asText(""),
                 headers.get("list-unsubscribe") != null, text);
+    }
+
+    /** A stored mail read once more (MailPiecesPass): what it says when its words stand in several parts, else null. */
+    public RemoteMail.Body pieces(InboxMailboxEntity mailbox, String messageRemoteId) {
+        BodyWalk walk = new BodyWalk();
+        walk.visit(fullMessage(mailbox, messageRemoteId, GmailClient.Caller.TICK).path("payload"), true);
+        return walk.pieces ? new RemoteMail.Body(walk.text, walk.html, walk.parts) : null;
     }
 
     private JsonNode fullMessage(InboxMailboxEntity mailbox, String messageRemoteId, GmailClient.Caller caller) {
