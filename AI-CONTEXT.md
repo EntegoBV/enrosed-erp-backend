@@ -7016,7 +7016,8 @@ contact details and earlier VAT verdicts are never silently copied onto customer
   HTML is a file. `MailPiecesPass` reads stored mail of the last year with a file, or without words, once more: 20 a
   minute, newest first, one mailbox a minute, from ten minutes after a start (`INBOX_PIECES_DELAY`,
   `INBOX_PIECES_ENABLED`). Its place stands per mailbox in `inbox_setting` (`mail_pieces_below_<id>`, 0 = done). A
-  mail that says no more than its row stays as it is; attachment rows keep their ids; nothing is marked read.
+  mail that says no more than its row stays as it is; attachment rows keep their ids; nothing is marked read. The mail of
+  a ticked bill is not sorted again: a number below the file would give the bill another key, and it would be open again.
 - **`MailSignature`**: a line that counts or prices goods ("40 dozen Rosa", "€ 2,15 per stuk") is never signature, not even
   between contact lines. No new version: stored mails keep their split, the clients show the signature on request.
 - **A container's diary holds 2,000 characters** (`NOTES_LENGTH`): a receipt with many differing lines was refused.
