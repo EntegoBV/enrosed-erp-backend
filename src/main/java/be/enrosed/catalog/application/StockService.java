@@ -141,6 +141,7 @@ public class StockService {
         if (entity.id != null && StockLocation.MAIN_CODE.equals(entity.code) && !input.active()) {
             throw new BusinessRuleException("Het magazijn kan niet op inactief");
         }
+        if (entity.id != null && entity.active && !input.active()) requireEmpty(entity);
         entity.code = code;
         entity.name = name;
         entity.kind = input.kind() == null ? StockLocation.Kind.SALES_POINT : input.kind();
@@ -179,14 +180,18 @@ public class StockService {
                 .setParameter("id", id).getSingleResult() > 0) {
             throw new BusinessRuleException("Deze voorraadlocatie is gekoppeld aan TICA en blijft beschikbaar voor haar historie.");
         }
-        boolean holdsStock = levels.list("locationId = ?1 and (quantity <> 0 or loosePieces <> 0)", id).size() > 0;
-        if (holdsStock) {
-            throw new BusinessRuleException(
-                    "Er ligt nog voorraad op " + entity.name + "; verplaats die eerst");
-        }
+        requireEmpty(entity);
         levels.delete("locationId", id);
         locations.delete(entity);
         recomputeAll();
+    }
+
+    /** Stock on a location that is gone or inactive can be neither moved nor sold. */
+    private void requireEmpty(StockLocationEntity entity) {
+        if (levels.count("locationId = ?1 and (quantity <> 0 or loosePieces <> 0)", entity.id) > 0) {
+            throw new BusinessRuleException(
+                    "Er ligt nog voorraad op " + entity.name + "; verplaats die eerst");
+        }
     }
 
     /* ------------------------------------------------------------- levels */
@@ -581,7 +586,7 @@ public class StockService {
         if (product == null) return;
         int website = 0;
         for (StockLevel level : levelsFor(productId)) {
-            if (level.location().countsForWebsite()) website = Math.addExact(website, level.physicalQuantity());
+            if (level.location().active() && level.location().countsForWebsite()) website = Math.addExact(website, level.physicalQuantity());
         }
         product.stockQuantity = Math.floorDiv(website, unitPieces(productId));
         product.inventoryKnown = true;

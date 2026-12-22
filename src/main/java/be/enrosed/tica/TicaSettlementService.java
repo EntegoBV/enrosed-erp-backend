@@ -55,14 +55,14 @@ public class TicaSettlementService {
             Request checked = checked(request);
             TicaSettlementEntity sourced = sourceKey == null ? null : TicaSettlementEntity.<TicaSettlementEntity>find("sourceKey", sourceKey).firstResult();
             if (sourced != null) {
-                if (sameAmounts(sourced, checked)) return dto(sourced);
+                if (sameAmounts(sourced, checked)) return dto(withDocument(sourced, checked));
                 throw new BusinessRuleException("Het TICA-brondocument is gewijzigd; controleer de bestaande afrekening.");
             }
             TicaSettlementEntity existing = TicaSettlementEntity.<TicaSettlementEntity>find("reference", checked.reference()).firstResult();
             if (existing != null) {
-                if (sameAmounts(existing, checked) && Objects.equals(existing.sourceKey, sourceKey)) return dto(existing);
+                if (sameAmounts(existing, checked) && Objects.equals(existing.sourceKey, sourceKey)) return dto(withDocument(existing, checked));
                 if (sameAmounts(existing, checked) && existing.sourceKey == null && sourceKey != null) {
-                    existing.sourceKey = sourceKey; return dto(existing);
+                    existing.sourceKey = sourceKey; return dto(withDocument(existing, checked));
                 }
                 throw new BusinessRuleException("Dit TICA-documentnummer bestaat al met andere gegevens.");
             }
@@ -206,6 +206,11 @@ public class TicaSettlementService {
     }
     private static Request requestOf(TicaSettlementEntity r) { return new Request(r.reference, r.location, r.documentDate, r.dueDate,
             r.periodFrom, r.periodTo, r.salesExcl, r.salesVat, r.commissionExcl, r.commissionVat, r.netReceivable, r.documentNote, r.sourceDocumentUrl); }
+    /** A draft entered by hand gets the document that is added later: without one it can never be confirmed. */
+    private static TicaSettlementEntity withDocument(TicaSettlementEntity row, Request r) {
+        if ("DRAFT".equals(row.status) && (row.sourceDocumentUrl == null || row.sourceDocumentUrl.isBlank())) row.sourceDocumentUrl = r.sourceDocumentUrl;
+        return row;
+    }
     private static boolean sameAmounts(TicaSettlementEntity row, Request r) {
         return row.reference.equals(r.reference) && row.location.equals(r.location) && row.documentDate.equals(r.documentDate)
                 && row.dueDate.equals(r.dueDate) && row.periodFrom.equals(r.periodFrom) && row.periodTo.equals(r.periodTo)

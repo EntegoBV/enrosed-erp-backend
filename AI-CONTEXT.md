@@ -7007,3 +7007,30 @@ Additional public sites must match the same SIREN and remain separate from any a
 Earlier sourced data may bridge a partial update of the same identity, including variants of a verified
 name. Public company-number matches use a separate namespace from VAT. Mismatched names, stale offices,
 contact details and earlier VAT verdicts are never silently copied onto customers.
+
+## Live bug round, server side (2026-12-22)
+
+- **All words of a mail** (`GmailProvider.BodyWalk`): Apple Mail and others send words, a photo or PDF, and more words as
+  separate parts; only the first part was kept, so "graag 40 in plaats van 20" under a picture never showed. Every text
+  part now counts, in order. A mail that is itself a PDF (a scanner) has that file, and an inline part of a mail without
+  HTML is a file. `MailPiecesPass` reads stored mail of the last year with a file, or without words, once more: 20 a
+  minute, newest first, one mailbox a minute, from ten minutes after a start (`INBOX_PIECES_DELAY`,
+  `INBOX_PIECES_ENABLED`). Its place stands per mailbox in `inbox_setting` (`mail_pieces_below_<id>`, 0 = done). A
+  mail that says no more than its row stays as it is; attachment rows keep their ids; nothing is marked read.
+- **`MailSignature`**: a line that counts or prices goods ("40 dozen Rosa", "€ 2,15 per stuk") is never signature, not even
+  between contact lines. No new version: stored mails keep their split, the clients show the signature on request.
+- **A container's diary holds 2,000 characters** (`NOTES_LENGTH`): a receipt with many differing lines was refused.
+  `appendReceiptNote` names the products that fit and counts the rest; every count and remark is on its line as well.
+- **Saving a container without `damagedQuantity`** keeps the stored damage (a page opened before a colleague's receipt
+  wiped it). A copy (`duplicate`) takes payment terms and percentages, unloading place, grouping, clearance and the ORDERED
+  quantities; the notes go along from a CONCEPT only.
+- **The stored laadindeling on a concept with fixed pallets** (`SalesOrderService.layoutFixed`: a split part, or a document
+  whose freight may not change) is what the pakbon prints; there Bewaren cannot change the order's own pallets. The
+  web client has the same rule (`load-record-model.ts` `recordFits`).
+- **Cancellation mail**: only a website request (`SalesOrderService.isWebsiteRequest`) is called a request; a quote we made
+  ourselves is a quote, sent or not.
+- **TICA**: a draft settlement entered by hand gets the document that is imported later (it could never be confirmed). One
+  that has a document, or is past DRAFT, keeps its own.
+- **Stock locations**: one that holds stock cannot be switched off (as it could not be deleted), and an inactive one no
+  longer counts for the website.
+- **Texts with a changed `{placeholder}`** are refused with a sentence that names the language and the words to keep.

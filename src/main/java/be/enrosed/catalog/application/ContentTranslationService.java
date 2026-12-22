@@ -238,9 +238,10 @@ public class ContentTranslationService {
         for (ContentTranslationTextEntity text : entity.texts) {
             Set<String> actual = placeholders(text.value);
             if (!actual.equals(expected)) {
-                throw new jakarta.ws.rs.BadRequestException(
-                        "Copy-key " + entity.key + " taal " + text.language.code()
-                                + " moet exact placeholders " + expected + " behouden");
+                throw new BusinessRuleException("Tekst in " + text.language.code().toUpperCase(java.util.Locale.ROOT)
+                        + (expected.isEmpty() ? ": gebruik geen woorden tussen accolades."
+                        : ": behoud " + expected.stream().sorted().map(name -> "{" + name + "}").collect(java.util.stream.Collectors.joining(", "))
+                        + (expected.size() == 1 ? " precies zoals het er staat." : " precies zoals ze er staan.")));
             }
         }
     }
