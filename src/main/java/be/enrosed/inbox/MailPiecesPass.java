@@ -115,13 +115,19 @@ public class MailPiecesPass {
     private boolean add(long id, RemoteMail.Body body) {
         InboxMessageEntity row = em.find(InboxMessageEntity.class, id);
         if (row == null || row.bodyFetchedAt == null || !store.addPieces(row, body)) return false;
-        /* The new words or file may ask, bill or name a topic: MailSortPass sorts the mail again. */
-        if (InboxMessageEntity.IN.equals(row.direction)) row.sortV = null;
+        /* The new words or file may ask, bill or name a topic: MailSortPass sorts the mail again. Not the mail of a bill that
+           was ticked: a number below the file would give the bill another key, and it would be open again. */
+        if (InboxMessageEntity.IN.equals(row.direction) && !ticked(row.billKey)) row.sortV = null;
         InboxThreadEntity thread = em.find(InboxThreadEntity.class, row.threadId);
         if (thread != null && row.hasAttachments) thread.hasAttachments = true;
         em.flush();
         split.splitAgainNow(List.of(id));
         return true;
+    }
+
+    private static boolean ticked(String billKey) {
+        InboxBillEntity bill = billKey == null ? null : InboxBillEntity.findById(billKey);
+        return bill != null && bill.doneAt != null;
     }
 
     private InboxSettingEntity marker(long mailboxId) {
