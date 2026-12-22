@@ -1,5 +1,6 @@
 package be.enrosed.sales.adapter.out.mail;
 
+import be.enrosed.sales.application.SalesOrderService;
 import be.enrosed.sales.application.SalesUnitText;
 import be.enrosed.sales.application.port.out.QuoteDocumentRenderer;
 import be.enrosed.sales.application.port.out.QuoteMailer;
@@ -542,10 +543,11 @@ public class SmtpQuoteMailer implements QuoteMailer, InternalMessageSender, Cust
         boolean webOrder = addressee.webOrder();
         Language language = addressee.language();
         Map<String, String> text = DocumentText.of(language);
-        /* Never sent: the customer only ever saw their own request, so the
-           mail speaks of the request, not of an offer they never received,
-           and points them to a fresh request rather than to us. */
-        boolean request = !webOrder && order.sentAt() == null;
+        /* A website request that was never answered: the customer only ever saw
+           their own request, so the mail speaks of the request, not of an offer
+           they never received, and points them to a fresh request rather than to
+           us. A quote we made ourselves is a quote, sent or not. */
+        boolean request = !webOrder && order.sentAt() == null && SalesOrderService.isWebsiteRequest(order);
         String subject = text.get(webOrder ? "mailSubjectOrderCancelled"
                 : request ? "mailSubjectRequestCancelled" : "mailSubjectCancelled").formatted(order.number());
         String body = cancellationMailTemplate

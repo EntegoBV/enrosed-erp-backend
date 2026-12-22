@@ -385,7 +385,7 @@ public class QuoteService {
         var record = loadRecords == null || !loadRecords.isResolvable() || order.id() == null
                 ? java.util.Optional.<SalesLoadRecords.View>empty() : loadRecords.get().find(order.id());
         if (record.isPresent() && !record.get().units().isEmpty()
-                && recordFits(record.get(), planned, order.status() == QuoteStatus.CONCEPT)) {
+                && recordFits(record.get(), planned, !salesOrders.layoutFixed(order))) {
             /* The record was checked against the lines when it was saved; a product taken off the order since
                then is no longer printed (what the order still charges is, through pick). */
             Set<Long> onOrder = new HashSet<>();
@@ -406,12 +406,13 @@ public class QuoteService {
     /**
      * The laadindeling carries the same omdozen per product as the order's own pallets. On a concept, still being
      * planned, it must also stand pallet by pallet as the order's own pallets do (2026-12-11: 3D Bewaren on a concept
-     * makes its pallets the order's hand layout; a layout changed after it, or Automatisch again, wins). Where the
+     * makes its pallets the order's hand layout; a layout changed after it, or Automatisch again, wins). Not on a
+     * concept whose pallets are fixed, such as one part of a split order: there Bewaren cannot change them. Where the
      * order has no pallets to compare with (nothing priced right now), the laadindeling stands, as before.
      */
-    private static boolean recordFits(SalesLoadRecords.View record, java.util.List<SlipUnit> planned, boolean concept) {
+    private static boolean recordFits(SalesLoadRecords.View record, java.util.List<SlipUnit> planned, boolean planning) {
         if (planned.isEmpty()) return true;
-        if (concept) {
+        if (planning) {
             var units = record.units().stream().filter(unit -> unit.items().stream().anyMatch(item -> item.cartons() > 0)).toList();
             var own = planned.stream().filter(unit -> unit.items().stream().anyMatch(item -> item.cartons() > 0)).toList();
             if (units.size() != own.size()) return false;
@@ -1549,10 +1550,10 @@ public class QuoteService {
         String message = reason == null || reason.isBlank() ? null : reason.strip();
         requireMessageLength(message);
 
-        /* A request that never went out can still be withdrawn with a word
-           to the customer: they typed it themselves on the website. That mail
-           carries no link and no token is made for it; only a quote that was
-           sent keeps its link, which then shows it as cancelled. */
+        /* A document that never went out can still be cancelled with a word
+           to the customer: often they typed it themselves on the website. That
+           mail carries no link and no token is made for it; only a quote that
+           was sent keeps its link, which then shows it as cancelled. */
         /* Only a sending makes a token. A sent quote without one was re-linked
            to another customer and not sent again: that customer is told
            without a link too. */

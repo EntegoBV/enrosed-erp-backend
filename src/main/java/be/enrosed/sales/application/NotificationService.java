@@ -312,9 +312,7 @@ public class NotificationService {
     private static boolean isWebsiteRequestAwaitingReview(SalesOrder order) {
         return order != null && !order.isClaimDocument()
                 && order.status() == QuoteStatus.CONCEPT
-                && order.internalNotes() != null
-                && order.internalNotes().stripLeading()
-                        .startsWith(SalesOrderService.WEBSITE_REQUEST_MARKER);
+                && SalesOrderService.isWebsiteRequest(order);
     }
 
     private static Instant createdAt(SalesOrder order, Map<Long, List<QuoteEvent>> created) {

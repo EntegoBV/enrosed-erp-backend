@@ -330,6 +330,22 @@ public class SalesOrderService {
         return splitOrders != null && splitOrders.isResolvable() && splitOrders.get().fulfillment(order) != null;
     }
 
+    /** The customer typed it on the website: a request, also after the quote went out. */
+    public static boolean isWebsiteRequest(SalesOrder order) {
+        return order.internalNotes() != null && order.internalNotes().stripLeading().startsWith(WEBSITE_REQUEST_MARKER);
+    }
+
+    /** The document keeps the pallets it has: updateShipping would refuse another layout. */
+    boolean layoutFixed(SalesOrder order) {
+        if (order.status() != QuoteStatus.CONCEPT || isSplitPart(order)) return true;
+        try {
+            requireFreightEditable(order);
+            return false;
+        } catch (BusinessRuleException refused) {
+            return true;
+        }
+    }
+
     /** Cancelling a quote waits for its advance invoices, as deleting and reopening do. */
     void requireNoAdvanceInvoices(SalesOrder quote) {
         if (advanceBilling() != null) advanceBilling().requireQuoteWithoutAdvances(quote);
@@ -3988,8 +4004,7 @@ public class SalesOrderService {
     private void validateCommercialLinesReady(SalesOrder order) {
         requireActiveProductsWhenExcluded(order);
         boolean arrangementOnly = hasAdvanceAgreement(order);
-        boolean websiteRequest = order.internalNotes() != null
-                && order.internalNotes().stripLeading().startsWith(WEBSITE_REQUEST_MARKER);
+        boolean websiteRequest = isWebsiteRequest(order);
         boolean hasZeroQuantity = order.lines().stream().anyMatch(line -> !line.isUnavailable() && line.quantity() <= 0);
         if (websiteRequest && hasZeroQuantity
                 && order.internalNotes().contains(WEBSITE_CARTON_UNRESOLVED_MARKER)) {
