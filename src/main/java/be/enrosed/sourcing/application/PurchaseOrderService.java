@@ -348,17 +348,24 @@ public class PurchaseOrderService {
                 source.freightUsd(), source.originCosts(), source.originCurrency(),
                 source.destinationCostsEur(), source.defaultDutyRatePct(), source.extraRevenueEur(),
                 source.allocFreight(), source.allocOrigin(), source.allocDestination(),
-                source.allocExtra(), source.departurePort(), source.destinationPort(), source.notes(),
+                source.allocExtra(), source.departurePort(), source.destinationPort(),
+                source.receivingLocationId(), source.groupVariants(), null, null, null, null,
+                source.paymentTerms(), null, null, creator, Instant.now(),
+                /* From the order on, the notes tell what happened to that one container. */
+                source.status() == PurchaseOrderStatus.CONCEPT ? source.notes() : null,
                 source.lines().stream()
-                        /* The copy keeps each line's supplier row; its first save refreshes label and reference. */
-                        .map(line -> new PurchaseOrderLine(null, line.productId(), line.quantity(),
+                        /* What was ordered, not what arrived. The copy keeps each line's supplier row; its first save
+                           refreshes label and reference. */
+                        .map(line -> new PurchaseOrderLine(null, line.productId(),
+                                source.status() == PurchaseOrderStatus.ONTVANGEN ? line.ordered() : line.quantity(),
                                 line.exwPrice(), line.exwCurrency(), line.extraUnitCost(), null,
                                 line.priceBasis()).withExtraShare(line.extraShareEur())
                                 .withSupplierLink(line.productSupplierId(), null, null))
                         .toList()).withInspectionCost(source.inspectionCostEur()).withSeparateAllocation(source.allocSeparate())
                 .withOtherCosts(source.otherCosts())
+                .withPaymentSplit(source.payPctOrdered(), source.payPctShipped(), source.payPctArrived())
                 .withFreightViaSupplier(source.freightViaSupplier())
-                .withCreationMetadata(creator, Instant.now()));
+                .withClearance(source.clearance()));
         recordActivity(ActivityLogService.ACTION_DUPLICATED, copy,
                 "Inkooporder gedupliceerd vanuit " + source.number());
         return copy;
@@ -491,7 +498,9 @@ public class PurchaseOrderService {
             lines.add(new PurchaseOrderLine(line.id(), line.productId(), requested,
                     purchasePrice.amount(), purchasePrice.currency(), extraUnitCost,
                     orderedQuantityFor(current, changes, line, requested), line.priceBasis(),
-                    line.damagedQuantity(), storedReceiptUnitValue(current, line), cleanIssueNote(line.issueNote()),
+                    /* No damage sent means unchanged, as bookLateDamage reads it. */
+                    line.damagedQuantity() == null && storedLine != null ? storedLine.damagedQuantity() : line.damagedQuantity(),
+                    storedReceiptUnitValue(current, line), cleanIssueNote(line.issueNote()),
                     line.extraShareEur() == null ? null : line.extraShareEur().setScale(2, RoundingMode.HALF_UP),
                     link.productSupplierId(), link.versionLabel(), link.reference()));
         }
@@ -2235,8 +2244,7 @@ public class PurchaseOrderService {
         LOG.infof("Voorraad bijgeboekt uit %s: %d regel(s)", order.number(), order.lines().size());
         String where = locationNames != null && locationNames.isResolvable() && order.receivingLocationId() != null
                 ? locationNames.get().location(order.receivingLocationId()).name() : "Magazijn";
-        String note = "Voorraad bijgeboekt op " + LocalDate.now().format(DAY) + " (" + where + ").";
-        String notes = order.notes() == null || order.notes().isBlank() ? note : order.notes().stripTrailing() + "\n" + note;
+        String notes = appendNote(order.notes(), "Voorraad bijgeboekt op " + LocalDate.now().format(DAY) + " (" + where + ").");
         PurchaseOrder booked = orders.save(order.withReceipt(order.status(), order.receivedOn(),
                 order.paidTotalEur(), true, notes, order.lines()));
         recordActivity(ActivityLogService.ACTION_STOCK_BOOKED, booked, "Voorraad bijgeboekt");
@@ -2537,12 +2545,24 @@ public class PurchaseOrderService {
         return left.compareTo(right) == 0;
     }
 
-    private static String appendReceiptNote(String notes, LocalDate day, List<String> remarks, String extra) {
-        StringBuilder note = new StringBuilder("Ontvangst ").append(day.format(DAY));
-        if (remarks.isEmpty()) note.append(": alles volgens bestelling.");
-        else note.append(":\n- ").append(String.join("\n- ", remarks));
-        if (extra != null && !extra.isBlank()) note.append("\n").append(extra.strip());
-        return notes == null || notes.isBlank() ? note.toString() : notes.stripTrailing() + "\n\n" + note;
+    /**
+     * The receipt's report at the end of a container's notes. Its counts and remarks are on the lines as well, so the
+     * products that no longer fit are only counted here: a long report must not stop the receipt.
+     */
+    static String appendReceiptNote(String notes, LocalDate day, List<String> remarks, String extra) {
+        String before = notes == null || notes.isBlank() ? "" : notes.stripTrailing() + "\n\n";
+        String head = before + "Ontvangst " + day.format(DAY) + (remarks.isEmpty() ? ": alles volgens bestelling." : ":");
+        String after = extra == null || extra.isBlank() ? "" : "\n" + extra.strip();
+        for (int shown = remarks.size(); shown >= 0; shown--) {
+            StringBuilder text = new StringBuilder(head);
+            for (String remark : remarks.subList(0, shown)) text.append("\n- ").append(remark);
+            int left = remarks.size() - shown;
+            if (left > 0) text.append("\n- ").append(shown > 0 ? "nog " : "").append(left)
+                    .append(left == 1 ? " product" : " producten").append(" met een verschil, zie de regels");
+            text.append(after);
+            if (text.length() <= NOTES_LENGTH) return text.toString();
+        }
+        return notes;
     }
 
     private Map<Long, Product> productNames(PurchaseOrder order) {
